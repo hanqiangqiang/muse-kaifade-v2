@@ -1,0 +1,531 @@
+FACT INVENTORY - generated 2026-12-13 20:12 Asia/Shanghai
+Repository: https://github.com/hanqiangqiang/muse-kaifade (public, branch main)
+HEAD: f96a9123d200313104d3c8d9dfac881178ccde0c 2026-12-13T17:47:22+08:00 2026-12-13白天段四家AI复盘: 简报/事实清单/四家回答/互评/汇总/晚间落地
+Total files (excl .git): 257
+Total bytes: 6315790
+Root-level files: 103
+Extensions: .md=105, .log=102, .py=31, .sh=7, .txt=5, .jsonl=4, .json=2, (none)=1
+
+Files per directory:
+   103  .
+     1  config
+     7  docs
+    12  draw-logs
+     1  faults
+     1  faults/diagnosis
+     1  faults/discussions
+    66  faults/forwarder-logs
+     3  faults/watchdog
+     1  records
+     5  records/chat-exports
+     3  records/excel
+     1  redmi
+     2  redmi/discussions
+    24  redmi/logs/forwarder
+     2  redmi/results
+     1  redmi/setup
+     1  redmi/shots
+     3  redmi/watchdog
+     9  reviews/2026-12-13-daytime
+     8  windows-bridge
+     2  windows-plan
+
+Commit history (all):
+f96a912 2026-12-13T17:47:22+08:00 2026-12-13白天段四家AI复盘: 简报/事实清单/四家回答/互评/汇总/晚间落地
+06a0528 2026-12-13T08:01:51+08:00 新增 TESTS.md 测试总账（过往测试策略/数据/结论/状态+新测试同步对比约定），README 旧说明加作废警示并加 TESTS 入口，VERSION/STRATEGY 加 TESTS 指向
+b65ab4e 2026-12-13T07:59:15+08:00 大前提置顶+框架罗列: STRATEGY.md 顶部新增大前提八条与整体框架, README 顶部加大前提摘要, VERSION 加大前提指向
+284db5a 2026-12-13T07:58:05+08:00 Sync v2026.12.13: full ledger (268 participations), VERSION/STRATEGY/CHANGELOG docs, stay-in-room strategy, Windows bridge OCR code, channel keeper, four-AI review, draw scripts and logs since 2026-12-10 sync
+78d4cab 2026-12-10T11:39:43+08:00 Add TOTAL reconciliation (136 known participations incl. 3 notification-only 12-08 rounds), updated ledger to 1338 lines, Excel transcriptions, full shots inventory, project chat exports (2026-12-10 11:36)
+bede4e3 2026-12-10T11:32:18+08:00 Add redmi/ and faults/ categories: Redmi K100 logs, watchdog, setup, discussions, results, shots index; forwarder logs, watchdog, diagnosis (2026-12-10 11:30)
+66ddf2a 2026-12-10T11:27:48+08:00 Sync Douyin fudai ledger, runner logic and current status (2026-12-10 11:25 snapshot, 133 rounds)
+8c422c2 2026-12-10T11:27:45+08:00 Initial commit
+
+Byte-identical duplicate groups: 10
+  faults/forwarder-logs/forward-20261208-huawei-2.log == faults/forwarder-logs/forward-20261209-huawei-1702.log == faults/forwarder-logs/forward-20261209-huawei-1712.log == faults/forwarder-logs/forward-20261209-huawei-1734.log == faults/forwarder-logs/forward-20261209-huawei-1912.log == faults/forwarder-logs/forward-20261209-huawei-2024.log
+  faults/forwarder-logs/forward-20261208-huawei.log == faults/forwarder-logs/forward-20261208.log
+  faults/forwarder-logs/forward-20261209-huawei-1615.log == faults/forwarder-logs/forward-20261209-huawei-1625.log == faults/forwarder-logs/forward-20261209-huawei-1635.log == faults/forwarder-logs/forward-20261209-huawei-1645.log == faults/forwarder-logs/forward-20261209-huawei-1732.log == faults/forwarder-logs/forward-20261209-huawei-1911.log == faults/forwarder-logs/forward-20261209-huawei-2023.log == faults/forwarder-logs/forward-20261209-huawei-2038.log == faults/forwarder-logs/forward-20261209-huawei-2050.log == faults/forwarder-logs/forward-20261209-huawei-3.log == faults/forwarder-logs/forward-20261209-huawei.log
+  faults/forwarder-logs/forward-20261209-huawei-2107.log == faults/forwarder-logs/forward-20261210-huawei-0524.log
+  faults/forwarder-logs/forward-20261210-huawei-0137.log == faults/forwarder-logs/forward-20261210-huawei-0259.log
+  faults/forwarder-logs/forward-20261210-huawei-0500.log == faults/forwarder-logs/forward-20261210-huawei-0534.log
+  redmi/logs/forwarder/forward-20261209-k100-2038.log == redmi/logs/forwarder/forward-20261210-redmi-0941.log
+  redmi/logs/forwarder/forward-20261209-k100.log == redmi/logs/forwarder/forward-20261210-k100-0909.log
+  redmi/logs/forwarder/forward-20261210-k100-0300.log == redmi/logs/forwarder/forward-20261210-k100-0359.log == redmi/logs/forwarder/forward-20261210-k100-0502.log == redmi/logs/forwarder/forward-20261210-k100-0737.log == redmi/logs/forwarder/forward-20261210-redmi-1116.log
+  summary-2026-12-09-evening-draft.md == summary-2026-12-09-evening.md
+
+Local sync source vs remote (diff -rq ~/workspace/muse-kaifade-sync remote):
+Files /home/hatch/workspace/muse-kaifade-sync/CHANGELOG.md and remote/CHANGELOG.md differ
+Files /home/hatch/workspace/muse-kaifade-sync/STRATEGY.md and remote/STRATEGY.md differ
+Files /home/hatch/workspace/muse-kaifade-sync/TESTS.md and remote/TESTS.md differ
+Only in remote/reviews: 2026-12-13-daytime
+Only in /home/hatch/workspace/muse-kaifade-sync/reviews: 2026-12-13-runner-rules
+
+
+Entry documents - first 40 lines each:
+
+===== README.md (10242 bytes) =====
+# muse-kaifade — 抖音福袋项目同步仓库
+
+## 大前提（打开仓库先读这一节）
+
+1. **参加福袋之后不能退出直播间，退出资格失效，必须守房到开奖**（2026-12-12 20:32 用户确认；此前参加完立刻退出的打法作废）。
+2. 只抽一等奖是 iPhone 或 MacBook 的福袋（同级优先）；有观看时长要求的不抽；非手机奖品跳过；森觅美学不监测。
+3. 开奖时间只认福袋页面真实倒计时换算，不推算下一轮（5 分钟周期推算已取消，2026-12-12 18:49）。
+4. 数据只记手机实测、二次核实过的，不编数字；每动作一行记录、立刻写台账，不攒批。
+5. 执行设备只有华为 Mate 20 Pro 一台（红米已淘汰）；同一时间只能守一间房，撞时间的轮次记错过。
+6. 付费 1 钻石直接付不用问，超过 1 钻石停下汇报；优惠券/转盘只点 X，绝不点领取或支付。
+7. 黄金时段 08:00–15:00、20:00–次日 01:30 抽奖，其余时段整理/测试/优化，凌晨 3 点查开奖通知。
+8. 优化由 Muse 自行决定，但正确率是底线；碰到问题先解决再汇报结果。
+
+全文与整体框架见 [`STRATEGY.md`](STRATEGY.md) 顶部的“大前提”与“整体框架”两节。
+
+## 当前版本 v2026.12.13（2026-12-13 同步）
+
+- 先读：`VERSION.md`（当前版本、与上版差异、当前架构）、`STRATEGY.md`（当前策略全貌，每条带为什么和定版时间）、`TESTS.md`（测试总账：过往测试的策略/数据/结论/状态，及新测试新策略的同步对比约定）、`CHANGELOG.md`（2026-12-10 11:39 上次同步以来的调整时间线，具体时间/改了什么/为什么/实测结果）
+- `ledger.md` 台账全文（3926 行，唯一数据真相源，含每轮具体时间的操作记录）；`status-now.md` 实时状态
+- 成绩（2026-12-13 03:00 核查后）：累计参加成功 **268 轮**（手机 264＋MacBook 3＋家电 1），中奖 **0**，已确认未中 234，待查 18，未确认 16；2026-12-12 当天 90 轮全部确认未中
+- 核心变化：2026-12-12 20:32 用户确认参加后退出直播间资格失效，改为守房到开奖；执行手机只用华为 Mate 20 Pro（红米已淘汰）；Windows 中转＋本地识图上线，通道断线约 7 秒自动重连；队列只认真实倒计时；参加时机剩余 ≤180 秒直接参加；每小时目标 15 轮、争取 30 轮
+- Excel 记录表不在仓库内（本地 `~/workspace/douyin-fudai/抖音福袋记录.xlsx`），转发器原始日志未入库，识图服务口令文件不入库
+
+---
+
+---
+
+> ⚠️ **以下为上版（2026-12-10）说明，仅保留作历史，其中多条规则已被推翻，不要照做**：包括“参加完立刻退出”（已作废，必须守房到开奖）、“主力红米 K100”（已淘汰，只用华为）、“只抽手机含红米/小米”（现只抽 iPhone/MacBook）、“下一轮 5 分钟内提前进房”（推算已取消，只认真实倒计时）。现行规则以上面大前提与 `STRATEGY.md` 为准，过往测试与结论见 `TESTS.md`。
+
+快照时间：2026-12-10 11:25（Asia/Shanghai）
+来源：Muse 本地工作目录 `~/workspace/douyin-fudai/` 的当前全部台账与运转逻辑代码，原样同步。
+
+这个仓库的目标：另一个 bot 只读这个仓库，不依赖聊天记录，也能接手继续抽。
+
+## 成绩（以台账为准，截至 2026-12-10 11:06）
+
+- 累计参加成功 **133 轮**（手机 130＋MacBook 3），中奖 **0 轮**，待查 4 轮
+- 2026-12-10 白天：4 轮，均为 iPhone 17（刘媛媛约 10:33:01、彩虹夫妇约 10:49:15、刘媛媛约 11:03:37、彩虹夫妇约 11:04:20）
+- 2026-12-09 全天：59 轮（手机 56＋MacBook 3），全部确认未中；真错过 18 轮
+- 2026-12-09 21:41 时累计 129 轮；12-08 早 5 轮全部确认未中
+
+===== VERSION.md (4388 bytes) =====
+# 当前版本 v2026.12.13
+
+快照时间：2026-12-13 上午（Asia/Shanghai）
+上版：2026-12-10 11:39 同步（提交 78d4cab，累计参加 136 轮口径）
+本版：累计参加成功 268 轮（手机 264＋MacBook 3＋家电 1），中奖 0，已确认未中 234，待查 18，未确认 16（2026-12-13 03:00 通知核查后）。2026-12-12 当天 90 轮全部确认未中。
+
+> 大前提（参加后不能退出直播间、只抽 iPhone/MacBook、只认真实倒计时等八条）与整体框架见 `STRATEGY.md` 顶部，先读那一节。
+
+## 与上版的核心差异
+
+1. **参加后必须留在直播间守到开奖**（2026-12-12 20:32 用户确认：退出直播间福袋资格失效）。上版“参加完立刻退出去下一间”的打法作废——那批轮次资格可能已受影响，这也可能是 268 轮 0 中奖的原因之一（未证实，通知里退出过的轮次也显示“未中奖”）。
+2. **执行手机只用华为 Mate 20 Pro**。红米 K100 自 2026-12-11 02:58 离线，2026-12-11 09:32 用户定淘汰。
+3. **Windows 中转＋本地识图上线**（2026-12-12 17:53 起）：Windows 局域网 ADB 连华为，本地 RapidOCR 截图识字只回文字；SSH 隧道调用识图服务；通道加固后断线约 7 秒自动重连（2026-12-13 01:35–01:50 部署）。
+4. **队列只认真实倒计时**（2026-12-12 18:49 用户取消“约 5 分钟一轮”推算）；参加时机剩余 ≤180 秒直接参加守房（2026-12-12 23:00 轮后放宽，原压 60–90 秒丢轮）。
+5. **每小时目标 15 轮、争取 30 轮**（2026-12-12 21:01/21:04 用户定），每小时对账并记差距原因；每动作一行记录（开始/结束时间、耗时、房间、动作、结果）。
+6. 两条代码线（GPT 联合开发、Grok 档案）2026-12-12 19:23 起暂停，等用户说恢复；抽奖本身不受影响。
+
+## 当前架构
+
+- 执行手机：华为 Mate 20 Pro（LYA-AL00，HarmonyOS 3.0.0），分辨率覆写 720×1560。无无线调试开关，重启后需 USB 跑 `adb tcpip 5555`；手机 Tailscale 必须 Connected。
+- 直连通道：本地 127.0.0.1:15559 → Tailscale → 华为 5555。
+- Windows 通道：Windows 经局域网 ADB 连华为（华为局域网 IP 会随 Wi-Fi 漫游变化，2026-12-13 01:00 前后变为 192.168.1.16，连不上先核对手机当前 IP）；`tailscale serve` 把 Windows ADB 5037 以 5038 只开给 tailnet，本地转发 15561；Windows 本地 RapidOCR 识图服务由计划任务 FudaiBridge 托管（127.0.0.1:8765，口令文件不入库），经 SSH 隧道 15565→8765 调用；直连 Windows 终端经本地转发 15564→SSH。
+- 通道保活：三条通道每 5 秒检查、30 秒探活、断了自动重连（实测 7 秒恢复）；`channel_keeper.sh`、`keep_forwarders.sh`（每 2 分钟查转发器）。
+- 抽奖中禁用整图传输（约 1.3MB 截图两次冲断隧道），参加成功证据改识图文字。
+- 时间表：黄金时段 08:00–15:00、20:00–次日 01:30 抽奖；15:00–16:00 统计；16:00–20:00 优化测试；01:30–08:00 整理＋03:00 查结果通知。
+
+## 文档索引
+
+- `STRATEGY.md` — 当前策略全貌，每条带为什么和定版时间
+- `TESTS.md` — 测试总账：过往测试的策略/实测数据/结论/状态（已定版/已否决/待验证），顶部有新测试新策略的同步对比约定
+- `CHANGELOG.md` — 2026-12-10 11:39 上次同步以来的调整时间线（具体时间、改了什么、为什么、实测结果）
+- `ledger.md` — 台账全文（唯一数据真相源，3926 行，含每轮具体时间的操作记录）
+- `status-now.md` — 实时状态
+- `brief-four-ai-review-20261212.md` + `review-*.md` — 四家 AI（ChatGPT/Grok/DeepSeek/Gemini）三轮审查的简报与结论
+- `ab-test-20261212.md` — 新旧巡房方法对照实测
+- `windows-bridge/` — Windows 识图服务代码（不含口令）
+- `draw-logs/` — 2026-12-12 晚至 12-13 凌晨每半小时抽奖的动作日志
+- Excel 记录表不在仓库内（本地 `~/workspace/douyin-fudai/抖音福袋记录.xlsx` 及目标目录副本），避免大二进制入库；生成脚本 `build_fudai_xlsx.py` 在仓库内（注意：不要重跑它，会删手工维护的单日 sheet，日常只做定向更新）。
+- 转发器原始日志（forward-*.log）体积大且多为噪声，未入库；关键事件都在台账里。
+
+===== STRATEGY.md (14159 bytes) =====
+# 当前策略（v2026.12.13）
+
+每条写明：怎么做、为什么、什么时候定的。素材来自台账与用户决定，只写有依据的。过往测试的策略、实测数据与结论见 `TESTS.md`；新测试/新策略按 `TESTS.md` 顶部的同步约定追加并三处同步（本文件＋`CHANGELOG.md`＋`TESTS.md`），保证新旧可对比。
+
+## 大前提（先读这一节，其他一切策略都服从它）
+
+> **1. 参加福袋之后不能退出直播间。** 退出抽奖资格就失效，必须留在房里守到开奖、看到结果再走。依据：福袋页面写“请勿离开直播间，否则会失去抽奖资格”；2026-12-12 20:32 用户确认“退出直播间就失效了”。此前“参加完立刻退出、去下一间”的打法已作废，那批旧轮次资格可能已受影响（这也可能是累计 268 轮 0 中奖的原因之一，未证实）。一切调度都从这一条推导：每轮参加都会把手机占用到开奖，所以只挑倒计时短的轮次、长倒计时只记队列不提前参加。
+>
+> **2. 只抽一等奖是 iPhone 或 MacBook 的福袋。** MacBook 与 iPhone 同级优先，任何 MacBook 都抽；红米/其他手机、平板、相机、耳机等非目标奖品默认跳过（用户说“红米也抽”时才解除，非手机奖品仍跳过）；有观看时长要求的福袋不抽；森觅美学不纳入监测。陈泽、旭旭宝宝会员红包里就是 iPhone，必须参加，不要被“会员红包”字样误导跳过。
+>
+> **3. 开奖时间只认福袋页面的真实倒计时。** 用观察时刻加剩余倒计时换算出准确开奖时间并二次核实；不推算下一轮——“每约 5 分钟一轮”的推算已于 2026-12-12 18:49 由用户取消。队列里只存真实倒计时，没有真实已知下一轮就去各个直播间看看发现新轮次。图标和购物车上显示的时间只当入口线索，不作开奖依据。
+>
+> **4. 数据只记手机实测、二次核实过的。** 不编数字、不沿用旧数、不拿设计稿示例数字充数；台账 `ledger.md` 是唯一数据真相源。每个动作一行记录（开始时间到秒、结束/耗时、房间、动作、结果），做完立刻写，不攒批补记、不估填时间；参加成功立刻同步，不许异步攒到最后。
+>
+> **5. 执行设备只有一台：华为 Mate 20 Pro。** 红米 K100 已于 2026-12-11 淘汰（2026-12-11 09:32 用户定）。一台手机同一时间只能守一间房，撞时间的其他轮次记错过，不为赶下一轮提前退房（见大前提 1）。
+>
+> **6. 付费与弹窗的红线。** 参加需付费时 1 钻石直接付、不用问（2026-12-08 用户定，2026-12-10 09:50 再确认）；付费确认框超过 1 钻石就停下汇报；要充抖币告诉用户。优惠券、转盘等弹窗只点 X 关掉，绝不点领取或支付；先认清是福袋再点，粉色礼物图标与券图标左右位置会互换。
+>
+> **7. 只在黄金时段抽奖。** 白天 08:00–15:00、晚间 20:00–次日 01:30 是黄金时段（2026-12-10 05:31 用户定）；15:00–16:00 做数据统计，16:00–20:00 与 01:30–08:00 做整理、测试、优化（测试性参加以优化为目的，不刷轮次）；凌晨 3 点查开奖通知核对结果。
+>
+> **8. 优化自己决定，正确率是底线。** 具体怎么优化由 Muse 看着办（2026-12-12 19:38 用户授权），但必须保持正确率；碰到问题先自己想办法解决、尝试并测试验证，再汇报结果和实测，不只报问题清单（2026-12-12 21:03 用户定）；现在没遇到的问题先不动，不预先处理。汇报如实：有改善就是有，没有就是没有，不硬说有进展。
+
+## 整体框架（一页看清全貌，细节见后面各节）
+
+- **目标**：每小时参加成功基础 15 轮、争取 30 轮；每小时对账与两档的差距并记原因。（→ 第 2 节）
+- **调度**：队列只存真实倒计时、按开奖时间从近到远处理；福袋页面已打开且剩余 ≤180 秒直接参加守房；倒计时长的记队列离开、临近再返房，不锁死手机；队列有 3 分钟内开奖时不新巡房、先返房。（→ 第 3、4 节）
+- **查房（巡房）**：走“我 → 关注 → 直播中”，每小时刷新一次关注页；A 级房（近 2 小时出过 iPhone/MacBook、图标出现快）占巡房 70–80%，C 级房降权 15–20 分钟后复查；没福袋等待常规最多 30 秒、已知无袋/非目标房 18 秒；购物车兜底默认关，仅 A 级房且时间充裕时例外。（→ 第 5 节）
+- **参加动作**：进房先认清左上角粉色礼物图标（双图标时左边是会员红包、右边才是福袋，点右边）；图标只写“待参与”无倒计时立刻点开核实；一键发评论参加（进房后加 2–4 秒随机延迟）；成功要有“任务已完成/等待开奖/请勿离开直播间”等页面证据，再点开确认一遍。（→ 第 7 节）
+- **守房与开奖**：参加成功后留在房里直到开奖结果出现，记录后再退房；撞时间的轮次记错过。（→ 第 1 节）
+- **记录与对账**：每动作一行、立刻写进台账；每小时汇总动作耗时分布、找最大浪费并优化下一小时；凌晨 3 点查“超级福袋助手”通知核对结果；汇报只报当日、分三个时段（白天黄金/晚间黄金/凌晨）再逐小时。（→ 第 8 节）
+- **通道**：华为直连（Tailscale）＋ Windows 中转本地识图（截图识字只回文字）；三条通道自动保活、断线秒级重连；抽奖中禁用整图传输（会崩隧道），成功证据用识图文字。（→ 第 9 节）
+
+## 1. 参加后留在直播间守到开奖
+
+- 怎么做：参加成功后不退出，留在房里直到开奖结果出现，记录后再退房去下一间；撞时间的其他轮次记错过。
+- 为什么：福袋页面写“请勿离开直播间，否则会失去抽奖资格”；2026-12-12 20:32 用户确认“退出直播间就失效了”。此前“参加完立刻退出”的旧打法作废，那批轮次资格可能已受影响（未证实）。守房实测：第 263 轮富牛牛守到 20:34:38 开奖未中；第 265 轮四火姐姐守到约 21:03 开奖读到未中奖弹窗；第 268 轮陈三废姐弟守房未中。
+
+## 2. 每小时目标：基础 15 轮，争取 30 轮
+
+- 为什么：2026-12-12 20:00–21:00 尝试 9 轮成功 8 轮，用户 21:01 说“一个小时 9 轮我觉得少了”，定基础 15 轮/小时，21:04 再定争取 30 轮/小时。守房后每轮占用手机数分钟，必须靠挑短倒计时轮次＋队列供给把轮次顶上去。每小时对账与 15/30 两档差距并记原因。
+
+===== TESTS.md (11458 bytes) =====
+# 测试总账（过往测试的策略、数据、结论）
+
+本文件汇总项目至今所有重要测试：每项写清目的、方法/策略、实测数据、结论、日期与状态。现行策略见 `STRATEGY.md`，调整时间线见 `CHANGELOG.md`，原始记录见 `ledger.md` 与各 brief/review 文档。只写有实测或记录依据的，不编数字。
+
+## 后续同步约定（新测试/新策略怎么进来、怎么对比）
+
+1. **新测试一律按同一模板追加到本文件**，放在对应主题下或文末新开一节，字段齐全：
+- 日期（到时段）、测试目的、方法/策略（与旧办法的差别写清）、测试数据（实测数字，注明样本量）、结论、状态（已定版 / 已否决 / 待验证）、与旧策略对比（快/慢多少、成功率变化、代价是什么）。
+2. **策略变更三处同步**：改 `STRATEGY.md` 对应条目（注明定版日期与依据）、在 `CHANGELOG.md` 按时间追加一条（具体时间、改了什么、为什么、实测结果）、在本文件把被取代的旧策略状态改成“已否决/已取代”并指向新条目。保证任何时候都能看出“现在用哪版、上一版是什么、为什么换”。
+3. **没改善就写没改善**：测试结论如实记录，不硬说有进展（2026-12-10 13:59 用户定）。样本不足就写“待验证”，不下结论。
+4. **数据口径**：只记手机实测、二次核实过的数据；累计数从台账明细算；纠错留痕不改旧账。
+
+---
+
+## 1. 参加完立刻退出 vs 守房到开奖
+
+- 日期：2026-12-05 立项至 2026-12-12 20:32 用旧打法；2026-12-12 20:32 定版新打法。
+- 目的/背景：旧打法参加成功后立刻退出直播间去下一间，轮次多（2026-12-12 白天 75 轮）。福袋页面明示“请勿离开直播间，否则会失去抽奖资格”；四家 AI 审查中 ChatGPT flag 了退出失格风险；2026-12-12 20:32 用户确认“退出直播间就失效了”。
+- 数据：累计参加成功 268 轮、中奖 0（2026-12-13 03:00 核查：确认未中 234、待查 18、未确认 16）。退出过的轮次在通知里也显示“未中奖”，资格到底算不算有效无法证实——0 中奖可能与退出有关，未证实。
+- 守房实测：第 263 轮富牛牛守到 20:34:38 开奖未中；第 265 轮四火姐姐守到约 21:03 读到未中奖弹窗；第 268 轮陈三废姐弟守房未中。第 262 轮（20:29）按旧规则退出，资格可能已失。
+- 结论：旧打法作废。参加即守房到开奖，撞时间的轮次记错过；调度改为挑短倒计时轮次（见第 2、3 项）。代价：每轮占用手机数分钟，晚间轮次明显变少（见第 10 项）。
+
+## 2. 参加时机：压到剩余 60–90 秒 vs 剩余 ≤180 秒直接参加
+
+- 日期：2026-12-12 21:03 四家审查后先试压 60–90 秒；2026-12-12 23:00 轮后放宽。
+- 目的：守房时代想缩短守房占用，把参加压到临近开奖。
+- 数据：返房后等粉色礼物图标出现要 30–35 秒、重进两次，22:30 轮只剩 5 秒没赶上；图标有时全程不出现，压太晚直接丢轮。进房到参加成功实测 64–91 秒、平均约 78 秒（四家审查汇总）。
+- 结论：福袋页面已打开且剩余 ≤180 秒直接参加守房；倒计时 >3 分钟只记队列离开、临近再返房；队列有 3 分钟内开奖时不新巡房。调度阈值约 2.5 分钟（四家审查按实测收敛）。
+
+## 3. 队列推算“约 5 分钟一轮”
+
+- 日期：2026-12-12 18:49 用户取消。
+- 方法（旧）：按每间房约 5 分钟一轮推算下一轮开奖时间排队。
+- 数据/问题：推算出的轮次经常不存在，排队等空气；真实倒计时被推算值覆盖后还会忘记已发现的轮次。
+- 结论：队列只存福袋页面真实倒计时换算的开奖时间；没有真实已知下一轮就去巡房发现；发现的每个真实倒计时都记进队列不丢弃（2026-12-12 19:41 用户定），按开奖从近到远处理。
+
+## 4. Windows 本地识图 vs 整图传输（对照实测）
+
+- 日期：2026-12-12 19:36–19:47（`ab-test-20261212.md`）。
+- 方法：同一手机、同一 Windows 通道、同一组 4 间房同顺序（小小101/富牛牛/孙坚/陈赫）、45 秒等待上限、不参加、不走购物车。识图轮：Windows 本地 RapidOCR 截图识字只回文字；截图轮：整图传回看图判断。
+
+===== CHANGELOG.md (7995 bytes) =====
+# 调整时间线（2026-12-10 11:39 上次同步 → 2026-12-13）
+
+按时间顺序：具体时间、改了什么、为什么、实测结果。素材来自台账与用户决定，只写有依据的。
+
+## 2026-12-10 下午–晚间
+
+- 11:48 用户定项目核心目标：只抓三件事——提高符合条件福袋参加成功率、缩短发现到参加成功时间、持续高效率巡房；不再花大量精力做安全门禁/复杂审核，不推倒重写，不改 Tailscale＋安卓架构。
+- 12:19 用户定 GPT 与 Muse 联合开发分工（GPT-6 定目标/方案/审代码，Muse 查源码/改代码/实机验证），直接在对话里汇报不让用户转述。
+- 白天参加多轮；陈泽、陈伯各一轮结果至今待查（通知里没找到）。
+
+## 2026-12-11
+
+- 02:58 红米 K100 离线（手机侧 Tailscale/无线调试掉了），此后一直未恢复。
+- 09:32 用户定：改用华为 Mate 20 Pro 抽，红米准备淘汰、不再作为执行机。为什么：红米长期离线修不好，华为链路可用。
+- 上午华为参加 15 轮（刘媛媛 5、郭小胖 3、彩虹夫妇 2 等）；郭小胖奖品轮换大疆相机、彩虹夫妇/刘媛媛部分轮次红米，按本段跳过规则跳过——奖品轮换必须每轮重新核实。
+- 新增 `plan-pink-icon-recognition-20261211.md`（粉色礼物图标识别方案）、`brief-efficiency-20261211.md`（效率简报）、`shot-fast-path-20261211.md`（截图快路径）。
+
+## 2026-12-12 白天（08:00–15:00，参加 75 轮）
+
+- 白天段参加 75 轮（iPhone 17×50、iPhone 18 Pro×25），贾乃亮一间 22 轮（11:01–13:01 用户指定常驻只抽 iPhone 18 Pro）；明确错过 7 轮。累计到 253 轮。
+- 15:46 巡房记录（`patrol-record-20261212-1546.md`、`巡房记录-2026-12-12.txt`）；当日总结 `当日总结-2026-12-12-1500.md`。
+- 15:44–17:21 DeepSeek 三轮巡房审查（简报与结论：`brief-deepseek-*.md`、`deepseek-*-review-20261212.md`）：广撒网＋50 秒等待在守房时代已过时，长倒计时不能锁死手机。
+
+## 2026-12-12 傍晚–晚间（策略大改）
+
+- 16:10 关注澳门COCO姐（抖音号 987COCO），关注数 44→45；不关注仿冒小号。
+- 17:53 Windows 中转建立：华为 USB 线只能充电，改走 Windows 局域网 ADB 连华为；`tailscale serve` 把 Windows ADB 5037 以 5038 只开给 tailnet，本地转发 15561。
+- 18:49 用户取消“约 5 分钟一轮”推算：队列只存真实倒计时换算的开奖时间，没有真实下一轮就去巡房发现。为什么：推算轮次经常不存在。
+- 19:00 华为三轮复测进房前崩溃：`mate20pro` 配置缺进房坐标字段；GPT-6 19:05 裁定可加字段但坐标不许抄红米、须独立校准；随后建成配置预检（fail-closed），183 个测试通过。徽章识别/干净退出仍零实机证据。
+- 19:07 Windows 本地识图（RapidOCR）跑通：截图＋识字只回文字，整趟约 3.7 秒；对照实测单次读屏 5.7 秒 vs 传整图 13.1 秒，快约 57%；每间房 47.8 秒 vs 87.3 秒（`ab-test-20261212.md`）。点倒计时文字打开福袋页面只成功 1/4，改为点倒计时文字上方约 25px 的粉色礼物图标中心。
+- 19:09/19:23 用户定浏览器登录走家宽：云端浏览器不能改出口，不得用它登录用户账号；20:01 一次性例外允许四家 AI 在云端浏览器登录。
+- 19:23 用户暂停 Grok 与 GPT 两条代码线（不改代码、不操作手机、不发消息、不安排复测），盯测试的定时任务停用；抽奖不受影响。
+- 19:28 Windows 直连终端打通（OpenSSH 开机自启、防火墙只放行 tailnet 22 口、本地转发 15564）；识图服务改由计划任务 FudaiBridge 托管（SSH 会话里起的进程会随会话被杀），经 SSH 隧道 15565 调用。
+- 19:38 用户定优化授权边界：具体怎么优化 Muse 看着办，但保持正确率，正确率是底线。
+- 19:41 用户定队列不许忘记发现：每个真实倒计时都记进队列，按开奖从近到远处理。
+- 19:52 提前开抽，3 轮参加成功（第 255–257 轮）。
+- 19:55 用户下令四家 AI（ChatGPT/Grok/DeepSeek/Gemini）全部开思考模式审查全套策略/数据/代码；三轮流程：同简报并行盲问→汇总→互传全文互相质疑→再汇总。简报 `brief-four-ai-review-20261212.md`，结论 `review-*.md`。收敛结论：参加阈值按实测约 2.5 分钟；先修 Windows 识图可靠性；跳过房间需两次确认＋冷却复查；本地循环先影子验证（一致率 ≥95%、≥50 间房）再接管；持续传画面只作隔离实验。Gemini/Grok 思考模式需付费，未付费前用免费模式并标明深度差距（待用户决定）。
+- 20:00–21:00 晚间段尝试 9 轮成功 8 轮（第 258–265 轮）；影视飓风 iPhone 18 含观看 5 分钟条件跳过。
+- **20:32 用户确认参加后退出直播间资格失效**，旧“参加完立刻退出”作废，改为参加即守房到开奖；调度阈值按实测改 2.5 分钟。为什么：福袋页面明示请勿离开直播间；ChatGPT 审查也 flag 了这个风险。此前退出过的轮次资格可能受影响，如实记录不改旧账。
+- 20:38 用户睡前强调：不要浪费时间等确认，已授权的事自己做完，早上要看到结果不是待确认清单。
+
+Full file tree with sizes (bytes, path):
+     175  .gitignore
+    7995  CHANGELOG.md
+    5741  CURRENT-STATUS-2026-12-10.md
+   10242  README.md
+   14159  STRATEGY.md
+   11458  TESTS.md
+    7782  TOTAL-2026-12-10.md
+    4388  VERSION.md
+   13059  ab-test-20261212.md
+    4588  ace-slow-transfer-summary-for-gemini.md
+    4949  adb_tailscale_forward.py
+   55992  analysis-2026-12-08.md
+    3878  android-setup.md
+   43168  audit-2026-12-08-phase1.md
+   36786  audit-2026-12-10-contradictions.md
+   19256  brief-deepseek-patrol-20261212.md
+   25484  brief-deepseek-patrol2-20261212.md
+   12103  brief-deepseek-synthesis-20261212.md
+    9352  brief-efficiency-20261211.md
+   14602  brief-four-ai-review-20261212.md
+    2062  brief-patrol-value-20261212.md
+   15316  brief-windows-adb-2026-12-10.md
+   11043  build_excel.py
+    9334  build_fudai_xlsx.py
+    2272  channel_keeper.sh
+     598  config/GOAL.md
+   10633  current-logic-2026-12-10.md
+    3306  deepseek-patrol-review-20261212.md
+    3937  deepseek-patrol2-review-20261212.md
+    3447  deepseek-synthesis-review-20261212.md
+    5790  diag_ace6.py
+    5330  docs/ARCHITECTURE.md
+    6785  docs/DASHBOARD.md
+    3784  docs/DEVICE.md
+    2769  docs/LEDGER.md
+    5374  docs/OPERATIONS.md
+   13680  docs/RULES.md
+    7307  docs/TROUBLESHOOTING.md
+  121967  douyin_fudai_runner.py
+   12566  draw-logs/draw-0000-20261213.log
+    2978  draw-logs/draw-0030.log
+    5361  draw-logs/draw-0100.log
+    2475  draw-logs/draw-0100b.log
+   14396  draw-logs/draw-2100-20261212.log
+   31688  draw-logs/draw-2130-20261212.log
+   29411  draw-logs/draw-2200-20261212.log
+    6157  draw-logs/draw-2230.log
+   27048  draw-logs/draw-2230b.log
+    6162  draw-logs/draw-2300.log
+   26757  draw-logs/draw-2300b.log
+   40054  draw-logs/draw-2330-20261212.log
+   20317  draw_0000.py
+   20246  draw_0030.py
+   20673  draw_0100.py
+    5547  draw_2000.py
+   11502  draw_2030.py
+    3986  draw_2100.py
+   14299  draw_2130.py
+   14270  draw_2200.py
+   14465  draw_2230.py
+   14744  draw_2300.py
+   15009  draw_2330.py
+    2996  draw_now.py
+    3845  faults/README.md
+    7116  faults/diagnosis/diag-log-ace6-20261208.jsonl
+   10409  faults/discussions/multi-ai-huawei-forwarder-synthesis-2026-12-09.md
+     143  faults/forwarder-logs/forward-20261208-huawei-2.log
+     143  faults/forwarder-logs/forward-20261208-huawei.log
+     143  faults/forwarder-logs/forward-20261208.log
+      87  faults/forwarder-logs/forward-20261209-huawei-1615.log
+      87  faults/forwarder-logs/forward-20261209-huawei-1625.log
+      87  faults/forwarder-logs/forward-20261209-huawei-1635.log
+      87  faults/forwarder-logs/forward-20261209-huawei-1645.log
+     143  faults/forwarder-logs/forward-20261209-huawei-1702.log
+     143  faults/forwarder-logs/forward-20261209-huawei-1712.log
+      87  faults/forwarder-logs/forward-20261209-huawei-1732.log
+     143  faults/forwarder-logs/forward-20261209-huawei-1734.log
+      87  faults/forwarder-logs/forward-20261209-huawei-1911.log
+     143  faults/forwarder-logs/forward-20261209-huawei-1912.log
+     199  faults/forwarder-logs/forward-20261209-huawei-2.log
+      87  faults/forwarder-logs/forward-20261209-huawei-2023.log
+     143  faults/forwarder-logs/forward-20261209-huawei-2024.log
+      87  faults/forwarder-logs/forward-20261209-huawei-2038.log
+      87  faults/forwarder-logs/forward-20261209-huawei-2050.log
+     223  faults/forwarder-logs/forward-20261209-huawei-2100.log
+    6003  faults/forwarder-logs/forward-20261209-huawei-2107.log
+   26879  faults/forwarder-logs/forward-20261209-huawei-2108.log
+   10695  faults/forwarder-logs/forward-20261209-huawei-2113.log
+   12259  faults/forwarder-logs/forward-20261209-huawei-2122.log
+   45035  faults/forwarder-logs/forward-20261209-huawei-2126.log
+   10287  faults/forwarder-logs/forward-20261209-huawei-2133.log
+      87  faults/forwarder-logs/forward-20261209-huawei-3.log
+      87  faults/forwarder-logs/forward-20261209-huawei.log
+   22255  faults/forwarder-logs/forward-20261210-huawei-0125.log
+    7839  faults/forwarder-logs/forward-20261210-huawei-0137.log
+    6819  faults/forwarder-logs/forward-20261210-huawei-0147.log
+    6411  faults/forwarder-logs/forward-20261210-huawei-0157.log
+   16543  faults/forwarder-logs/forward-20261210-huawei-0208.log
+    3215  faults/forwarder-logs/forward-20261210-huawei-0257.log
+    7839  faults/forwarder-logs/forward-20261210-huawei-0259.log
+     101  faults/forwarder-logs/forward-20261210-huawei-0300.log
+    1991  faults/forwarder-logs/forward-20261210-huawei-0309.log
+   59859  faults/forwarder-logs/forward-20261210-huawei-0310.log
+   12939  faults/forwarder-logs/forward-20261210-huawei-0320.log
+   10967  faults/forwarder-logs/forward-20261210-huawei-0329.log
+    7499  faults/forwarder-logs/forward-20261210-huawei-0339.log
+    6751  faults/forwarder-logs/forward-20261210-huawei-0349.log
+    6547  faults/forwarder-logs/forward-20261210-huawei-0359.log
+    7159  faults/forwarder-logs/forward-20261210-huawei-0500.log
+    7907  faults/forwarder-logs/forward-20261210-huawei-0513.log
+    4303  faults/forwarder-logs/forward-20261210-huawei-0522.log
+    6003  faults/forwarder-logs/forward-20261210-huawei-0524.log
+    5323  faults/forwarder-logs/forward-20261210-huawei-0532.log
+    7159  faults/forwarder-logs/forward-20261210-huawei-0534.log
+   12395  faults/forwarder-logs/forward-20261210-huawei-0543.log
+    5051  faults/forwarder-logs/forward-20261210-huawei-0553.log
+   10423  faults/forwarder-logs/forward-20261210-huawei-0554.log
+   15047  faults/forwarder-logs/forward-20261210-huawei-0603.log
+   16407  faults/forwarder-logs/forward-20261210-huawei-0725.log
+    4915  faults/forwarder-logs/forward-20261210-huawei-0736.log
+   68155  faults/forwarder-logs/forward-20261210-huawei-0745.log
+   16271  faults/forwarder-logs/forward-20261210-huawei-0805.log
+    9539  faults/forwarder-logs/forward-20261210-huawei-0815.log
+   37283  faults/forwarder-logs/forward-20261210-huawei-0855.log
+   10083  faults/forwarder-logs/forward-20261210-huawei-0907.log
+   40139  faults/forwarder-logs/forward-20261210-huawei-0926.log
+    7567  faults/forwarder-logs/forward-20261210-huawei-1007.log
+   65639  faults/forwarder-logs/forward-20261210-huawei-1046.log
+   13415  faults/forwarder-logs/forward-20261210-huawei-1055.log
+   64211  faults/forwarder-logs/forward-20261210-huawei-1116.log
+   31231  faults/forwarder-logs/forward-20261210-huawei-1126.log
+     199  faults/forwarder-logs/forward.log
+    1178  faults/watchdog/huawei-adb-watch.json
+  342329  faults/watchdog/huawei-adb-watch.jsonl
+    1110  faults/watchdog/huawei-adb-watch.sh
+    2400  find_badge.py
+    2592  github-research.md
+   32187  gpt6-round2-review-2026-12-10.md
+   15629  huawei-brief-for-three-ais-20261209.md
+    4363  huawei-to-redmi-reflection-2026-12-10.md
+     911  huawei_termux_setup.sh
+    1310  keep_forwarders.sh
+  319621  ledger-2026-12-08-2252.txt
+  322387  ledger-2026-12-08-2255.txt
+  364494  ledger-2026-12-09-0115.txt
+  168983  ledger-2026-12-11.md
+   54433  ledger-archive-2026-12-05-to-2026-12-07-morning.md
+ 1608637  ledger.md
+     944  ocr_watch.sh
+    3730  optimize-20261213-actions.md
+   46694  p0-round2-diff.txt
+   21242  patrol-record-20261212-1546.md
+    3811  patrol-win-old-record-20261212.md
+    4304  patrol-win-record-20261212.md
+   46014  plan-2026-12-09-morning.md
+    3895  plan-pink-icon-recognition-20261211.md
+    7068  poll_and_join.py
+   18012  poll_and_join_v3.py
+    6846  project-background-2026-12-10.md
+  129381  records/chat-exports/03-用Tailscale远程控制手机.md
+   49429  records/chat-exports/05-御三家.md
+   80806  records/chat-exports/06-远程抽取iPhone抖音福袋.md
+   18359  records/chat-exports/08-一加 Ace 6 真机适配诊断.md
+    8510  records/chat-exports/10-福袋操作台账整理.md
+    3196  records/excel/抖音福袋记录-20261209-1929备份-当日.md
+   16886  records/excel/抖音福袋记录.md
+   38519  records/excel/福袋统计-20261210.md
+   63142  records/shots-inventory-2026-12-10.md
+   23939  redmi-summary-2026-12-10.md
+    3062  redmi/README.md
+    3758  redmi/discussions/multi-ai-brief-2026-12-09-huawei-redmi-optimization.md
+    8047  redmi/discussions/multi-ai-round5-synthesis-2026-12-09-huawei-redmi.md
+    5366  redmi/logs/forwarder/forward-20261209-k100-1700.log
+    8642  redmi/logs/forwarder/forward-20261209-k100-1716.log
+   11826  redmi/logs/forwarder/forward-20261209-k100-2000.log
+     698  redmi/logs/forwarder/forward-20261209-k100-2038.log
+    1978  redmi/logs/forwarder/forward-20261209-k100-2103.log
+    1378  redmi/logs/forwarder/forward-20261209-k100.log
+      86  redmi/logs/forwarder/forward-20261210-k100-0300.log
+      86  redmi/logs/forwarder/forward-20261210-k100-0359.log
+      86  redmi/logs/forwarder/forward-20261210-k100-0502.log
+     198  redmi/logs/forwarder/forward-20261210-k100-0515.log
+      86  redmi/logs/forwarder/forward-20261210-k100-0737.log
+     358  redmi/logs/forwarder/forward-20261210-k100-0801.log
+    1106  redmi/logs/forwarder/forward-20261210-k100-0805.log
+    1378  redmi/logs/forwarder/forward-20261210-k100-0909.log
+     358  redmi/logs/forwarder/forward-20261210-k100-1118.log
+     902  redmi/logs/forwarder/forward-20261210-redmi-0129.log
+    2602  redmi/logs/forwarder/forward-20261210-redmi-0131.log
+    1242  redmi/logs/forwarder/forward-20261210-redmi-0809.log
+     970  redmi/logs/forwarder/forward-20261210-redmi-0819.log
+     834  redmi/logs/forwarder/forward-20261210-redmi-0831.log
+     698  redmi/logs/forwarder/forward-20261210-redmi-0941.log
+     562  redmi/logs/forwarder/forward-20261210-redmi-0950.log
+    4506  redmi/logs/forwarder/forward-20261210-redmi-0951.log
+      86  redmi/logs/forwarder/forward-20261210-redmi-1116.log
+   14976  redmi/results/notes-20261210-0300.md
+    5964  redmi/results/notes-20261210-0530.md
+    7740  redmi/setup/04-Redmi K100 usb 调试设置.md
+    4946  redmi/shots/INDEX.md
+    1064  redmi/watchdog/redmi-adb-watch.json
+  157106  redmi/watchdog/redmi-adb-watch.jsonl
+    1096  redmi/watchdog/redmi-adb-watch.sh
+   13929  retest_entry_identity.py
+    1900  review-chatgpt-20261212.md
+    1371  review-deepseek-20261212.md
+    7733  review-four-round1-20261212.md
+    3161  review-four-round2-20261212.md
+    1811  review-four-round3-20261212.md
+    2077  review-gemini-20261212.md
+    1582  review-grok-20261212.md
+     206  review-patrol-deepseek-20261212.md
+     841  review-round2-chatgpt-20261212.md
+     728  review-round2-deepseek-20261212.md
+     683  review-round2-gemini-20261212.md
+     625  review-round2-grok-20261212.md
+     308  review-round3-chatgpt-20261212.md
+     362  review-round3-deepseek-20261212.md
+     327  review-round3-gemini-20261212.md
+     572  review-round3-grok-20261212.md
+    5708  reviews/2026-12-13-daytime/README-事实清单.md
+    6111  reviews/2026-12-13-daytime/brief-daytime-review-20261213.md
+   32389  reviews/2026-12-13-daytime/review-daytime-chatgpt-20261213.md
+   13462  reviews/2026-12-13-daytime/review-daytime-deepseek-20261213.md
+    3597  reviews/2026-12-13-daytime/review-daytime-gemini-20261213.md
+   13245  reviews/2026-12-13-daytime/review-daytime-grok-20261213.md
+    7954  reviews/2026-12-13-daytime/review-daytime-round2-20261213.md
+   10308  reviews/2026-12-13-daytime/review-daytime-synthesis-20261213.md
+    2653  reviews/2026-12-13-daytime/晚间落地-2026-12-13-白天复盘.md
+    5083  round3-synthesis-2026-12-10.md
+    2826  round_table.md
+    3746  shot-fast-path-20261211.md
+     839  shot.sh
+    1524  statistics-core.md
+   12141  statistics_core.py
+     632  status-now.md
+    3344  summary-2026-12-09-evening-addendum-1914.md
+   42942  summary-2026-12-09-evening-draft.md
+   42942  summary-2026-12-09-evening.md
+    8710  summary-2026-12-09-morning.md
+   11224  summary-2026-12-11-daytime.md
+    3884  test_build_fudai_xlsx.py
+  123698  test_runner.py
+    5292  test_statistics_core.py
+   28761  update_stats_20261211.py
+   12665  windows-bridge/bridge-v2.1.py
+    6357  windows-bridge/bridge-v2.py
+    5421  windows-bridge/bridge.py
+    5395  windows-bridge/deploy-plan-20261213.md
+    1262  windows-bridge/shadow-hook.md
+    1281  windows-bridge/shadow-records-20261213.jsonl
+    7331  windows-bridge/shadow.py
+    7311  windows-bridge/test_bridge_v21.py
+   23615  windows-plan/multi-ai-windows-brief-final-synthesis-2026-12-10.md
+    8417  windows-plan/multi-ai-windows-brief-round1-synthesis-2026-12-10.md
+   28352  巡房记录-2026-12-12.txt
+    4622  当日总结-2026-12-12-1500.md
