@@ -25,7 +25,7 @@
 - 优惠券/转盘只点 X，绝不点领取或支付；付费超过 1 钻石停下汇报。
 - 执行设备只有华为 Mate 20 Pro（红米已淘汰，archive 里红米资料是历史）。
 - 秘密/口令/令牌绝不入库；截图、Excel 不入库（本地路径见 README）。
-- 禁止往根目录丢新文件；禁止另起新台账文件，台账只追加 `ledger.md`。
+- 禁止往根目录丢新文件；台账只追加 `ledger.md`。例外（用户 2026-12-14 09:13 定）：`ledger/` 文件夹放按日期拆分的台账段（`ledger/YYYY-MM-DD.md`），供 GPT 等上传受限的 AI 通过链接读当天段；它是从 `ledger.md` 切出的副本，不是新台账，真相源仍是 `ledger.md`。
 
 ## 目录地图
 
@@ -35,6 +35,7 @@
 - `reviews/YYYY-MM-DD-<主题>/` 多 AI 审查与复盘（简报/回答/互评/汇总同一文件夹；索引见 `reviews/INDEX.md`）
 - `scripts/core/` 现行脚本；`scripts/stats/` 统计与 Excel；`scripts/tests/` 脚本测试；`scripts/draw-oneoff/` 过期一次性脚本
 - `windows-bridge/` Windows 端运行代码的同步快照（真代码在 Windows 本地跑，不在仓库内直接执行）
+- `ledger/` 按日期拆分的台账段，给 GPT 等上传受限的 AI 链接读取（只给当天/指定段，仍禁止通读整本）
 - `archive/` 历史台账、聊天导出、历史审计、淘汰设备、原始日志——保留原始事实，非现行口径
 
 ## 架构一句话
