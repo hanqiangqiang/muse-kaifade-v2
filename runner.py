@@ -146,13 +146,35 @@ FOCUS_BACKOFF_ZERO = [600, 1800, 3600]               # 零产出: 10/30/60分钟
 NON_TARGET_COOLDOWN = [900, 1800, 2700]              # 非目标统一: 15/30/45分钟
 room_state = {}
 def _atomic_json(path, obj):
+    # 写状态文件绝不许崩掉抽奖: 2026-12-15 15:29 save_queue的os.replace被占用
+    # PermissionError整进程退出, 队列轮次险丢(同日15:13日志写占用已修, 此处漏修)。
+    # replace重试仍失败就直写目标文件兜底, 最后失败只返回False不抛异常。
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(obj, f, ensure_ascii=False, indent=1); f.flush(); os.fsync(f.fileno())
-    if os.path.exists(path):
-        try: os.replace(path, path + ".bak")
-        except Exception: pass
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(obj, f, ensure_ascii=False, indent=1); f.flush(); os.fsync(f.fileno())
+    except OSError:
+        tmp = None
+    if tmp:
+        if os.path.exists(path):
+            try: os.replace(path, path + ".bak")
+            except Exception: pass
+        for delay in (0, 0.1, 0.2, 0.4, 0.8, 1.6):
+            if delay: time.sleep(delay)
+            try:
+                os.replace(tmp, path); return True
+            except OSError:
+                continue
+    for delay in (0, 0.1, 0.2, 0.4, 0.8):
+        if delay: time.sleep(delay)
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(obj, f, ensure_ascii=False, indent=1); f.flush(); os.fsync(f.fileno())
+            return True
+        except OSError:
+            continue
+    print("STATE_WRITE_FAILED", path, flush=True)
+    return False
 def save_room_state():
     try: _atomic_json(ROOM_STATE_PATH, room_state)
     except Exception: pass
@@ -312,13 +334,9 @@ def is_pseudo_room(name):
                 or re.fullmatch(r"\d+", name.strip()))
 
 def save_queue():
-    p = os.path.join(STATE_DIR, "queue.json"); tmp = p + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(queue, f, ensure_ascii=False, indent=1); f.flush(); os.fsync(f.fileno())
-    if os.path.exists(p):
-        try: os.replace(p, p + ".bak")
-        except Exception: pass
-    os.replace(tmp, p)
+    # 与room_state/browse_state共用_atomic_json(重试+直写兜底+不抛异常),
+    # 不再自带一份无保护replace(2026-12-15 15:29崩溃根因)
+    _atomic_json(os.path.join(STATE_DIR, "queue.json"), queue)
 def load_queue():
     global queue
     try:
