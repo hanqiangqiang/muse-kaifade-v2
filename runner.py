@@ -235,9 +235,23 @@ BROWSE_STATE_PATH = os.path.join(STATE_DIR, "browse_state.json")
 def load_last_browse_at():
     for path in (BROWSE_STATE_PATH, BROWSE_STATE_PATH + ".bak"):
         try:
-            return float(json.load(open(path, encoding="utf-8")).get("last_browse_at") or 0) or None
+            v=float(json.load(open(path, encoding="utf-8")).get("last_browse_at") or 0) or None
+            if v: return v
         except Exception: continue
-    return None
+    # 状态文件缺失(首次部署落盘版)时从动作记录找回上次刷视频, 防重启把逾期推后1小时(2026-12-15心跳实测: 上次07:06, 09:51部署后无状态文件)
+    latest=None
+    for back in (0,1):
+        day=(datetime.datetime.now()-datetime.timedelta(days=back)).strftime("%Y%m%d")
+        try: lines=open(os.path.join(LOG_DIR,f"actions-{day}.jsonl"),encoding="utf-8")
+        except Exception: continue
+        for line in lines:
+            try: r=json.loads(line)
+            except Exception: continue
+            if r.get("action")=="刷视频" and str(r.get("result","")).startswith("刷1个推荐"):
+                try: ts=datetime.datetime.fromisoformat(r["ts_end"]).timestamp()
+                except Exception: continue
+                if latest is None or ts>latest: latest=ts
+    return latest
 def save_last_browse_at(ts=None):
     try: _atomic_json(BROWSE_STATE_PATH, {"last_browse_at": ts or time.time()})
     except Exception: pass
@@ -1229,7 +1243,7 @@ def browse_one():
     """抽满1小时刷1个主页推荐短视频(2026-12-13 18:15用户定): 只看不点赞不评论, 偶尔看评论区; 守房中不调用, 开奖后由主循环执行"""
     t0 = time.time()
     try:
-        for attempt in range(3):
+        for attempt in range(6):  # 2026-12-15实测: 直播间->列表->关注->我 需3次返回才见首页, 3次不够
             d = ocr(); tx = texts(d); alltxt = " ".join(tx)
             if any(k in alltxt for k in PAY_KEYS):
                 key(4); time.sleep(2); continue
