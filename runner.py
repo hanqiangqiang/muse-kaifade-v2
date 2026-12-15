@@ -66,7 +66,7 @@ _ocr_seq = [0]
 def _append(name, obj):
     # 写日志绝不许崩掉抽奖: 2026-12-15 15:13 actions文件被占用PermissionError,
     # 异常处理里再写日志又失败, 整进程退出停2分半。重试后仍写不进就落备用文件。
-    line = json.dumps(obj, ensure_ascii=False) + "\n"
+    line = json.dumps(obj, ensure_ascii=False, default=str) + "\n"
     path = os.path.join(LOG_DIR, f"{name}-{day()}.jsonl")
     for delay in (0, 0.1, 0.2, 0.4, 0.8, 1.6):
         if delay:
@@ -178,11 +178,39 @@ def _atomic_json(path, obj):
 def save_room_state():
     try: _atomic_json(ROOM_STATE_PATH, room_state)
     except Exception: pass
+def _merge_room_state(raw):
+    """旧状态按规范化房名重新归键合并: 同房OCR变体(1215潮爸老刘/潮爸老刘、
+    遥发服装降温来2万/遥发服装等, 2026-12-15实测拆成多个冷却键)合并后
+    共用一份冷却, 取最晚next_scan_at/最大连败数, 不因改键丢冷却。
+    伪房名(12月15日/直插时间等标题碎片)的状态直接丢弃不再污染冷却表。"""
+    merged = {}
+    if not isinstance(raw, dict):
+        return merged
+    for key, st in raw.items():
+        if not isinstance(st, dict):
+            continue
+        name = st.get("name") or key
+        if is_pseudo_room(str(name)):
+            continue
+        rk = room_key(name)
+        cur = merged.get(rk)
+        if cur is None:
+            merged[rk] = dict(st)
+            continue
+        for f in ("next_scan_at", "consecutive_no_icon", "non_target_streak",
+                  "last_visit", "last_target_at"):
+            try:
+                cur[f] = max(cur.get(f) or 0, st.get(f) or 0)
+            except Exception:
+                pass
+        if st.get("zero_output"):
+            cur["zero_output"] = True
+    return merged
 def load_room_state():
     global room_state
     for path in (ROOM_STATE_PATH, ROOM_STATE_PATH + ".bak"):
         try:
-            room_state = json.load(open(path, encoding="utf-8")); break
+            room_state = _merge_room_state(json.load(open(path, encoding="utf-8"))); break
         except Exception:
             room_state = {}
     # 琦儿直接60分钟隔离不重新计数: 无历史状态时首次检查也排在1小时后
@@ -319,19 +347,48 @@ def ocr_fix(txt):
     t = re.sub(r"MacB[0O][0O]k", "MacBook", t, flags=re.I)
     t = re.sub(r"Redm1(?![0-9])", "Redmi", t, flags=re.I)
     return t
-ROOM_ALIAS = {"澳门COCC": "澳门COCO", "王都来": "王都归来"}  # 同房误读变体(12-15实测), 归一后共用冷却/去重
+# 同房误读/截断变体(2026-12-15实测room_state拆键样本), 归一后共用冷却/去重。
+# 键为规范化中间形态(小写拉丁、去标点/日期/人数尾巴之后)。
+ROOM_ALIAS = {"澳门cocc": "澳门coco", "王都来": "王都归来",
+              "elixi": "elixir", "elixil": "elixir",
+              "百澳朗德儿童": "佰澳朗德儿童",
+              "白鸽搬新家了": "张白鸽", "陈三废": "陈三废姐弟"}
+# 标题后缀截断变体: 前缀命中即归到同一房(遥发服装降温来.../怡丽丝尔面霜居..等)
+ROOM_PREFIX_ALIAS = (("遥发服装", "遥发服装"), ("怡丽丝尔", "怡丽丝尔"),
+                     ("佰澳朗德", "佰澳朗德儿童"), ("百澳朗德", "佰澳朗德儿童"),
+                     ("植然方适", "植然方适"), ("宜婴红山茶花", "宜婴红山茶花"))
 def room_key(name):
-    # OCR房名变体归一: 去标点/日期后缀, 同房不同读法共用冷却与去重(2026-12-14效率复盘)
-    k = re.sub(r"\d{1,2}月\d{1,2}.*$", "", str(name))
-    k = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", k)
-    return ROOM_ALIAS.get(k, k) or str(name)
+    # OCR房名变体归一做冷却/去重键: 同房不同读法必须同键, 否则别名绕冷却重复进房。
+    # 2026-12-15实测拆键: 1215潮爸老刘/潮爸老刘、遥发服装降温来2万/4万/遥发服装、
+    # ELIXI/ELIXIL/ELIXIR、佰澳朗德儿童D/百澳朗德儿童DH、植然方适霸气回归1万。
+    k = ocr_fix(str(name)).strip()
+    k = re.sub(r"^\d{1,2}月\d{1,2}日?", "", k)          # 日期前缀 12月15日潮爸老刘
+    k = re.sub(r"\d{1,2}月\d{1,2}.*$", "", k)           # 日期后缀 琦儿12月15.
+    k = re.sub(r"^(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?=[\u4e00-\u9fff])", "", k)  # 1215潮爸老刘
+    k = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", k)     # 去标点/省略号/括号
+    k = k.lower()                                          # 拉丁大小写变体同键
+    k = re.sub(r"\d+(?:\.\d+)?万$", "", k)              # 观看人数尾巴 ..2万/4万/1万
+    k = re.sub(r"\d{1,2}号$", "", k)                      # 孙铱15号 -> 孙铱
+    k = re.sub(r"(?<=[\u4e00-\u9fff])\d+$", "", k)      # 宜婴红山茶花1512/高矮胖瘦1 数字尾巴
+    k = re.sub(r"(?<=[\u4e00-\u9fff])[a-z]{1,2}$", "", k)  # 佰澳朗德儿童D/DH 截断拉丁尾巴
+    if k in ROOM_ALIAS:
+        return ROOM_ALIAS[k]
+    for prefix, canon in ROOM_PREFIX_ALIAS:
+        if k.startswith(prefix):
+            return canon
+    return k or str(name)
 def is_focus(name):
     # 重点房(2026-12-14 11:03用户定: 彩虹/琦儿/陈三废/高芋芋都有iPhone): 查房优先, 不吃无袋冷却
     return any(f in str(name) for f in CFG.get("focus_rooms", []))
 def is_pseudo_room(name):
-    # 观看人数/碎片被误读成房名(1万/2万/xC.), 点进去其实是旁边真房间, 重复进房浪费
-    return bool(re.fullmatch(r"\d+(\.\d+)?万", name.strip()) or re.fullmatch(r"[xX][cC]\.*", name.strip())
-                or re.fullmatch(r"\d+", name.strip()))
+    # 观看人数/标题碎片被误读成房名, 点进去其实是旁边真房间且绕过真房冷却重复进房。
+    # 2026-12-15实测伪房名: 4万/4048/12月15日/12月151/直插时间：/直损时间：/早8点/阔蓄；双12.年终
+    n = str(name).strip()
+    return bool(re.fullmatch(r"\d+(\.\d+)?万?", n) or re.fullmatch(r"[xX][cC]\.*", n)
+                or re.fullmatch(r"\d{1,2}月\d{1,2}日?\d*", n)
+                or re.fullmatch(r"直[播插损]时间[:：]?", n)
+                or re.fullmatch(r"(?:早|晚|明早|今晚)?\d{1,2}点(?:开播)?", n)
+                or re.search(r"双1[12]|年终大促|年终收官", n))
 
 def save_queue():
     # 与room_state/browse_state共用_atomic_json(重试+直写兜底+不抛异常),
@@ -351,6 +408,15 @@ def load_queue():
 def prize_priority(prize):
     # 撞时间优先 iPhone/MacBook(用户规则; 2026-12-14 11:29守红米撞掉彩虹iPhone17)
     return 0 if re.search(r"iPhone|MacBook|苹果\s*(?:1[678]|Duo)", ocr_fix(prize), re.I) else 1
+def queue_return_done(q, now, ok):
+    """返房条目何时可删(纯函数可单测): 正常结束(参加/错过已记录)删;
+    异常中断且开奖还远(>120秒)且没重试过则保留, 下一轮/重启重返一次,
+    不许异常把队列轮次吃掉; 重试过或临开奖异常才删(防死循环拖死队列)。"""
+    if ok:
+        return True
+    if q.get("_return_retries", 0) >= 1:
+        return True
+    return q["draw"] - now <= 120
 def pick_queue(qs, now, lead=300):
     """队列取舍纯函数: 到返房时间的轮次里, 与最早轮开奖差<180秒的iPhone/MacBook优先"""
     due = [q for q in qs if q["draw"] - now <= lead]
@@ -650,6 +716,7 @@ def list_rooms():
             ax = 65 if l["x"] < 360 else 405
             rooms.append((l["text"], ax, l["y"]))
     alog("列表页", "查房发现", f"列表房间{[r[0] for r in rooms]}")
+    rooms = [r for r in rooms if not is_pseudo_room(r[0])]  # 伪房名不进候选/找房, 防绕冷却进真房
     return rooms, d
 
 def exit_room(room):
@@ -1452,12 +1519,19 @@ def main():
                 # 2026-12-15 13:23/13:25实测: 先remove落盘再返房, 进程死在返房途中
                 # 陈三废13:24:52与植然iPad13:27:01两轮从队列消失再也回不来。
                 # 返房完成前保留队列条目(崩溃重启load_queue能读回重返), 完成后才删。
+                _return_ok = True
                 try: return_to(q)
                 except Exception as e:
+                    _return_ok = False
                     alog(q["room"], "执行异常", f"{e}\n{traceback.format_exc()[-500:]}")
                 finally:
-                    if q in queue:
-                        queue.remove(q); save_queue()
+                    if queue_return_done(q, time.time(), _return_ok):
+                        if q in queue:
+                            queue.remove(q)
+                    else:
+                        q["_return_retries"] = q.get("_return_retries", 0) + 1
+                        alog(q["room"], "返房", "返房异常保留队列条目, 下一轮重返一次不丢轮")
+                    save_queue()
                 continue
             if time.time() >= next_browse_at and not GUARD and (not queue or min(x["draw"] for x in queue) - time.time() > 480):
                 # 抽满1小时刷1个视频; 守房不打断, 队列临近开奖延后; 刷成功才更新落盘时间

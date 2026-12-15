@@ -1,7 +1,11 @@
 import ast, pathlib, re
 src = pathlib.Path(__file__).with_name("runner.py").read_text(encoding="utf-8")
 tree = ast.parse(src)
-ns = {"re": re, "ROOM_ALIAS": {"澳门COCC": "澳门COCO", "王都来": "王都归来"}}
+ns = {"re": re}
+for _assign in ("ROOM_ALIAS", "ROOM_PREFIX_ALIAS"):
+    _node = next(n for n in tree.body if isinstance(n, ast.Assign)
+                 and getattr(n.targets[0], "id", "") == _assign)
+    exec(compile(ast.Module([_node], []), "runner.py", "exec"), ns)
 for name in ("join_decision", "anchored_secs", "ocr_fix", "room_key", "is_pseudo_room", "prize_segment", "prize_priority", "pick_queue", "conflict_top", "icon_candidates", "prize_of"):
     fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
     exec(compile(ast.Module([fn], []), "runner.py", "exec"), ns)
@@ -234,3 +238,122 @@ with _tf.TemporaryDirectory() as _td:
     _fb = pathlib.Path(_td, "actions-fallback-20261215.jsonl").read_text(encoding="utf-8")
     assert _json.loads(_fb) == {"a": 2}
 print("log append fallback ok (2026-12-15 15:13 PermissionError)")
+
+# --- 别名绕冷却修复(2026-12-15实测room_state拆键样本): 变体必须同冷却键 ---
+_rk = ns["room_key"]
+assert _rk("1215潮爸老刘") == _rk("潮爸老刘") == "潮爸老刘"
+assert _rk("12月15日潮爸老刘") == "潮爸老刘"
+assert _rk("遥发服装降温来..．4万") == _rk("遥发服装降温来..．2万") == _rk("遥发服装") == "遥发服装"
+assert _rk("ELIXI") == _rk("ELIXIL") == _rk("ELIXIR") == "elixir"
+assert _rk("佰澳朗德儿童D.") == _rk("百澳朗德儿童DH") == _rk("佰澳朗德儿童...") == "佰澳朗德儿童"
+assert _rk("植然方适霸气回归1万") == _rk("植然方适霸气回归") == _rk("植然方适霸气")
+assert _rk("怡丽丝尔面霜居..．1万") == _rk("怡丽丝尔专场") == "怡丽丝尔"
+assert _rk("宜婴红山茶花..1512") == _rk("宜婴红山茶花纸..．1万") == _rk("宜婴红山茶花")
+assert _rk("孙铱（15号...") == "孙铱" and _rk("高矮胖瘦·1..") == _rk("高矮胖瘦·1...")
+assert _rk("白鸽搬新家了！") == _rk("张白鸽") and _rk("陈三废") == _rk("陈三废姐弟")
+assert _rk("彩虹夫妇（...") == _rk("彩虹夫妇") and _rk("琦儿12月15.") == "琦儿"
+assert _rk("澳门COCC") == _rk("澳门COCO") and _rk("王都来") == _rk("王都归来")
+# 伪房名(标题碎片/人数/日期)不许进候选绕真房冷却
+for _pseudo in ("4万", "4048", "12月15日", "12月151", "直插时间：", "直损时间：", "早8点", "阔蓄；双12.年终", "1万", "xC."):
+    assert ns["is_pseudo_room"](_pseudo), _pseudo
+for _real in ("陈三废姐弟", "潮爸老刘", "琦儿12月15.", "小小101", "ELIXIR"):
+    assert not ns["is_pseudo_room"](_real), _real
+assert "rooms = [r for r in rooms if not is_pseudo_room(r[0])]" in src  # list_rooms统一过滤
+# 旧拆键状态加载时合并: 取最晚冷却/最大连败, 伪房名状态丢弃
+_mg_ns = {"re": re, "room_key": _rk, "is_pseudo_room": ns["is_pseudo_room"]}
+_mg_fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_merge_room_state")
+exec(compile(ast.Module([_mg_fn], []), "runner.py", "exec"), _mg_ns)
+_merged = _mg_ns["_merge_room_state"]({
+    "1215潮爸老刘": {"name": "1215潮爸老刘", "next_scan_at": 2000, "non_target_streak": 5},
+    "潮爸老刘": {"name": "潮爸老刘", "next_scan_at": 1000, "non_target_streak": 4},
+    "12月15日": {"name": "12月15日", "next_scan_at": 9999, "non_target_streak": 2},
+    "遥发服装降温来4万": {"name": "遥发服装降温来..．4万", "next_scan_at": 3000, "consecutive_no_icon": 1},
+    "遥发服装": {"name": "遥发服装", "next_scan_at": 500, "consecutive_no_icon": 2}})
+assert set(_merged) == {"潮爸老刘", "遥发服装"}, _merged
+assert _merged["潮爸老刘"]["next_scan_at"] == 2000 and _merged["潮爸老刘"]["non_target_streak"] == 5
+assert _merged["遥发服装"]["next_scan_at"] == 3000 and _merged["遥发服装"]["consecutive_no_icon"] == 2
+assert "_merge_room_state(json.load" in src  # load_room_state已接入合并
+print("room alias canonical key + pseudo filter + state merge ok")
+
+# --- 返房持久化: 崩溃在返房途中队列条目不丢, 重启读回; 异常保留重试一次 ---
+_qd_fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "queue_return_done")
+_qd_ns = {}; exec(compile(ast.Module([_qd_fn], []), "runner.py", "exec"), _qd_ns)
+_qd = _qd_ns["queue_return_done"]; _now2 = 2000000
+assert _qd({"draw": _now2 + 250}, _now2, True) is True       # 正常结束删
+assert _qd({"draw": _now2 + 250}, _now2, False) is False     # 异常且还远: 保留重返
+assert _qd({"draw": _now2 + 250, "_return_retries": 1}, _now2, False) is True  # 已重试过删防死循环
+assert _qd({"draw": _now2 + 60}, _now2, False) is True       # 临开奖异常删
+assert "queue_return_done(q, time.time(), _return_ok)" in src
+# save_queue落盘 -> 模拟进程崩溃(不执行finally删除) -> 新进程load_queue读回同一轮
+import tempfile as _tf2, os as _os2, json as _json2, time as _time2
+with _tf2.TemporaryDirectory() as _td2:
+    _q_ns = {"os": _os2, "json": _json2, "time": _time2, "STATE_DIR": _td2,
+             "queue": [{"room": "陈三废姐弟", "prize": "iPhone17", "draw": _time2.time() + 250}]}
+    for _fname in ("_atomic_json", "save_queue", "load_queue"):
+        _fn2 = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == _fname)
+        exec(compile(ast.Module([_fn2], []), "runner.py", "exec"), _q_ns)
+    _q_ns["save_queue"]()  # 主循环pick_queue前落盘(1447行同序)
+    _q_ns["queue"] = []  # 崩溃重启: 内存队列清空, 只剩落盘文件
+    _q_ns["load_queue"]()
+    assert len(_q_ns["queue"]) == 1 and _q_ns["queue"][0]["room"] == "陈三废姐弟"
+print("queue return persistence ok (crash during return, restart reloads round)")
+
+# --- 看门狗维护锁: 持锁不拉起/等释放立刻拉/探活失败分支不绕锁 ---
+assert "maintenance_lock_released_resume_now" in wd
+assert "resume_dead_runner(iso(), log_age" in wd  # probe-fail分支走统一入口
+assert "maintenance_lock_active_skip_heal" in wd
+_rd_fn = next(n for n in _wdtree.body if isinstance(n, ast.FunctionDef) and n.name == "resume_dead_runner")
+def _run_resume(lock_seq, wait_cap_s=200):
+    _calls = {"resume": 0, "alert": []}
+    _seq = list(lock_seq)
+    import datetime as _dt
+    _ns = {"datetime": _dt,
+           "time": _types.SimpleNamespace(sleep=lambda s: None, time=lambda: 2000000),
+           "os": _types.SimpleNamespace(path=_types.SimpleNamespace(
+               exists=lambda p: False, join=lambda *a: "/".join(a))),
+           "STATE_DIR": "state", "DeviceLock": object,
+           "read_lock": lambda: _seq.pop(0) if len(_seq) > 1 else _seq[0],
+           "pid_alive": lambda pid: True,
+           "maintenance_lock_active": _mla,
+           "clog": lambda *a: None, "iso": lambda: "t",
+           "log_age": lambda name: 9999, "stop_is_stale": lambda: False,
+           "resume_task": lambda actions: _calls.__setitem__("resume", _calls["resume"] + 1),
+           "alert": lambda *a, **k: _calls["alert"].append(a),
+           "note_result": lambda kind, ok: False}
+    exec(compile(ast.Module([_rd_fn], []), "watchdog.py", "exec"), _ns)
+    _ns["resume_dead_runner"]("found", 999, 999, wait_cap_s=wait_cap_s)
+    return _calls
+_maint = {"owner": "qier-stderr-maint", "pid": 4242, "heartbeat_at": _time2.time() - 5}
+assert _run_resume([_maint], wait_cap_s=0)["resume"] == 0          # 持锁不拉起
+assert _run_resume([_maint, None])["resume"] == 1                  # 释放后立刻拉起
+assert _run_resume([None])["resume"] == 1                          # 无锁正常拉起
+print("watchdog maintenance lock wait-release resume ok")
+
+# --- 崩溃存档启动器: stdout+stderr追加落盘/退出码透传/不覆盖 ---
+import subprocess as _sp, sys as _sys
+with _tf2.TemporaryDirectory() as _td3:
+    _dummy = pathlib.Path(_td3, "dummy.py")
+    _dummy.write_text("import sys; print('out-line'); print('err-line', file=sys.stderr); sys.exit(3)", encoding="utf-8")
+    _env = dict(_os2.environ, FUDAI_LOG_DIR=_td3)
+    _launcher = str(pathlib.Path(__file__).with_name("launch_runner.py"))
+    _r1 = _sp.run([_sys.executable, _launcher, str(_dummy)], env=_env, capture_output=True)
+    _r2 = _sp.run([_sys.executable, _launcher, str(_dummy)], env=_env, capture_output=True)
+    assert _r1.returncode == 3 and _r2.returncode == 3
+    _logs = list(pathlib.Path(_td3).glob("runner-stdout-*.log"))
+    assert len(_logs) == 1
+    _log_txt = _logs[0].read_text(encoding="utf-8")
+    assert _log_txt.count("=== runner start") == 2 and _log_txt.count("exit_code=3") == 2  # 追加不覆盖
+    assert _log_txt.count("out-line") == 2 and _log_txt.count("err-line") == 2
+print("launcher stdout/stderr archive ok")
+
+# --- 底行重点房进房 + _append不可序列化不崩 ---
+assert "if ay > 1380:" in src and "bottom_focus = (name, ax, ay)" in src
+assert "cand is None or _ord(bottom_focus[0]) < _ord(cand[0])" in src
+assert "swipe(360, 1150, 360, 750)" in src  # 上滑带到可点区域
+with _tf.TemporaryDirectory() as _td4:
+    _ap_ns2 = {"os": _os, "json": _json, "LOG_DIR": _td4, "day": lambda: "20261215",
+               "time": _types.SimpleNamespace(sleep=lambda s: None)}
+    exec(compile(ast.Module([_ap_fn], []), "runner.py", "exec"), _ap_ns2)
+    assert _ap_ns2["_append"]("actions", {"x": object()}) is True  # default=str不崩
+print("bottom focus scroll + append non-serializable ok")
+

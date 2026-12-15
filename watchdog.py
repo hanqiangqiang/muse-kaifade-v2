@@ -20,7 +20,7 @@ PAY_KEYS = ["立即支付", "放弃支付", "继续支付", "实付", "收银台
             "找亲友帮忙付", "立即抢购", "确定放弃最佳优惠"]
 ABANDON_KEYS = ["放弃支付", "确定放弃", "放弃优惠"]
 PKG = "com.ss.android.ugc.aweme"
-VERSION = "graded-v9-maint-lock-wait-20261215"
+VERSION = "graded-v10-maint-lock-wait-release-20261215"
 import sys as _sys; _sys.path.insert(0, RUNNER_DIR)
 try:
     from device_lock import DeviceLock, read_lock, guard_block, pid_alive
@@ -270,7 +270,7 @@ def maintenance_lock_active(lk, now=None):
     except Exception:
         deadline = 0
     return bool(deadline and now <= deadline)
-def resume_dead_runner(found, act_age, brw_age):
+def resume_dead_runner(found, act_age, brw_age, wait_cap_s=200):
     """runner进程已死时直接拉起: 不拿维护锁、不碰手机。
     2026-12-15 10:35实测: 队列临近开奖时维护锁被拒, 死掉的runner没人拉起,
     队列轮次过期。拉起runner正是救队列, 不能被守房/临近开奖保护挡住;
@@ -282,9 +282,26 @@ def resume_dead_runner(found, act_age, brw_age):
     if lk and lk.get("owner") == "runner" and pid_alive(lk.get("pid")):
         return False  # runner还活着只是日志停更, 走原维护锁路径读屏处理
     if maintenance_lock_active(lk):
+        # 维护持锁期间不拉起(拉起也拿不到设备锁只会空转误报), 等锁释放后立刻拉起,
+        # 不等下一轮30秒巡检; 最多等200秒防维护锁死不放把看门狗拖死。
         clog("maintenance_lock_active_skip_resume",
-             f"owner={lk.get('owner')} pid={lk.get('pid')} actions_age={int(act_age)}s; wait lock release, resume next review")
-        return True
+             f"owner={lk.get('owner')} pid={lk.get('pid')} actions_age={int(act_age)}s; wait lock release then resume immediately")
+        waited = 0
+        while waited < wait_cap_s:
+            time.sleep(5); waited += 5
+            try:
+                lk = read_lock() if DeviceLock is not None else None
+            except Exception:
+                lk = None
+            if not maintenance_lock_active(lk):
+                break
+        if maintenance_lock_active(lk):
+            clog("maintenance_lock_still_active_skip_resume",
+                 f"owner={lk.get('owner')} pid={lk.get('pid')} waited={waited}s; resume next review")
+            return True
+        clog("maintenance_lock_released_resume_now", f"waited={waited}s; resume runner now")
+        if lk and lk.get("owner") == "runner" and pid_alive(lk.get("pid")):
+            return False  # 等待期间runner已被人拉起, 不重复拉
     actions = [f"actions_age={int(act_age)}s browse_age={int(brw_age)}s",
                "runner_dead_resume_no_maintenance_lock"]
     today = f"{datetime.datetime.now():%Y%m%d}"
@@ -352,12 +369,16 @@ if __name__ == "__main__":
             # 通道探活失败时page_review不跑, 停更拉起不能被通道故障挡住
             _t = f"{datetime.datetime.now():%Y%m%d}"
             if log_age(f"actions-{_t}.jsonl") > 180 and not guarding():
-                _a = ["probe fail + log stale>180, resume runner"]
-                resume_task(_a); clog("stale_resume_probe_fail", str(_a))
+                # 走resume_dead_runner统一入口: 维护持锁时等释放再拉, 不许探活失败分支绕锁反复拉起
+                resume_dead_runner(iso(), log_age(f"actions-{_t}.jsonl"), log_age(f"browse-{_t}.jsonl"))
+                clog("stale_resume_probe_fail", "probe fail + log stale>180, via resume_dead_runner")
             fails += 1
             _today = f"{datetime.datetime.now():%Y%m%d}"
             if fails >= 2 and not in_active_window(browse_age_s=log_age(f"browse-{_today}.jsonl"), guard=guarding()):
                 clog("channel_offhours_no_heal", f"adb={ok_adb} bridge={ok_bridge}; off-hours, heal deferred to active window")
+                fails = 0
+            elif fails >= 2 and DeviceLock is not None and maintenance_lock_active(read_lock()):
+                clog("maintenance_lock_active_skip_heal", f"adb={ok_adb} bridge={ok_bridge}; maintenance owner operating, heal deferred")
                 fails = 0
             elif fails >= 2 and guarding():
                 clog("heal_deferred_guarding", f"adb={ok_adb} bridge={ok_bridge}; 守房中不重启通道, 开奖后再修")
