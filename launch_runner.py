@@ -5,7 +5,7 @@ crash event, cause undeterminable. Appends child stdout+stderr to
 C:/fudai/logs/runner-stdout-YYYYMMDD.log (append, never overwrite),
 writes start/exit headers, exits with child code so RestartOnFailure works."""
 import datetime, os, subprocess, sys
-ROOT = r"C:udai"
+ROOT = "C:/fudai"
 LOG_DIR = os.environ.get("FUDAI_LOG_DIR") or os.path.join(ROOT, "logs")
 SCRIPT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "runner", "runner.py")
 def main():
