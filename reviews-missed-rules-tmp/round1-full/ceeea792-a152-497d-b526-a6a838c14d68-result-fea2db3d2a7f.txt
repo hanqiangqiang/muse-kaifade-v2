@@ -1,0 +1,218 @@
+- browser: cloud 1
+- declared sites:
+  - chat.deepseek.com
+- receipts:
+  - None
+- report:
+  - status: completed
+  - summary: Done. Opened a new DeepSeek conversation (deep thinking enabled — the reply shows 已思考（用时 9 秒）, i.e. thought for 9 seconds; smart search was also on), uploaded 6 of the 7 granted files (brief.md, RULES-CURRENT.md, TIMELINE-missed-browse.md, runner.py, watchdog.py, browse.py), and sent the brief including the supplementary 09:48–09:52 device-conflict facts. One limitation: DeepSeek's upload UI rejected actions-20261215.jsonl as an unsupported format (toast: 上传的文件包含暂未支持的文件格式，请转换文件格式后重试。支持PDF、DOC、XLSX、PPT、图片、文本、代码等。), so the raw log was not attached; the prompt gave the GitHub URL https://github.com/hanqiangqiang/muse-kaifade-v2/tree/main/reviews/2026-12-15-missed-rules and instructed DeepSeek to state any resulting limits rather than fabricate. Conversation: https://chat.deepseek.com/a/chat/s/b9440944-3c89-41b7-9904-540ce9146e8f (title 规则漏执行监控审查). The complete original answer follows verbatim (tables rendered as tab-separated rows; superscript web-citation markers shown as in the page text):
+    
+    ---
+    以下审查严格基于你提供的 RULES-CURRENT.md、TIMELINE-missed-browse.md、runner.py、watchdog.py、browse.py 以及 brief.md 中的事实陈述。原始 actions-20261215.jsonl 和 alerts-20261215.jsonl 我未能直接打开逐行核对（GitHub 页面可访问但日志文件未渲染出可读行），因此涉及日志“有没有某条记录”的判断，以 TIMELINE 的陈述为准，并标注为基于 TIMELINE 的证据，不编造日志内容。
+    
+    一、先说结论（证据 / 推断 / 未知分离）
+    
+    已被代码和 TIMELINE 直接证实的事实
+    
+    1. 第25条刷视频的计时器 next_browse_at 只存在于 runner.py 的局部变量，启动时无条件设为 time.time() + browse_interval_s，不读上次执行时间，重启即清零。 这是漏执行的直接代码根因。- 1
+    2. 每小时对账和 10 分钟心跳没有任何“规则到期”概念。watchdog.py 的 page_review() 只检查日志停更（act_age > 120）和页面卡死（same_s > 180），不查“某条规则上次执行距今是否超过阈值”。- 23 - 24 - 25
+    3. browse-YYYYMMDD.jsonl 不存在时，log_age() 返回 1e9，但这个哨兵值只被用于“日志是否停更”的判断，没有任何地方把“browse 日志缺失”本身当作异常上报。browse_age 在 alert 里只是被写成 1000000000s，不触发动作。- 31 - 32
+    4. 用户 09:48 要求“去刷视频并一直刷到修复完成”，但 runner 正在守房，stay() 内的循环不会走到 browse_one()；修复窗口 09:52 部署后 runner 恢复抽奖，两个“指令”在同一个手机上互斥失败，零视频被执行。这不是某个规则漏了，而是单设备没有跨窗口/跨进程的操作权互斥。
+    
+    推断（有代码结构支撑，但未被日志直接证实）
+    
+    除了 next_browse_at，visited_at、nobag_until、nobag_count、panelfail_streak、_nav_fail_streak、stats 全部是进程内内存状态，重启清零。它们不直接造成“某条规则永久漏执行”，但会造成重启后冷却失效、重复进房、重复误开券、对账基数错乱，间接扩大漏执行面。
+    
+    queue 虽然有 save_queue()，但 load_queue() 会过滤掉 draw <= now + 20 的轮次，且重启后 GUARD 为 None，守房状态丢失，可能导致“已参加但重启后不守房”的静默掉资格。
+    
+    未知 / 受限于原始日志未读取
+    
+    08:36、09:36 两次对账的具体输出内容，只能从 TIMELINE 得知“没查刷视频到期”，无法给出对账的逐行字段。
+    
+    alerts 中 browse_age 哨兵值出现时，watchdog 是否曾尝试读取 browse-20261215.jsonl 并收到 No such file 的具体异常文本，未知。
+    
+    二、逐条规则监控表（30 条全覆盖）
+    
+    读表说明：“现有监控”列只列代码中真实存在的检查，不把“规则文档写了”算作监控。runner.py 无显式行号，我引用函数名 / 变量名 / 代码块作为位置证据，与行号等价可查。
+    
+    #	规则要点	现有监控（代码证据）	漏项	监控方法（查什么信号）	告警阈值	发现漏执行后的闭环
+    1	全天持续抽，不停	run_minutes 只影响 main() 的 deadline；无“是否仍在抽”的到期检查	无持续运行检查	查 actions 中 action=查房发现/进房 的最后时间；查 runner 进程是否存活	非守房状态下 查房 类动作距今 > 15 分钟	先查 stop 文件、进程锁、看门狗最后动作；恢复后补记一条 规则恢复 日志
+    2	只抽手机/平板/MacBook，all_prizes=false	handle_panel 中 if not CFG.get("all_prizes") and not re.search(...) 会跳过非手机；但没有对“被跳过的房”做反向抽查	误判奖品导致漏抽或误抽，无人发现	对每条 跳过 日志，抽样核对 prize_segment 文本与截图；每周人工复核 5 条	出现 all_prizes=true 或“手机被跳过”的日志 ≥ 1 条	查 config.json 和 handle_panel 的正则；修复后回放该房本轮
+    3	森觅美学不监测；观看时长来不及跳过	skip_set 来自 CFG["skip_rooms"]；handle_panel 有观看时长跳过分支	无“该跳过却进房”或“该进却跳过”的对账	查 进房 日志中是否出现 skip_rooms；查 跳过 原因是否含观看时长	出现森觅美学 进房 或观看时长房 参加 日志	查 load_config 和 skip_set 传播路径；修后重跑该房一次
+    4	付费 ≤1 钻直接付，>1 停；绝不点领取/支付/开心收下/抽	join_panel 有 dm > 1 停；close_popup 有禁止点击清单	无“误点禁止按钮”的独立对账；close_popup 失败只记 未确认关掉	查 actions 中 action=关弹窗 的 result 是否含 未确认；查 参加 中是否出现 >1钻石 后仍继续	出现 未确认关掉 连续 ≥ 2 次，或 >1钻石 后有点击	立即停用该房路径，查 POPUPS 坐标和 OCR 关键词；修后人工回放
+    5	无响应点关闭应用；回列表连败 3 次强停重开	_nav_fail_streak 在 navigate_to_list 中检查 ≥3 强停；close_popup 处理无响应	无“强停后是否恢复”的到期检查	查 action=通道断恢复 日志，强停后 5 分钟内是否有 进房/查房 成功	强停后 5 分钟仍无任何 查房 类动作	查 foreground_pkg 和 recover_app；必要时人工看截图
+    6	重点房顺序；无图标 2 分钟复查	is_focus 排序；nobag_until[rk] = now+120	重点房 2 分钟复查无到期对账	对每个重点房，查 跳过 中“重点房无福袋图标”后 2~5 分钟内是否有 进房	重点房 无图标 后 > 5 分钟无复查	查 main 排序和 nobag_until；补查一次
+    7	普通房无 iPhone 2 小时不再去	nobag_until[room] = now + 7200	冷却只存内存，重启清零；无“冷却期内误进”的对账	查 进房 日志中同一 room_key 在 2 小时内是否重复出现	同一普通房 2 小时内 进房 ≥ 2 次且非队列返房	查 nobag_until 持久化缺失；加落盘后重跑
+    8	22:00-02:00 每 15 分钟翻屏找三人	trio_scan_due 检查 900 秒；last_trio_scan 只存内存	重启后 last_trio_scan=0，可能立刻扫或延迟；无“15 分钟未扫”到期告警	查 查房 日志中 翻屏 动作的时间间隔；查 scan_for_trio 是否在窗口内被调用	22:00-02:00 内 翻屏4屏 日志间隔 > 20 分钟	查 last_trio_scan 和 queue 条件；补扫一次并记录
+    9	列表到底回顶部刷新	main 中 at_bottom 检查 + swipe 回顶	无独立监控，但该逻辑是内联在主循环，卡住会被 page_stuck 间接发现	查 查房 中“列表已到底”后是否有后续 查房发现	回顶后 2 分钟仍无 查房发现 且日志不前进	看 swipes 和 last_list_sig；必要时强停重开
+    10	进房点头像圈；关注页每小时重进	navigate_to_list 有“我→关注”路径；无“每小时回关注页”的显式计时器	每小时重进关注页无到期检查	查 navigate_to_list 中 tap 我 的日志时间间隔	连续 > 70 分钟无 tap 我/关注 路径日志	查 _navigate_once 是否被 is_live_list 短路；补一次
+    11	三人房会员红包/福袋图标区分；误开红包页关掉换下一个	wait_icon 收集 3 图标；open_panel 处理 wrong_panel；key(4) 关红包页	无“误开红包页后是否换到福袋”的对账	查 action=点图标 中 打开的是红包页 后是否在同房出现 页面打开	同一房 误开红包页 ≥ 2 次且仍无 福袋页打开	查 REDPACKET 和 open_panel 的 _secs 排序；人工看截图
+    12	≤180 秒直接参加；>180 记队列；≤270 返房	join_decision 纯函数；handle_panel 按阈值分支	join_decision 的结果无人对账；实际参加时机是否落在 25~180 秒无检查	查 参加决策 日志的 decision 与 countdown_s；查 参加 日志的 countdown_s 是否 <25 或 >180	出现 decision=join 但 countdown_s>180，或 countdown_s<25 仍点击	查 find_cd 解析和 secs 传递；回放该轮面板文本
+    13	参加后必须守到开奖；绝不退房让位	stay 中 GUARD 保护；watchdog 的 guarding() 读 status-now.json	GUARD 只存内存；重启后 guarding() 依赖旧 status 文件，可能误判非守房	查 status-now.json 的 guard 字段与 stay 日志；查重启后是否有 已点参加未确认 但无后续 守房/开奖	重启后 5 分钟内 guarding() 为 False 但 status 最后 doing=守房	立刻查 queue 和 GUARD 恢复逻辑；人工确认是否已掉资格
+    14	撞时间 iPhone/MacBook 优先；低价值让位	conflict_top、pick_queue、prize_priority 纯函数	让位决策的正确性无对账；queue 过期过滤可能吞掉被让位的轮次	查 队列取舍 和 撞时间让位 日志，对照 错过 列表；抽查“让位轮”是否确实低价值	出现高价值轮被让位，或 错过 中无原因记录	查 prize_priority 正则和 abs(draw diff)<180；修后重跑队列
+    15	开奖时间只认福袋页真实倒计时；价格不当倒计时	find_cd 只认 MM:SS后开奖/倒计时 和 y>700 的倒计时	find_cd 返回 None 时只记 倒计时未读到，无“连续读不到”告警	查 读奖品倒计时 日志中 countdown_s=null 的连续次数	同一房连续 3 轮 countdown_s=null	查 OCR 面板文本和 find_cd 正则；人工看截图调整
+    16	点图标认清再点；误开券换边；绝不重复同坐标	open_panel 中 tried 和 abs(cx-tx)<40 去重；cands 重排	“同坐标重复点击”无全局对账；open_panel 失败只返回 None	查 点图标 日志中同一房 tap 坐标在短时间内的重复次数	同一房同一坐标 5 分钟内 点图标 ≥ 2 次	查 tried 作用域；必要时禁用该坐标
+    17	30 秒无图标退房重进；读屏超时不盲点	wait_icon 30/45 秒；ocr_safe 超时返回 None，不点击	“读屏超时后是否盲点”只能靠日志自查，无自动拦截	查 等图标 中 读屏超时，不盲点 后是否紧跟 tap 日志	出现 读屏超时 后 3 秒内有 点图标 或 参加 日志	立即审计该段代码路径；加硬拦截
+    18	一键评论三分；三次失败记失灵；不手动输入（陈泽除外）	join_panel 中 attempt 和 clicked_draw 保护；陈泽手动输入分支	“三次确认失败”无计数对账；状态不明冻结 后是否正确守房无检查	查 参加 中 第3次参加未确认 后是否进入 stay	出现 第3次未确认 但无后续 守房/开奖	查 join_panel 的 clicked_draw 分支；确认资格
+    19	去重按房间+奖品+开奖批次；伪房间过滤	queue 去重 abs(draw diff)<=90；is_pseudo_room	去重逻辑正确性无对账；queue 重启过滤可能丢失去重历史	查 查房发现 中同房同奖品是否出现 abs(draw diff)<90 的重复 queue.append	同批次重复入队 ≥ 1 次	查 queue 持久化和 load_queue 过滤；修后回放
+    20	同页两次无反应判卡死；返回键退出；强停重开	watchdog 的 same_s > 180 和 handle_stuck；exit_room 的 key(4)	runner 自身没有“两次无反应”检测，完全依赖 watchdog 180 秒	查 actions 中同一房 进房 后长时间无 点图标/退房；查 page_stuck 告警	非守房状态下同一 page_sig 持续 > 180 秒	查 page_review 的 runner_active 短路；必要时 runner 内加自检
+    21	每动作一行立刻记；不攒批	alog 每次 _append 立即写文件	日志写入失败无告警；磁盘满/权限错误时动作继续但不落盘	查 actions 文件最后写入时间；查 _append 异常	心跳发现 actions_age > 120 但进程存活	查磁盘和文件句柄；修后补记
+    22	汇报只报当天、分时段逐小时	纯汇报规则，runner 不产生汇报；Muse 侧是否有检查未知	无自动对账	查每小时对账输出中是否按时段分段；查是否引用当天日志	对账报告缺少任一时段	要求 Muse 侧输出固定模板
+    23	凌晨 3 点查通知；不打断守房	runner 无“03:00 查通知”硬编码；TIMELINE 未提及该条执行	完全无监控	查 03:00±30 分钟内是否有 通知消息/超级福袋助手 相关日志	03:00-04:00 无通知检查日志	查是否有独立脚本；没有则补
+    24	每小时对账、10 分钟心跳	watchdog 循环 30 秒，page_review 每 30 秒；每小时对账不在 runner/watchdog 代码中	“每小时对账”本身没有到期检查；对账脚本是否运行无人监控	查 alerts 或 channel 中是否有小时级对账标记；查对账脚本的调度日志	超过 70 分钟无对账记录	查对账脚本调度；补跑并记录
+    25	抽满 1 小时刷 1 个视频；守房不打断	next_browse_at 内存计时；browse_one 在 main 中调用	核心漏项：计时不落盘、重启清零、无到期对账、browse 日志缺失不告警	查 actions 中 action=刷视频 的最后时间；查 next_browse_at 是否落盘；查 browse-YYYYMMDD.jsonl 是否存在	距上次 刷视频 > browse_interval_s + 600，或 browse 日志缺失	查 next_browse_at 赋值和 browse_one 调用条件；落盘计时器；补刷并记录
+    26	查问题必须截图；参加成功截图	shot() 在 stay 中调用；参加成功截图 日志	截图失败无告警；参加成功 但无截图路径	查 参加成功 日志是否伴随 参加成功截图 且结果为 有效PNG	连续 3 次 参加成功 无有效截图	查 /shot 接口和存储路径；修后补截
+    27	台账 GitHub 按日期拆分	纯外部流程，runner 不涉及	无自动对账	查 ledger 仓库是否有当天文件	当天无 ledger 文件	Muse 侧补写
+    28	Windows 执行，Muse 大脑	架构约定，非可监控规则	不适用	—	—	—
+    29	先看截图和原始日志；先解决不汇报	流程规则	不适用	对账时检查结论是否引用日志/截图行	报告无日志/截图引用	退回重做
+    30	多 AI 提问流程	流程规则	不适用	—	—	—
+    
+    监控清单漏项汇总（按严重程度）
+    
+    P0（已导致实际漏执行或可能静默丢资格）：第 25 条（计时不落盘、无到期检查、browse 日志缺失不告警）、第 13 条（GUARD 重启丢失，守房状态可能被 watchdog 误判）、第 24 条（“每小时对账”本身无到期监控）。
+    
+    P1（会造成重复误开券、冷却失效、对账基数错乱）：第 7 条（nobag_until 冷却内存态）、第 14 条（让位决策无对账）、第 18 条（三次失败无计数对账）、第 20 条（runner 无自检，依赖 180 秒 watchdog）。
+    
+    P2（执行质量类，短期不直接漏抽但长期侵蚀正确率）：第 12、15、16、17、19、26 条。
+    
+    完全无监控的规则：第 8 条（15 分钟翻屏无到期告警）、第 10 条（每小时回关注页无计时）、第 23 条（凌晨查通知无硬编码、无监控）。
+    
+    三、漏执行路径清单（状态未落盘 / 重启清零）
+    
+    以下按“重启后丢失 → 可能后果”排序。位置引用 runner.py 的函数 / 变量，与行号等价。
+    
+    状态	存储方式	重启后行为	后果	位置证据
+    next_browse_at	main() 局部变量，启动无条件赋值 time.time()+3600	清零，推后 1 小时	第 25 条永久漏执行，每次重启覆盖到期点	main() 中 next_browse_at = time.time() + CFG.get("browse_interval_s", 3600)
+    GUARD	全局变量，stay() 写入，write_status 只写文件不恢复	重启后 None	守房状态丢失；watchdog.guarding() 依赖旧 status-now.json 的 guard 字段，若文件未及时更新会误判“非守房”，可能在守房期间强停/拉起	GUARD = None 初始化；stay() 中赋值；watchdog.guarding() 读 status
+    visited_at	dict，内存	清零	重启后冷却失效，同一房可被立即重复查/进	visited_at = {}；main() 中 visited_at[room_key(name)] = time.time()
+    nobag_until / nobag_count	dict，内存	清零	普通房 2 小时冷却、重点房 2 分钟复查全部失效；可能反复进无袋房	nobag_count = {}；nobag_until = {}；check_room 中赋值
+    panelfail_streak	list[int]，内存	清零	连续打开失败计数丢失，强停自愈阈值被重置，可能反复失败而不触发恢复	panelfail_streak = [0]；check_room 中递增/重置
+    _nav_fail_streak	list[int]，内存	清零	回列表连败 3 次强停的计数丢失，重启后重新从 0 计，可能延长卡死	_nav_fail_streak = [0]；navigate_to_list
+    stats	dict，内存，只在 finally 写日志	清零	joined、missed、rounds 重启归零；对账基数不可信；max_joins 判断被重置	stats = {...}；main() 中 stats["joined"] 等
+    last_trio_scan	main() 局部变量	归零	重启后可能立刻触发翻屏，或 15 分钟计时错乱	last_trio_scan = 0；trio_scan_due 调用处
+    swipes / last_list_sig	main() 局部变量	归零/None	列表到底检测重置，可能重复上滑空转	swipes = 0；last_list_sig = None
+    queue	有落盘 save_queue()，但 load_queue() 过滤 draw <= now+20	未过期队列可恢复；已过期轮次静默丢弃	过期轮次不进入 missed 统计，对账少算漏执行	save_queue / load_queue
+    skip_set	从 CFG["skip_rooms"] 初始化，运行中 skip_set.add(room) 只改内存	运行中新增的跳过房丢失	重启后回到 config 初始值，可能重新进入本应跳过的房	skip_set = set(CFG.get("skip_rooms", []))；handle_panel 中 skip_set.add(room)
+    
+    额外风险路径：browse 日志缺失被哨兵值掩盖
+    
+    watchdog.py 的 log_age(name) 在文件不存在时返回 1e9。page_review() 中 brw_age = log_age(f"browse-{today}.jsonl")，然后 if act_age > 120 and brw_age > 120 and not guard: 会进入 handle_log_stale。但这里的问题是：brw_age=1e9 被当作“browse 日志停更”处理，而 handle_log_stale 的恢复逻辑是重启 runner（或 browse），并不会报告“browse 日志根本不存在”。也就是说，信号被消费了，但根因（browse 从未写入当天日志 / 日志路径不存在）没有被定位，而且 alert 里只写 browse_age=1000000000s，不区分“文件缺失”和“文件存在但停更”。- 31 - 32 - 39
+    
+    四、每小时对账清单（可直接照着执行）
+    
+    以下清单要求每条规则至少有一个“到期/执行”判断。对账脚本应在每小时固定时间运行，逐条输出 规则号 / 状态（OK/漏/无法判断）/ 证据 / 动作。
+    
+    A. 执行类到期检查
+    检查项	查什么	通过条件	不通过时的动作
+    第 25 条刷视频	actions 中 action=刷视频 的最后 ts_end；browse-YYYYMMDD.jsonl 是否存在	距上次刷视频 ≤ browse_interval_s + 600 秒，且 browse 日志存在且最后写入 ≤ 600 秒	立刻读 next_browse_at 赋值代码；若在内存，先落盘再重启；补刷 1 个并记录 规则恢复
+    第 24 条对账本身	上一小时对账输出文件/日志是否存在	距上次对账 ≤ 70 分钟	补跑对账；查对账调度为何没触发
+    第 1 条持续抽	action=查房发现/进房 的最后时间	非守房状态下 ≤ 15 分钟	查 stop 文件、runner 锁、看门狗最后动作
+    第 8 条三人翻屏	22:00-02:00 内 翻屏4屏 日志间隔	≤ 20 分钟	查 trio_scan_due 和 last_trio_scan；补扫
+    第 10 条回关注页	navigate_to_list 中 tap 我 路径的日志时间	≤ 70 分钟	查 is_live_list 是否短路；补走一次
+    第 23 条凌晨查通知	03:00-04:00 内 通知消息/超级福袋助手 日志	存在至少 1 条	补查；若代码无此路径，记录为“未实现”
+    第 6 条重点房复查	重点房 无福袋图标 后 进房 时间	≤ 5 分钟	查 nobag_until；补查
+    第 7 条普通房冷却	同一 room_key 2 小时内 进房 次数	≤ 1（队列返房除外）	查 nobag_until 是否落盘；补冷却
+    第 2 条奖品过滤	跳过 日志中“非手机”的 prize_segment	与截图/人工抽检一致	抽查 5 条；不一致则修正则
+    B. 资格 / 守房类检查
+    检查项	查什么	通过条件	不通过时的动作
+    第 13 条守房连续性	最近一次 已点参加未确认 或 参加成功 后是否有 守房/开奖	存在后续 守房/开奖；status-now.json 的 guard 与 stay 日志一致	查 GUARD 恢复路径；人工确认资格是否已掉
+    第 18 条三次失败	参加 中 第3次参加未确认 后是否进入 stay	有后续 守房/开奖	查 join_panel 的 clicked_draw 分支
+    第 12 条参加时机	参加 日志的 countdown_s	25 ≤ countdown_s ≤ 180	查 find_cd 和 secs 传递；回放面板文本
+    第 15 条倒计时读取	同一房连续 countdown_s=null 次数	≤ 2	查 OCR 面板文本和 find_cd 正则
+    第 16 条重复坐标	同一房同一 tap 坐标 5 分钟内次数	≤ 1	查 open_panel 的 tried；禁用该坐标
+    第 17 条盲点	读屏超时 后 3 秒内是否有 tap	0 次	立即审计该路径
+    第 26 条截图	参加成功 是否伴随 有效PNG	是	查 /shot 接口
+    C. 告警 / 恢复类检查
+    检查项	查什么	通过条件	不通过时的动作
+    第 5 条强停恢复	通道断恢复 强停后 5 分钟内是否有 查房 成功	存在	查 recover_app 和 foreground_pkg
+    第 20 条卡死	非守房状态下 page_sig 是否同一超过 180 秒	否	查 page_review 的 runner_active 短路；必要时 runner 加自检
+    第 4 条关弹窗失败	关弹窗 中 未确认关掉 连续次数	≤ 1	查 POPUPS 坐标和 OCR 关键词
+    第 11 条误开红包页	打开的是红包页 后是否换到 页面打开	同房后续有 福袋页打开	查 open_panel 的 _secs 排序
+    
+    五、对账和心跳的盲区（“永远不会被发现”的异常）
+    
+    1. 心跳只认“日志在动”，不认“该做的事没做”
+    
+    watchdog.page_review() 的核心判断是 act_age > 120 和 same_s > 180。只要 runner 还在写 查房、进房、跳过 日志，即使第 25 条、第 8 条、第 10 条、第 23 条从未执行，日志年龄永远是新鲜的，watchdog 永远不会告警。心跳覆盖的是“进程死没死/页面卡没卡”，不覆盖“规则到没到期”。这是结构性的：watchdog 没有规则时钟，只有日志时钟。
+    
+    2. browse_age 哨兵值被消费但根因不定位
+    
+    log_age() 返回 1e9 时，page_review 确实会进入 handle_log_stale，但 handle_log_stale 的动作是 resume_task + 等日志前进。它不会检查 browse-20261215.jsonl 是否存在，也不会在 alert 里区分 FileNotFound 和“文件存在但停更”。结果是：browse 日志缺失这个结构性故障被当成一次普通的“日志停更”重启处理，重启后 runner 依然不写 browse 日志（因为刷视频根本没走 browse.py），下次心跳再次命中哨兵值，循环但不根治。TIMELINE 说“看门狗对 browse 日志缺失/停更不告警”，更准确地说：告警动作发生了，但没有指向根因，也没有阻止漏执行。
+    
+    3. guarding() 的误判面
+    
+    guarding() 先读 status-now.json 的 guard.draw_epoch；若 guard 为假，再看 doing 是否含“守房”且 ts 在 240 秒内。重启后 GUARD 为 None，如果 status-now.json 最后一次写入是在 runner 死前，ts 超过 240 秒后 guarding() 返回 False。此时如果 runner 实际上已经“点参加但未确认”、资格仍在，watchdog 可能把它当非守房处理，执行强停或拉起，静默丢掉一个已参加的轮次。
+    
+    4. queue 过期过滤不进入 missed
+    
+    load_queue() 直接 queue = [x for x in q if x.get("draw", 0) > time.time() + 20]，被过滤掉的轮次不会追加到 stats["missed"]。这意味着重启导致过期的队列轮次在对账里“消失”而不是“记为错过”，漏执行面被低估。
+    
+    5. in_active_window 恒 True 使时段控制失效
+    
+    watchdog.in_active_window() 在 2026-12-14 的修改后直接 return True，注释说“全天持续抽”。这本身符合第 1 条，但副作用是：watchdog 不再有“非活跃窗口”的概念，也就没有任何基于时段的规则到期判断（例如“凌晨 3 点查通知”如果没执行，不会因为“现在是凌晨”而被专门检查）。
+    
+    6. 第 24 条“每小时对账”没有自监控
+    
+    watchdog 循环是 30 秒级的页面巡检，不是每小时对账。对账脚本如果存在，是独立进程；如果它没运行，没有任何代码会检查“上一小时对账输出是否存在”。这是“监控的监控”缺失。
+    
+    六、多窗口抢手机 / 单设备操作权冲突（09:48-09:52 零视频事件）
+    
+    事实：用户 09:48 要求“去刷视频并一直刷到修复完成”；主聊天派发浏览；但 runner 在守房，stay() 不会让出手机；修复窗口 09:52 部署后 runner 恢复抽奖。结果是两个指令互斥失败，零视频执行。
+    
+    根因不是某条规则漏了，而是缺少“单设备操作权”这一层原语。
+    
+    (a) 独占单设备操作权 / 锁
+    
+    现状：runner.py 有 state/runner.lock，但只防“两个 runner 同时跑”，不防 watchdog、browse.py、修复窗口、人工 adb 同时操作手机。browse.py 没有抢锁；watchdog 的 heal_channel / handle_stuck 直接 adb force-stop 和 tap，不检查当前是否有 runner 在守房或执行。
+    
+    可落地的最小改法（P0）：
+    
+    引入一个文件锁 state/device.lock，内容 {holder, since, ttl_s, priority, note}。任何要 tap/swipe/key/adb shell am force-stop 的进程，先抢锁，再操作。
+    
+    锁必须带 TTL 和续租：runner 在 stay() 期间持锁并每 30 秒续租；watchdog 只在拿不到锁且 TTL 已过期时才判定持有者死亡并接管。这避免 watchdog 在守房中途强停。
+    
+    锁持有者如果正在守房，优先级高于 browse 和修复窗口；browse 拿到锁后如果 runner 在 5 分钟内需要返房，应主动让出（见下）。
+    
+    (b) 用户指令优先级
+    
+    09:48 的指令是“刷视频直到修复完成”，这应该是一个高优先级但可被守房抢占的“让路型”任务：用户指令优先于常规抽奖，但不优先于已经参加的守房（守房丢的是已得资格）。代码上可以用 priority 字段表达：
+    
+    guard（已参加守房）：最高，不可抢占。
+    
+    user_directive（用户明确要求，如“去刷视频”）：次高，可被 guard 抢占；被抢占后记录剩余义务，guard 结束后自动恢复。
+    
+    routine（常规抽奖/对账）：最低。
+    
+    关键不是让 browse 去和 runner 抢手机，而是让 browse 在 runner 守房时排队，并在 runner 退房后的第一个空闲窗口立刻执行用户指令。
+    
+    (c) 跨窗口协调机制
+    
+    当前“主聊天派发 → 修复窗口部署 → runner 恢复”三者之间没有任何共享状态。最小可行协调面：
+    
+    一个 state/directives.jsonl：用户指令写入一行 {id, directive, priority, created_at, status}。runner 主循环每次迭代读这个文件；如果存在 status=pending 且 priority=user_directive 的指令，在非守房、队列不紧急时优先执行，而不是等 next_browse_at。
+    
+    锁文件里写 note：修复窗口部署前，先抢 device.lock，note="deploying fix"；runner 看到锁被占且 note 含 deploy，不在部署期间发起新的 tap，等锁释放。
+    
+    用户指令的“剩余义务”落盘：09:48 的“刷视频直到修复完成”不应该只存在于聊天上下文，应该写成一条 directive；runner 在 09:52 恢复后第一件事是读 directive，发现 pending，立即执行 browse_one()，而不是回到常规抽奖。这样就不会出现“修复完成就忘了用户指令”。
+    
+    七、优化优先级（简单可落地，标收益 / 风险 / 与实测冲突）
+    优先级	改法	收益	风险 / 注意	与实测冲突
+    P0	next_browse_at 落盘到 state/schedule.json，启动时读上次 last_browse_at，next = last + interval；browse_one() 成功后写回	直接消灭本次漏执行根因；重启不再推后	需要处理时钟回拨；写入失败要告警	无冲突；TIMELINE 已证“计时只存内存”是事实
+    P0	对账脚本增加“到期检查”通用函数：rule_id → last_exec_ts / expected_interval，每小时输出漏项	把“所有规则都要监控”落成可执行代码，而不是口头	需要为每条规则定义信号字段；初期可能误报	与“每小时对账逐条核对”的用户决定一致
+    P0	device.lock + TTL + 优先级 + note；所有 tap/swipe/adb force-stop 路径先抢锁	解决多窗口/多进程抢手机；防止 watchdog 守房中途强停	锁续租失败可能死锁；需要 watchdog 的接管逻辑配合	与 09:48-09:52 实测直接对应；不解决则同类冲突会再发
+    P0	browse-YYYYMMDD.jsonl 缺失时，alert 显式写 reason=file_missing，并触发“查 browse_one 是否被调用 / 日志路径是否写错”	消除哨兵值掩盖根因	需要改 log_age 返回 (age, exists) 而不是单个数字	TIMELINE 已证哨兵值“没人管”
+    P1	GUARD 状态落盘 state/guard.json，load_queue() 同时加载 guard；guarding() 优先读它	防止重启后守房被误判为非守房	文件写入原子性（临时文件+rename）	推断风险，未见实测冲突
+    P1	visited_at / nobag_until / panelfail_streak / _nav_fail_streak 落盘，重启后恢复	冷却、自愈计数不丢失，减少重复误开券	状态文件增多；需要清理过期键	推断风险
+    P1	queue 过期过滤时把被过滤轮次写入 stats["missed"] 并落盘	漏执行统计不再少算	可能把“正常过期”也记为错过；需要区分	推断风险
+    P1	state/directives.jsonl + runner 主循环检查 pending 用户指令	用户指令不再被聊天上下文淹没；刷视频可被守房抢占后自动恢复	指令生命周期管理；避免重复执行	与 09:48 指令“刷到修复完成”直接对应
+    P2	find_cd 连续 null 计数 + 告警	倒计时读不到不会静默累积	OCR 调参需要人工	推断风险
+    P2	open_panel 全局“同房同坐标重复点击”计数器 + 告警	防重复误开券	计数器作用域要跨 open_panel 调用	推断风险
+    P2	第 23 条凌晨查通知硬编码到 runner 或独立脚本	补上完全无监控的规则	需要确认 03:00 不打断守房	规则要求与守房冲突时需优先级裁决
+    
+    关于“与实测冲突”的标注：上述 P0 中，next_browse_at 落盘、browse 日志缺失根因、device.lock 三项与 TIMELINE 的实测事实没有冲突，都是直接针对已证事实。P1 的 GUARD 落盘和冷却落盘是基于代码结构的推断，目前没有实测数据说“重启后 GUARD 一定丢”，但从 GUARD = None 和 write_status 只写不读的代码路径看，这是高概率路径；建议上线前先用一次“守房中重启”做验证再全量。
+    
+    最后一句架构层面的判断：这次漏执行不是“某条规则忘了写监控”，而是 runner 把“规则执行”和“规则到期”都放在同一个进程内存里，watchdog 又把“日志在动”误当成“规则在跑”。把 next_browse_at 落盘能修第 25 条，但修不了第 8、10、23 条和 09:48 的抢手机冲突。真正的结构性修复是两件事：规则状态从进程内存里拿出来（落盘 + 对账时钟），以及单设备操作权从“谁先抢到谁用”变成“带优先级和 TTL 的锁”。 这两件不做，下一条“没有计时器”的规则还会以同样的方式漏掉。
+    
+    本回答由 AI 生成，内容仅供参考，请仔细甄别
+    ---
+    Note: DeepSeek cited function/variable names instead of line numbers, stating runner.py has no explicit line numbers in what it received.

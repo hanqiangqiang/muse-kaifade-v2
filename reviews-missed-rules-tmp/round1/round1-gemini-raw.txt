@@ -1,0 +1,230 @@
+Completed in a new Gemini conversation (https://gemini.google.com/app/7d8b506a03720ed8). Mode actually used: 自动 (Auto) — the only mode offered in the mode selector, i.e. the normal free mode; no paid upgrade was used. Files successfully uploaded: 8 of 8 (brief.md, RULES-CURRENT.md, runner.py, watchdog.py, browse.py, config.json, test_rules.py, test_join_decision.py), all shown as attachments on the sent message. The brief was sent verbatim, no follow-up was asked, and generation finished (stop control gone, copy/feedback controls present). Gemini's full answer, reproduced verbatim below:
+
+从系统与工程视角来看，当前这套“Windows 本地机械脚本 + 华为 Mate 20 Pro + OCR/ADB 桥接 + Muse 复盘”的架构，核心矛盾在于用强确定性的同步阻塞状态机去驱动高异步、强动态的移动端 UI。单机串行（1 台华为 Mate 20 Pro）、每次动作同步等待 OCR（实测读屏约 3.5–3.95 秒，叠加网络/重试可达数秒至十余秒）、页面状态靠文本正则猜测，使得“时效性极强的抽奖倒计时/抢图标”与“慢速/不稳定的串行 IO”天然错位。同时，部分规则本身存在业务与工程假设矛盾（例如规则 1 要求全天持续抽、规则 8 要求 22:00–02:00 每 15 分钟翻屏找三人，但实测凌晨 01:58–07:10 关注列表为空约 5 小时、单小时供给常仅 4–7 个、15 轮/小时不可达；规则 12–13 要求“已参加/可能已参加绝不退房直到开奖”，在倒计时长达数百分钟或状态未确认时会导致长时间锁死单房、丢弃其他高价值轮次）。此外，browse.py 存在明显遗留硬编码（如 browse-20261213.jsonl 与已过期的 END = 2026-12-13 19:55），说明多脚本协同与发布纪律仍有改进空间。
+
+一、30 条现行规则逐条核对表
+
+说明：状态分为 已实现 / 部分实现 / 未实现 / 与规则相反。以下均基于现有源代码与配置文件核对。
+
+规则号	规则摘要	实现程度	代码位置证据与“文档写了但代码没执行”说明
+1	全天持续抽不分黄金时段；run_minutes 持续运行（现 10080）	部分实现	config.json 中 "run_minutes": 10080；runner.py main() 以 deadline = time.time() + CFG.get("run_minutes", 10) * 60 控制运行时长并去掉了段尾停机；watchdog.py in_active_window() 直接 return True。但 runner.py main() 第 1068–1070 行仍有 max_joins（默认 3，config.json 设为 9999）提前 break 逻辑，且“不分时段”与实测凌晨空窗/供给不足存在客观上限冲突。
+2	只抽手机/iPad/平板/MacBook；非手机非平板跳过不守房；all_prizes=false 绝不改回 true	部分实现	config.json "all_prizes": false；runner.py handle_panel() 用正则匹配手机/iPad/平板/MacBook/苹果等并跳过非目标奖品。未实现/缺口：load_config() 默认值仍为 "all_prizes": True（读不到配置时会回退为全抽）；prize_of() 只提取 iPhone/iPad/MacBook/苹果 等词，若抽到“红米/华为/小米/安卓平板”等，prize 字段可能退化为 txt[:40]。
+3	森觅美学不监测；观看时长来不及跳过	部分实现	config.json "skip_rooms": ["森觅美学"]；runner.py handle_panel() 检查 观看直播\s*\d+\s*分钟 且 "已达成" not in txt 时返回 "skip"。缺口：观看时长只看 txt 是否含“已达成”，未做“剩余观看时长 vs 开奖倒计时”的时间充足性计算。
+4	付费 ≤1 钻直接付、>1 钻停下汇报、充抖币告诉用户；券/转盘只点 X 不领/不用；团购点放弃支付；小窗点暂时不用；会员页点我知道了；开奖结果点 X 不点我知道了；粉丝团/会员红包是入口不关；房内关弹窗用 X 不用返回键	部分实现	runner.py POPUPS、close_popup()、join_panel() 实现了 >1 钻停下、≤1 钻确认、券/转盘点 X、团购点放弃支付、小窗点“暂时不用”、会员页点“我知道了”、结果弹窗点 X、房内默认不用返回键。文档写了但代码没执行/缺口：1) “要充抖币告诉用户”无主动通知/上报机制（仅写日志）；2) POPUPS 中“优惠券”默认兜底坐标 (360, 1159)、“转盘”兜底 (50, 650)、“开奖结果”兜底 (360, 1149) 若无 X 文本会直接点坐标；3) close_popup() 关完“开奖结果”后未做任何中奖/未中奖统计落盘。
+5	抖音无响应点关闭应用重开不点等待；回列表连败 3 次强制重开	已实现	runner.py POPUPS 与 close_popup() 识别“无响应。是否将其关闭”及“关闭应用”，点关闭后 monkey 重启抖音；navigate_to_list() 中 _nav_fail_streak[0] >= 3 调用 recover_app("列表页")。
+6	重点顺序：陈泽、陈伯、旭旭宝宝最前，其后彩虹夫妇、琦儿、陈三废姐弟、高芋芋；查房优先、无图标 2 分钟复查、不吃普通冷却；奖品轮换每轮实测核实	部分实现	config.json focus_rooms 配了后四者与前三者；runner.py check_room() 对 is_focus(room) 设 nobag_until[rk] = time.time() + 120；handle_panel() 对重点房不记 skip_set 也不设 nobag_until。缺口/偏差：1) runner.py a_rooms 默认列表顺序与规则 6 顺序不一致；2) 排序时 focus_window()（23:00–01:30）让 is_redpacket 排在 is_focus 前，非重点时段让 is_focus 排前，但 focus_rooms 里混有非三人房，且前三者“最前”仅在 focus_window() 或 a_rooms 匹配时体现。
+7	普通房实测无 iPhone 福袋，2 小时内不再去、巡房不查（重点房豁免）	部分实现	runner.py handle_panel() 中对非重点、非红包房且未匹配手机/iPad/MacBook 正则时，设置 nobag_until[room] = time.time() + 7200。与代码其他逻辑冲突/偏差：1) check_room() 无图标时设的是 120s / 480s / 900s；2) handle_panel() 设 nobag_until[room] 用的是原始 room 名而非 room_key(room)，而主循环过滤读的是 nobag_until.get(room_key(name), 0)，导致 2 小时冷却键名不一致可能失效。
+8	22:00–02:00 每 15 分钟向下翻最多 4 屏找陈泽/陈伯/旭旭宝宝（队列 10 分钟内开奖或守房时不翻）；三人缺任何一个都要翻，不能因一人在首屏重置计时；未在列表出现不能断定没开播	已实现	runner.py trio_all_present()、trio_scan_due()、scan_for_trio() 及 main() 中实现了 22:00–02:00、间隔 900s、队列下一轮 <=600s 不翻、守房在 check_room() 内不触发、仅三人齐全才重置 last_trio_scan、未找到不拉黑并回顶部。
+9	直播列表滑到底（读到暂时没有更多了或上滑后名单不变）立刻回顶部下拉刷新重新查房，不反复上滑空转；列表为空持续刷新等待	已实现	runner.py main() 中检测到 at_bottom（含“暂时没有更多”等）或 swipes > 0 and sig == last_list_sig 时立即回顶部刷新并重置 swipes；列表为空（“你关注的人暂未开播”）等待 60s 后 navigate_to_list() 持续循环。
+10	进房点卡片左下角头像圈；关注列表头像粉色直播圈=开播标志；巡房路径我→关注→直播中，每 1 小时回关注页重进直播中	部分实现	runner.py list_rooms() 计算头像坐标 ax = 65 if l["x"] < 360 else 405；_navigate_once() 走我→关注→直播。文档写了但代码没执行：1) 规则 10 提到的“每 1 小时回关注页重进直播中”在代码中未实现；2) “粉色直播圈”未做颜色/图标识别，全靠 OCR 文本过滤房名。
+11	陈泽/旭旭宝宝会员红包里有 iPhone 必须参加；陈伯左上角三图标只有一个是约 10 分钟一轮福袋，其余 <1 分钟会员满减券/人气红包，先点倒计时最长，误开红包页关掉换下一个，福袋页打开慢等 3 秒复读	已实现	runner.py wait_icon() 收集最多 15s/3 个图标；open_panel() 在 is_redpacket(room) 下按倒计时降序排序，未打开等 3s 复读，wrong_panel 识别并按返回键关闭换下一个；handle_panel() 对 is_redpacket(room) 不按非手机跳过。
+12	福袋页面已打开、剩余 ≤180 秒直接参加并守房；>180 秒记队列离开不锁房；队列剩余 ≤270 秒立刻返房守着不再查别的房；参加时机不压到 50–90 秒	部分实现	join_decision()、handle_panel()、pick_queue() 实现了 >270 记队列、<=270 返房、<=180 参加、>180 记队列离开。缺口/偏差：1) handle_panel() 中 180 < secs <= 270 时走 time.sleep(max(1, secs - CFG["join_at_s"])) 留房等到 180s（若 secs 原本是 230s，会等约 50s 后参加，正好落在“50–90 秒”区间内，代码并未禁止 50–90 秒）；2) “记队列离开”在 handle_panel() 返回 "queued" 后，由 check_room() 退房离开，但若 secs <= 270 且 > 180 则留在房内不离开。
+13	参加后必须留在直播间直到开奖，退出资格失效；已参加/可能已参加绝不退、绝不让位；撞时间其他轮记错过，开奖后退房去下一间	部分实现	stay()、stay_unknown()、join_panel()、conflict_top() 实现了守房到开奖、已点未确认不退房、撞时间非 iPhone/MacBook 让位、开奖后 check_room() 退房。潜在风险：stay() 仅 end = draw_epoch + 8 后开始读结果弹窗（最多再轮询 4×5s = +28s），若开奖弹窗晚于 draw_epoch + 28s 出现，stay() 结束后 check_room() 就会退房，可能提前离开。
+14	撞时间开奖差 180 秒内 iPhone 与 MacBook 优先于其他手机/iPad；参加前再查是否撞 iPhone 轮；低价值让位默认关，未参加时优先 iPhone，低价值只在空闲短倒计时顺便抽	部分实现	prize_priority()、pick_queue()、conflict_top()、handle_panel() 实现了开奖差 < 180s 时 iPhone/MacBook 优先及非 iPhone/MacBook 让位。文档写了但代码没执行：1) “参加前再查是否撞 iPhone 轮”——join_panel() 内部并未再次查询 queue 是否新出现了撞时间的 iPhone 轮；2) “低价值让位默认关……低价值只在空闲短倒计时顺便抽”无独立配置开关与“空闲短倒计时”策略分支。
+15	开奖时间只认福袋页面真实倒计时换算（MM:SS 后开奖），不推算下一轮；价格数字不当倒计时；页面与图标倒计时对不上不参加先复核；跨轮翻页剩余 >180 秒停点记队列、<25 秒不点	部分实现	find_cd() 只认特定正则与下半部含“倒计时”的 MM:SS，过滤价格数字；join_panel() 发现 attempt > 0 and secs > join_at_s 停点记队列；handle_panel() 中 secs < 25 不点参加。文档写了但代码没执行：“页面与图标倒计时对不上不参加先复核”在代码中未实现。
+16	点图标先认清再点：福袋大弹窗与优惠券/转盘区分，徽章与券图标左右会互换；点一次读状态再决定，误开券关后复查图标位置换边，绝不重复同坐标；无盲点，固定坐标仅页面确认后兜底；去长按	部分实现	open_panel() 改为普通 tap（去长按），误开弹窗关后用 icon_candidates(icon_hits(d2)) 复核换边，同侧/同坐标跳过。偏差/缺口：1) icon_candidates() 仍保留 (60, 255) 兜底坐标（即使无图标也会加入）；2) POPUPS 中优惠券/转盘/开奖结果仍有固定坐标兜底。
+17	进房 30 秒无福袋图标只退房重进一次，仍无则重点房走购物车入口，再不行记错过去下一间；图标不出现不死磕；退房两次无反应按返回键，强制重开后直奔队列最近轮；读屏超时重试一次仍超时记未知不盲点	部分实现	wait_icon() 读屏超时不盲点；exit_room() 点两次 (675, 100) 无反应按 key(4)，仍不行强停重开；return_to() 尝试重进一次。文档写了但代码没执行/偏差：1) “仍无则重点房走购物车入口”在代码中未实现；2) “强制重开后直奔队列最近轮”——exit_room() 强停重开后走 navigate_to_list() 回列表，由主循环下一轮 pick_queue() 决定，并非在 exit_room() 内直奔最近轮；3) ocr() 实际重试次数为 for i in range(3)（最多 3 次而非“重试一次”）。
+18	一键评论状态三分：已参与立即停点记成功；确认失败才再试；状态不明先复核禁重复点击；三次确认失败记失灵放弃去下一间，不手动输入（陈泽面板要求除外）；参加后点去发表评论并发送，不能只点加入粉丝团；粉丝团钻石项已批准点	部分实现	join_panel() 支持“去发表评论”后点“发送”，首次点粉丝团、第二次点非粉丝团，状态不明冻结不盲重，钻石 ≤1 可确认，陈泽面板支持手动输入评论。偏差：join_panel() 循环是 for attempt in range(2)（最多 2 次而非“三次确认失败”）。
+19	去重按房间+奖品+开奖批次；同源多入口同一开奖只抽一轮；伪房间过滤；房间名归一化冷却	部分实现	room_key()、is_pseudo_room() 实现了伪房间过滤与房名归一化；handle_panel() 用 q.get("prize") == prize and abs(q["draw"] - draw) < 90 去重。缺口：1) handle_panel() 中 secs > return_lead_s 记队列时未校验 q["room"] 是否同房（仅比对 prize 和 abs(draw) 相差 < 90s），跨房同奖品同时间段可能被误判为同批次去重；2) “同源多入口同一开奖只抽一轮”无专门多入口锁。
+20	防卡死：同一页面连续两次点按无反应或两张截图内容不变判定卡死，立刻返回键退出换路（房内弹窗除外用 X），返回不行强制停止抖音重开，单页卡住超约 1 分钟退出不试第三次	部分实现	watchdog.py page_review() 检测 same_s > 180（非 feed 且 not runner_active）触发 handle_stuck()；runner.py _req 超时 15s、find_in_list 有 deadline、连败 3 次强停重开。偏差：1) 规则写“同一页面连续两次点按无反应或两张截图内容不变……单页卡住超约 1 分钟”，而 watchdog.py 阈值是 same_s > 180（3 分钟）且 runner_active 时跳过；2) runner.py 缺乏通用的“连续两次截图签名完全相同”单页防卡死计数器。
+21	数据只记手机实测二次核实，不编数字不沿用旧数；每动作一行立刻记（含开始/结束耗时、房间、动作、结果），不攒批，时间以实测时钟为准	部分实现	runner.py alog() 每次调用立即追加写 actions-YYYYMMDD.jsonl，含 ts_start、ts_end、dur_ms、room、action、result。缺口：“手机实测二次核实”依赖人工/Muse 复盘，脚本本身只记录执行结果，无法自动区分“页面显示已参与”与“后端真实入池二次核实”。
+22	汇报只报当天，分白天黄金 08:00-15:00/晚间黄金 20:00-次日01:30/凌晨 01:30-08:00 逐小时，不报累计；有改善说有、没改善说没	未实现（属 Muse/汇报层）	代码中无时段分段汇总或汇报生成逻辑（runner.py 仅 stats 累计与 alog 逐条落盘）。
+23	凌晨 3 点查通知（首页左上角菜单→通知消息→超级福袋助手）确认待查；只有遗憾未中奖算未中，抽奖中页面含中奖字样不是中奖；查通知/复盘/部署不得打断守房，先确认不在守房、队列 5 分钟内无轮次	部分实现	runner.py stay() 和 stay_unknown() 明确区分“未中奖”与“弹窗含中奖字样需核实”；watchdog.py guarding() 守房期间不打断。文档写了但代码没执行：凌晨 3 点自动查“超级福袋助手”通知的定时任务/逻辑在代码中未实现。
+24	每小时对账、每 10 分钟心跳检查；异常分级自动处理，连续失败才上报；日志停更主动报；看板只读显示有 iPhone 直播间及倒计时，不操作手机不改程序，显示数据时间、停更标红	部分实现	watchdog.py 实现分级 L1–L5 处理、连续 2 次失败写 escalation.json、日志停更 >120s 触发 handle_log_stale()。文档写了但代码没执行/偏差：1) 无“每小时对账”脚本；2) watchdog.py 主循环每 30s 探活、每 30s page_review()，并非“每 10 分钟心跳检查”；3) 无只读看板代码。
+25	抽满 1 小时刷 1 个主页推荐短视频（偶尔看评论，只看不点赞不评论），守房中不打断、开奖后执行	部分实现	runner.py browse_one() 与 main() 中 next_browse_at 实现了满 1 小时刷 1 个推荐视频、守房不在主循环触发、队列临近（<=480s）延后。风险：browse_one() 点评论区坐标 (665, 1040) 硬编码，在 browse.py 中硬编码日期与 END = 2026-12-13 19:55 已过期。
+26	截图：查问题必须截图，正常参加不截每步；参加成功默认截成功页面图路径写记录	部分实现	runner.py stay() 进入守房时会调用 shot(room) 截图并 alog 记录文件路径。偏差：“正常参加不截每步”在代码中是每次 stay() 守房就截一张图（即使 confirmed=False 未确认也截），且查问题/异常时无自动抓屏归档。
+27	台账给 GPT 放 GitHub ledger/ 按日期拆分，只给当天段链接不通读整本；材料包保留原文备份	未实现（属仓库/协作流程）	源码中不包含 GitHub 同步、拆分台账或备份打包逻辑。
+28	Windows 当服务器本地执行；Muse 做大脑；华为 Mate 20 Pro 唯一抽奖手机，红米淘汰	部分实现	config.json 指向单一设备 "192.168.31.219:5555"；runner.py docstring 体现 Windows 执行、Muse 大脑分工。代码本身未做“仅限华为 Mate 20 Pro 机型校验”。
+29	先把事实分析清楚第一要求：看截图和原始日志，不先加机制不先改代码；碰到问题先解决不只汇报，不等确认做已授权事	部分实现（属工作流与自动修复）	watchdog.py 与 runner.py 实现了多处自动恢复（如 close_popup、recover_app、heal_channel），属于“先自动处理再写日志”；但缺乏自动关联截图与日志的诊断机制。
+30	多 AI 提问：原始事实全给，问题不框定，三轮盲问→自质疑→互质疑→汇总优化	未实现（属协作流程）	源码中无此流程相关代码（属于本轮审查协作规范）。
+二、规则之间及与旧口径的互斥/冲突清单
+
+规则 1（全天持续抽、不分时段） vs 规则 8（22:00–02:00 每 15 分钟翻屏找三人）与实测供给规律
+
+冲突点：全天无差别持续抽假设全天有稳定可抽供给，但实测凌晨 01:58–07:10 关注列表为空约 5 小时、单小时已知批次常仅 4–7 个。
+
+实际生效：runner.py 按 run_minutes 持续循环，22:00–02:00 额外触发 trio_scan_due() 翻屏；凌晨空窗期则走“列表为空等 60s 刷新”空耗资源。
+
+规则 12（参加时机不压到 50–90 秒） vs 规则 12 前半段（181–270 秒留房等到 180 秒参加）
+
+冲突点：当某房剩余倒计时为 230–270 秒时，按规则 12 留在房内等待 secs - 180 秒后参加，实际参加时剩余时间恰好落在 50–90 秒区间内。
+
+实际生效：runner.py handle_panel() 第 867–869 行执行 time.sleep(max(1, secs - CFG["join_at_s"])) 后直接调用 join_panel()，50–90 秒参加在代码中实际会发生，并未被禁止。
+
+规则 13（已参加/可能已参加绝不退房直到开奖） vs 规则 14（撞时间开奖差 180 秒内 iPhone/MacBook 优先）与队列调度
+
+冲突点：一旦进入某房参加或 stay() / stay_unknown()，脚本处于单线程阻塞守房状态，即使后续队列出现更近或 iPhone/MacBook 轮次，也无法在守房中途切换房间（且 stay_unknown() 甚至有 while True 永不自动退房分支）。
+
+实际生效：守房绝对优先于队列调度（stay() 静态测试也断言无 exit_room/key(4)），队列优先级仅在尚未进入守房的调度与 conflict_top() 阶段生效。
+
+规则 7（普通房无 iPhone 2 小时不再去） vs 规则 6（重点房无图标 2 分钟复查）与代码冷却键名/时长差异
+
+冲突点：handle_panel() 对非重点/非红包且非手机/iPad/MacBook 的房间写 nobag_until[room] = time.time() + 7200，而 check_room() 无图标时写 nobag_until[rk]（120s / 480s / 900s）。
+
+实际生效：主循环检查 nobag_until.get(room_key(name), 0)，若 room 含日期后缀或标点（room != room_key(room)），handle_panel() 写入的 2 小时冷却键不会被主循环命中，实际以 check_room() 的短冷却为主。
+
+规则 17（读屏超时重试一次仍超时记未知不盲点） vs runner.py ocr() 重试 3 次与 watchdog.py req() 40s 超时
+
+冲突点：规则写“重试一次”，但 runner.py ocr() 循环 for i in range(3)（最多尝试 3 次，每次失败 sleep(2)）；且 watchdog.py req() 默认 timeout=40（runner.py _req 为 timeout=15）。
+
+实际生效：按各函数自身实现执行。
+
+与旧口径（docs/RULES.md、AGENTS.md、早期时段/长按/盲点逻辑）的遗留残留
+
+冲突点：虽声明以 RULES-CURRENT.md 为准，但代码与配置中仍有旧痕迹：load_config() 默认 all_prizes: True；browse.py 仍写死 browse-20261213.jsonl 与 2026-12-13 19:55 截止时间；watchdog.py in_active_window() 保留了旧时段判断代码（被前置 return True 屏蔽）。
+
+实际生效：以现行运行代码为准，但过期常量/死分支增加了维护误读风险。
+
+三、代码漏洞清单
+严重程度：P0（高危——可能导致丢轮、锁死、误操作或脚本失效）
+
+【丢轮 / 长时间锁房】stay_unknown() 存在潜在无限循环 while True 且 stay() 退房时机偏早
+
+位置：runner.py stay_unknown()（第 780–811 行）与 stay()（第 588–612 行）。
+
+触发条件：当已参加但 find_cd(d) 未读到倒计时进入 stay_unknown() 时，若后续 OCR 一直未读到 secs 且屏幕无“未中奖/中奖”字样（max_s 超时后仅 warned = True 继续循环），循环永不退出，整个 runner 永久卡死在当前房间，后续所有队列轮次全部丢轮。反之在 stay() 中，开奖后仅等到 draw_epoch + 8 再最多轮询 4 × 5s（约 +28s），若开奖弹窗延迟超过约 28 秒即退房，可能漏读结果甚至过早离开。
+
+【丢轮 / 调度延迟】return_to() 中 while q["draw"] - time.time() > CFG["return_lead_s"] 忙等/阻塞与找房耗时叠加
+
+位置：runner.py return_to()（第 957–979 行）及 find_in_list()（第 921–933 行）。
+
+触发条件：pick_queue() 选出队列轮次后进入 return_to()，若距开奖仍大于 return_lead_s 会分段 sleep(3)；随后 find_in_list() 最多下滑 4 屏、每屏 list_rooms()（含一次 OCR）加 swipe 后 time.sleep(3)。在华为 Mate 20 Pro 读屏 3.5–3.95s 叠加网络/重试下，若 deadline = q["draw"] - 40 时间紧张，可能刚找到房间就临近开奖或超时放弃，导致丢轮。
+
+【脚本失效 / 误停】browse.py 硬编码历史日期 20261213 与已过期截止时间 2026-12-13 19:55，且停止文件名与主程序不一致
+
+位置：browse.py 第 17–19 行（LOG、STOP、END）对比 runner.py / watchdog.py 的 STATE_DIR/stop。
+
+触发条件：直接运行 browse.py 或由 FudaiBrowse 调度时，datetime.datetime.now(END.tzinfo) < END 在 2026-12-13 19:55 之后恒为 False，主循环 0 次迭代即退出；同时日志持续写入旧文件 browse-20261213.jsonl，导致 watchdog.py 检查当天 browse-YYYYMMDD.jsonl 时 log_age() 永远返回 1e9。
+
+【逻辑错误 / 误判停更】watchdog.py log_age() 在当日日志文件尚未生成时返回 1e9 秒
+
+位置：watchdog.py log_age()（第 95–98 行）与 page_review()（第 188–215 行）。
+
+触发条件：跨日（如 00:00 后）或新的一天尚未产生 actions-YYYYMMDD.jsonl / browse-YYYYMMDD.jsonl 时，os.path.getmtime 抛 FileNotFoundError，log_age() 返回 1e9，使 act_age > 120 and brw_age > 120 立刻成立，触发 handle_log_stale() 误判程序停更并重启任务。
+
+严重程度：P1（中高危——可能导致误参加、误点/关错弹窗、状态/数据记错）
+
+【误参加 / 重复点击风险】join_panel() 中 attempt == 0 优先点粉丝团、attempt == 1 点非粉丝团，且未确认时仍可能误判 draw_epoch 守房
+
+位置：runner.py join_panel()（第 646–768 行）。
+
+触发条件：面板同时存在粉丝团按钮与评论/参与按钮时，第 1 次点粉丝团（可能弹钻戒/加团确认），第 2 次点评论按钮；若第 1 次点击后页面跳转或 OCR 延迟，secs 未更新即用 clicked_draw = time.time() + secs 记录开奖时间，后续即使未确认成功也会按该估算时间守房。此外，第 2 次循环若 secs 变大（> join_at_s）会停点记队列，但若 clicked_draw 已赋值仍会进入 stay() 守房。
+
+【误操作 / 点错位置】close_popup() 与 icon_candidates() 存在固定坐标兜底
+
+位置：runner.py close_popup()（第 214–252 行）、POPUPS（第 194–207 行）、icon_candidates()（第 444–458 行）。
+
+触发条件：当优惠券、转盘、开奖结果弹窗未识别出 X 文本时，分别点击 (360, 1159)、(50, 650)、(360, 1149)；当 hits 为空或坐标偏移时，icon_candidates() 仍追加 (60, 255)。若弹窗布局变化或处于过渡帧，固定坐标可能点中页面其他控件。
+
+【数据记错 / 去重误伤】跨房同奖品同时间段队列去重误判，及 nobag_until 键名不统一
+
+位置：runner.py handle_panel()（第 853、873 行）与 check_room()（第 890–919 行）。
+
+触发条件：1) handle_panel() 写入 queue 的去重条件 q.get("prize") == prize and abs(q["draw"] - (time.time() + secs)) < 90 未检查房间是否相同，若两个不同直播间恰好在同一时段开出同名奖品（如 iPhone17），后查到的房间可能被当作“同房同奖品同批次”跳过入队；2) handle_panel() 用 nobag_until[room] 写 2 小时冷却，而主循环用 nobag_until.get(room_key(name), 0) 读，房名带后缀时 2 小时冷却失效。
+
+【误判中奖/未中与统计偏差】stay() 仅靠弹窗文本关键词判定，且未记录真实中奖核实状态
+
+位置：runner.py stay()（第 601–608 行）与 stay_unknown()（第 800–807 行）。
+
+触发条件：若直播间聊天区或商品卡片文本恰好包含“中奖”字样（非开奖结果弹窗），或开奖结果在 draw_epoch + 28s 之后才弹出，会被记为“弹窗含中奖字样需核实”或“开奖弹窗未读到结果，记待查”。
+
+严重程度：P2（中低危——可观测性、配置与维护隐患）
+
+【并发/状态文件竞争】runner.py 与 watchdog.py 读写同一批 JSONL 日志与 status-now.json / queue.json 无文件锁
+
+位置：runner.py _append()、save_queue()、write_status()；watchdog.py clog()、alert()、guarding()。
+
+触发条件：runner 与 watchdog 同时写同一日志文件或 watchdog 读取正在写入的 status-now.json 时，极端情况下可能读到半截 JSON 触发 json.JSONDecodeError（被 except Exception 吞掉后导致 guarding() 短暂返回 False）。
+
+【通道/鉴权不一致】watchdog.py token() 未读取环境变量 BRIDGE_TOKEN 或 token.txt
+
+位置：watchdog.py token()（第 65–70 行）对比 runner.py load_token()（第 52–64 行）。
+
+触发条件：若部署环境通过环境变量 BRIDGE_TOKEN 或 C:\\fudai\\runner\\token.txt 注入 Token 而未写入 start-bridge.ps1，watchdog.py 会拿到空 Token 导致 /health 或 /ocr 鉴权失败。
+
+四、优化优先级建议
+P0 优先（立即修复阻塞/高危风险）
+
+修复 browse.py 过期日期/时间与停止文件命名统一
+
+做法：将 LOG 改为动态按当天日期生成（如 f"browse-{day()}.jsonl"），移除过期的 END = 2026-12-13 19:55 常量，并将停止标志统一为 STATE_DIR/stop（或兼容检查两者）。
+
+预期收益：恢复刷视频脚本与日志新鲜度检测，消除 watchdog.py 因缺少当日 browse 日志产生的误报。
+
+风险：需确认调度任务 FudaiBrowse 的预期运行时长由谁控制（由 runner 触发间隔或配置控制）。
+
+与实测冲突标注：与 browse.py 现有硬编码 2026-12-13 冲突，属修复遗留 Bug。
+
+修复 watchdog.py log_age() 跨日/文件不存在时的误判，并收紧单页卡死阈值对齐规则 20
+
+做法：当目标日志文件不存在时，结合进程存活状态或返回 None/安全默认值，避免刚跨日就误判停更；按需将单页卡死判定与规则 20 对齐，并确保 guarding() 期间不打断守房。
+
+预期收益：消除 00:00 前后及新日志文件刚建立时的误重启。
+
+风险：若日志路径配置错误，需确保不会掩盖真实停更。
+
+与实测冲突标注：与规则 20“单页卡住超约 1 分钟”一致，但需注意实测华为 Mate 20 Pro 读屏一轮约 3.5–3.95s、进房 2.3–3.4s、倒计时 20.5–25.3s 才可见，正常等待不应误判为卡死。
+
+为 stay_unknown() 增加最大安全上限与明确退出路径，避免永久锁死单房
+
+做法：将 stay_unknown() 的 while True 改为有明确上限（如 max_s 或 draw_epoch + 120）的轮询循环，超时记录明确状态并安全退出，释放执行器去处理队列后续轮次。
+
+预期收益：杜绝因读不到倒计时导致整个 runner 无限锁死、丢弃后续所有轮次的极端故障。
+
+风险：若极端情况下真实开奖晚于上限，可能提前离开该房。
+
+与实测冲突标注：与规则 13“已参加绝不退房直到开奖”在极端异常/未读到倒计时超时场景存在张力，属于“保系统可用性 vs 保单轮资格”的工程折中。
+
+P1 优先（提升准确率、去重可靠性与可维护性）
+
+统一冷却/去重键名与队列去重维度
+
+做法：handle_panel() 写入 nobag_until 时统一使用 room_key(room)；队列去重增加房间维度（同房或同归一化房名 + 相近开奖时间），避免不同直播间同名奖品误抵消。
+
+预期收益：消除无袋房 2 小时冷却键失效及跨房同奖品误去重。
+
+风险：无明显负面风险。
+
+与实测冲突标注：无冲突，属于对齐现有 room_key() 设计。
+
+精简固定坐标盲点兜底，优先依赖 OCR 定位与状态复核
+
+做法：评估并移除 icon_candidates() 中无图标时的默认 (60, 255) 坐标兜底，以及 POPUPS 中缺乏明确关闭按钮时的盲点坐标；无法确认按钮时宁可放弃本步或走安全返回，不盲点。
+
+预期收益：进一步降低误触优惠券/转盘/无关控件的概率（延续晚间误开券降至极低的收敛方向）。
+
+风险：在极少数 OCR 漏检且必须关闭弹窗的场景下，可能依赖返回键或放弃当前轮次。
+
+与实测冲突标注：实测陈伯三图标页面打开慢、已改 3 秒复读及翻屏找三人修复待 12-15 16:30 部署，优化时需确保不破坏“等 3 秒复读”与“先收集三图标”逻辑。
+
+对齐 watchdog.py token() 与 runner.py 的 Token 读取顺序
+
+做法：让 watchdog.py 复用与 runner.py 相同的 BRIDGE_TOKEN 环境变量 -> token.txt -> start-bridge.ps1 读取逻辑。
+
+预期收益：避免环境配置变更时 watchdog 鉴权失效。
+
+风险：极低。
+
+与实测冲突标注：无冲突。
+
+P2 优先（架构与策略层长期改进）
+
+按实测供给天花板校准预期与调度节奏
+
+做法：结合实测“单小时已知批次常 4–7 个、凌晨 01:58–07:10 列表空约 5 小时、15 轮/小时不可达、读屏 3.5–3.95s”的客观约束，在凌晨空窗期适当拉长轮询间隔（如从 60s 调整为更节能的间隔，同时保持 watchdog 心跳/探活），避免无意义高频 OCR 空耗手机与桥接资源。
+
+预期收益：降低华为 Mate 20 Pro（麒麟 980 + 6GB）发热、卡顿与无响应概率，减少凌晨无效日志与空转。
+
+风险：若凌晨突然出现少量开播，轮询间隔过长可能略晚发现。
+
+与实测冲突标注：与规则 1“全天持续抽、不分时段”及规则 9“列表为空持续刷新等待”在刷新频率与空窗能耗上有策略调整空间，需由用户与 Muse 确认是否允许凌晨降频轮询。
+
+将 config.json 默认值与代码硬编码对齐，减少“配置缺失时回退到旧默认值”
+
+做法：将 runner.py load_config() 中 all_prizes 默认值改为 False，并对 run_minutes、max_joins 等关键参数做显式配置校验与日志打印。
+
+预期收益：即使 config.json 临时读取异常，也不会意外回退到 all_prizes=True 或 max_joins=3。
+
+风险：极低。
+
+与实测冲突标注：直接符合规则 2（all_prizes=false 绝不改回 true）。
