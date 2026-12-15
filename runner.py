@@ -105,6 +105,7 @@ queue = []
 GUARD = None  # {room, draw_epoch, prize, state} 已参加/可能已参加守房, alog不得覆盖
 stats = {"discovered": 0, "joined": 0, "join_remaining": [], "stay_secs": [], "missed": [], "rounds": []}
 visited_at = {}
+_last_focus_scroll = {}  # 底行重点房上滑限频: 同房10分钟最多滑一次防打转
 panelfail_streak = [0]
 nobag_count = {}
 nobag_until = {}
@@ -1460,15 +1461,26 @@ def main():
                 rooms = sorted(rooms, key=lambda r: (0 if is_redpacket(r[0]) else 1, _ord(r[0])))
             else:
                 rooms = sorted(rooms, key=lambda r: (0 if is_focus(r[0]) else 1, _ord(r[0])))
-            cand = None
+            cand = None; bottom_focus = None
             for name, ax, ay in rooms:
                 if (any(s in name for s in skip_set) and not is_focus(name)) or "正在" in name: continue
                 if room_next_scan(name) > time.time(): continue  # 双轨退避/非目标冷却, 重点房不绕过
                 if any(room_key(q["room"]) == room_key(name) and q["draw"] - time.time() > CFG["return_lead_s"] for q in queue): continue
                 cd = 120 if is_focus(name) else (240 if (focus_window() and is_redpacket(name)) else (420 if any(a in name for a in A) else 600))
                 if time.time() - visited_at.get(room_key(name), 0) < cd: continue
-                if ay > 1380: continue
+                if ay > 1380:
+                    # 到期重点房卡在列表最底行(2026-12-15琦儿y=1429全天被跳过, 每小时查1次逾期3小时):
+                    # 记下稍后上滑把它带到可点区域, 不许一直选低优先级房把它饿死
+                    if is_focus(name) and bottom_focus is None:
+                        bottom_focus = (name, ax, ay)
+                    continue
                 cand = (name, ax, ay); break
+            if bottom_focus and (cand is None or _ord(bottom_focus[0]) < _ord(cand[0])) \
+                    and (not queue or min(x["draw"] for x in queue) - time.time() > 420) \
+                    and time.time() - _last_focus_scroll.get(room_key(bottom_focus[0]), 0) > 600:
+                _last_focus_scroll[room_key(bottom_focus[0])] = time.time()
+                alog(bottom_focus[0], "查房", f"到期重点房在列表最底行y={bottom_focus[2]}点不到, 上滑带到可点区域再查(不一直跳过)")
+                swipe(360, 1150, 360, 750); time.sleep(3); continue
             if not cand:
                 # 列表底部(2026-12-15 01:26-01:38实测空转12分钟): 读到暂时没有更多了,
                 # 或上滑后房间一模一样=已到底, 立刻回顶部下拉刷新重新查房,

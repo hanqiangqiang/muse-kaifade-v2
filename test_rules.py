@@ -188,3 +188,8 @@ assert _a(None, _draw, _now) == (158, False)  # 读不到: 按锚点
 assert _a(600, _draw, _now) == (158, True)    # 误读成下一轮也不许改锚点
 assert "anchored_secs(secs2, clicked_draw" in src  # join_panel确认路径已接入
 print("anchored_secs tests ok")
+
+# 到期重点房卡列表底行不许饿死(2026-12-15琦儿y=1429>1380全天未进房)
+assert "bottom_focus" in src and "_last_focus_scroll" in src
+assert "到期重点房在列表最底行" in src
+print("bottom focus scroll tests ok")
