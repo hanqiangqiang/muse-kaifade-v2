@@ -381,6 +381,10 @@ def panel(d):
 # 弹窗清单(实测, 2026-12-14罗列): 一般按X取消, 绝不点领取/支付/开心收下/立即使用/抽/抢。
 # 福袋面板、粉丝团任务、会员红包(三人组)是参加入口, 不在此关。更新/权限弹窗未实测, 不编造关键词。
 POPUPS = [
+    # 隐私指引(2026-12-15 11:39实测): 强停重开后弹"个人信息保护指引",
+    # 不同意(361,1015)/同意(360,1104); 不处理则回列表全被挡、反复强停打转。
+    # 必须精确匹配"同意"整行, 子串匹配会误点"不同意"。
+    ("隐私指引", ("个人信息保护指引",), (360, 1104)),
     # 系统无响应(2026-12-14 13:49实测): "抖音无响应。是否将其关闭?" 关闭应用(247,1288)/等待(216,1383)
     # 不处理则回列表点按全被弹窗挡住, 原地打转16分钟; 必须点关闭应用重开, 绝不点等待
     ("应用无响应", ("无响应。是否将其关闭", "无响应，是否将其关闭", "无响应,是否将其关闭"), (247, 1288)),
@@ -427,6 +431,10 @@ def close_popup(room, d, allow_back=False):
         elif allow_back: key(4)
         else:
             alog(room, "关弹窗", "支付页无放弃支付且在房内不用返回键, 不点支付", t0); return d
+    elif kind == "隐私指引":
+        btn = [l for l in d.get("lines", []) if l["text"].strip() == "同意"]
+        if btn: tap(btn[0]["x"], btn[0]["y"])
+        else: tap(360, 1104)  # 11:47实测坐标兜底
     elif kind in ("小窗提示", "会员页"):
         btn = find(d, ["暂时不用"] if kind == "小窗提示" else ["我知道了"])
         if btn: tap(btn[0]["x"], btn[0]["y"])
@@ -443,7 +451,8 @@ def close_popup(room, d, allow_back=False):
     if not gone and allow_back:
         key(4); time.sleep(2); d2 = ocr_safe()
         gone = d2 is not None and popup_kind(" ".join(texts(d2))) != kind
-    alog(room, "关弹窗", f"{kind}弹窗按X关闭{'成功' if gone else '未确认关掉'}, 不领取不支付", t0)
+    _how = "点同意关闭" if kind == "隐私指引" else "按X关闭"
+    alog(room, "关弹窗", f"{kind}弹窗{_how}{'成功' if gone else '未确认关掉'}, 不领取不支付", t0)
     return d2 if d2 is not None else d
 
 def health():
