@@ -252,6 +252,7 @@ assert _rk("遥发服装降温来..．4万") == _rk("遥发服装降温来..．2
 assert _rk("ELIXI") == _rk("ELIXIL") == _rk("ELIXIR") == "elixir"
 assert _rk("佰澳朗德儿童D.") == _rk("百澳朗德儿童DH") == _rk("佰澳朗德儿童...") == "佰澳朗德儿童"
 assert _rk("植然方适霸气回归1万") == _rk("植然方适霸气回归") == _rk("植然方适霸气")
+assert "room_key(name) == room_key(room)" in src  # find_in_list截断名匹配(2026-12-15 20:13)
 assert _rk("怡丽丝尔面霜居..．1万") == _rk("怡丽丝尔专场") == "怡丽丝尔"
 assert _rk("宜婴红山茶花..1512") == _rk("宜婴红山茶花纸..．1万") == _rk("宜婴红山茶花")
 assert _rk("孙铱（15号...") == "孙铱" and _rk("高矮胖瘦·1..") == _rk("高矮胖瘦·1...")
