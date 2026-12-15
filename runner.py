@@ -1402,6 +1402,13 @@ def return_to(q):
     # 不许一轮找房拖死后面撞时间的轮次(2026-12-14 12:29两轮一起过期)
     coords = find_in_list(room, deadline=q["draw"] - 40)
     if not coords:
+        # find_in_list只翻4屏约37秒就返回, 远未到deadline(开奖前40秒); 列表会重排/刷新,
+        # 2026-12-15 19:17澳版阴购剩余252秒被记错过, 10秒后房间就出现在列表里。
+        # 剩余>140秒且没重试过就保留队列再找一次(queue_return_done封顶重试1次, 防拖死撞时间轮次)。
+        remaining = q["draw"] - time.time()
+        if remaining > 140 and q.get("_return_retries", 0) < 1:
+            alog(room, "返房", f"列表4屏未找到房间但剩余{int(remaining)}秒, 保留队列再找一次")
+            return "retain"
         alog(room, "返房", "列表未找到房间或找房超时，记错过继续队列"); stats["missed"].append(room); return
     if q["draw"] - time.time() < 35:
         alog(room, "返房", f"剩余{int(q['draw']-time.time())}秒太紧，仍尝试进房")
