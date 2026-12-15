@@ -162,7 +162,7 @@ assert ns4["browse_due"](100000 - 3600, 100000) is True
 assert ns4["next_browse_time"](100000 - 7200, 100000) <= 100000  # 逾期启动即到期, 安全空档补
 assert "load_last_browse_at()" in src and "save_last_browse_at()" in src
 assert "not GUARD" in src and "失败不更新" in src or "没刷成, 不更新" in src
-assert src.index("if browse_one():") < src.index("save_last_browse_at()")
+assert src.index("_browsed = browse_one()") < src.index("if _browsed:")  # 2026-12-15刷视频异常包裹后结构
 # 等图标窗口30/32/42
 assert "if is_redpacket(room): return 42" in src and "if is_focus(room): return 32" in src
 # 设备锁纯函数
@@ -391,3 +391,10 @@ assert _df("没有钻石字样") is None
 assert "diamond_fee(txt)" in src and "diamond_fee(txt2)" in src
 assert r"(\d{1,2})\s*分\s*(\d{1,2})\s*秒\s*后\s*开奖" in src
 print("diamond fee pool exclusion + fen-miao countdown ok (2026-12-15 21:10 sample)")
+
+# --- 刷视频回列表异常不崩溃 + 高芋芋别名(2026-12-15 21:57手机掉线502崩溃/21:36别名缺口) ---
+assert ns["room_key"]("高眭眭·...") == "高芋芋"
+assert "f in room_key(name)" in src
+assert "刷完回列表异常" in src and "_browsed = browse_one()" in src
+assert "time.sleep(dwell); save_last_browse_at()" in src
+print("browse crash guard + gaoyuyu alias ok (2026-12-15 21:57 sample)")

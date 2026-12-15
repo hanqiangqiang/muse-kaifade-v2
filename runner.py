@@ -354,7 +354,7 @@ ROOM_ALIAS = {"澳门cocc": "澳门coco", "王都来": "王都归来",
               "百澳朗德儿童": "佰澳朗德儿童",
               "白鸽搬新家了": "张白鸽", "陈三废": "陈三废姐弟"}
 # 标题后缀截断变体: 前缀命中即归到同一房(遥发服装降温来.../怡丽丝尔面霜居..等)
-ROOM_PREFIX_ALIAS = (("遥发服装", "遥发服装"), ("怡丽丝尔", "怡丽丝尔"),
+ROOM_PREFIX_ALIAS = (("高眭眭", "高芋芋"), ("遥发服装", "遥发服装"), ("怡丽丝尔", "怡丽丝尔"),
                      ("佰澳朗德", "佰澳朗德儿童"), ("百澳朗德", "佰澳朗德儿童"),
                      ("植然方适", "植然方适"), ("宜婴红山茶花", "宜婴红山茶花"))
 def room_key(name):
@@ -379,7 +379,7 @@ def room_key(name):
     return k or str(name)
 def is_focus(name):
     # 重点房(2026-12-14 11:03用户定: 彩虹/琦儿/陈三废/高芋芋都有iPhone): 查房优先, 不吃无袋冷却
-    return any(f in str(name) for f in CFG.get("focus_rooms", []))
+    return any(f in str(name) or f in room_key(name) for f in CFG.get("focus_rooms", []))  # 2026-12-15 高芋芋OCR读成高眭眭,走room_key归一
 def is_pseudo_room(name):
     # 观看人数/标题碎片被误读成房名, 点进去其实是旁边真房间且绕过真房冷却重复进房。
     # 2026-12-15实测伪房名: 4万/4048/12月15日/12月151/直插时间：/直损时间：/早8点/阔蓄；双12.年终
@@ -1450,7 +1450,7 @@ def return_to(q):
 PAY_KEYS = ["立即支付", "放弃支付", "继续支付", "实付", "收银台", "确认付款", "立即抢购"]
 def browse_one():
     """抽满1小时刷1个主页推荐短视频(2026-12-13 18:15用户定): 只看不点赞不评论, 偶尔看评论区; 守房中不调用, 开奖后由主循环执行"""
-    t0 = time.time()
+    t0 = time.time(); watched = False
     try:
         for attempt in range(6):  # 2026-12-15实测: 直播间->列表->关注->我 需3次返回才见首页, 3次不够
             d = ocr(); tx = texts(d); alltxt = " ".join(tx)
@@ -1477,7 +1477,7 @@ def browse_one():
             watched = True
             dwell = random.uniform(18, 30)
             alog("主页推荐", "刷视频", f"刷1个推荐短视频约{dwell:.0f}秒，只看不点赞不评论；页面:{alltxt[:100]}", t0)
-            time.sleep(dwell)
+            time.sleep(dwell); save_last_browse_at()  # 2026-12-15 21:56刷完回列表识图502崩溃,计时未落盘;刷完立刻落盘
             if random.random() < 0.25:
                 d = ocr(); alltxt = " ".join(texts(d))
                 if "首页" in alltxt and not any(k in alltxt for k in PAY_KEYS):
@@ -1485,9 +1485,14 @@ def browse_one():
                     alog("主页推荐", "刷视频", "偶尔看一次评论区，只看不评论")
                     key(4); time.sleep(2)
     except Exception as e:
-        watched = False
+        # 已刷完(watched=True)后异常不抹掉已刷事实;未刷成保持False
         alog("主页推荐", "刷视频", f"异常 {e}，回列表继续抽", t0)
-    d = navigate_to_list()
+    try:
+        d = navigate_to_list()
+    except Exception as e:
+        # 2026-12-15 21:57:53实测:手机掉线后回列表ocr 502未捕获,整个runner崩溃退出
+        d = None
+        alog("主页推荐", "刷视频", f"刷完回列表异常 {e}，主循环继续恢复", t0)
     alog("主页推荐", "刷视频", f"刷完回直播列表{'成功' if d is not None else '未确认，主循环继续恢复'}", t0)
     return watched
 
@@ -1583,7 +1588,12 @@ def main():
                 continue
             if time.time() >= next_browse_at and not GUARD and (not queue or min(x["draw"] for x in queue) - time.time() > 480):
                 # 抽满1小时刷1个视频; 守房不打断, 队列临近开奖延后; 刷成功才更新落盘时间
-                if browse_one():
+                try:
+                    _browsed = browse_one()
+                except Exception as e:
+                    _browsed = False
+                    alog("主页推荐", "刷视频", f"刷视频执行异常 {e}，不崩溃，稍后补刷")
+                if _browsed:
                     save_last_browse_at()
                     next_browse_at = time.time() + CFG.get("browse_interval_s", 3600)
                 else:
