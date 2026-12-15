@@ -389,5 +389,5 @@ assert _df("满100钻减20钻") is None
 assert _df("支付5钻石确认") == 5
 assert _df("没有钻石字样") is None
 assert "diamond_fee(txt)" in src and "diamond_fee(txt2)" in src
-assert r"(\d{1,2})\s*分\s*(\d{1,2})\s*秒\s*后开奖" in src
+assert r"(\d{1,2})\s*分\s*(\d{1,2})\s*秒\s*后\s*开奖" in src
 print("diamond fee pool exclusion + fen-miao countdown ok (2026-12-15 21:10 sample)")

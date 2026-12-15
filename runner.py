@@ -932,7 +932,7 @@ def find_cd(d):
     """倒计时只认 MM:SS后开奖/倒计时；价格数字不当倒计时"""
     txt, _ = panel(d)
     # 旭旭宝宝会员红包实测(2026-12-15 21:07): "2分31秒后开奖"形态, MM:SS正则读不到被跳过
-    m = re.search(r"(\d{1,2})\s*分\s*(\d{1,2})\s*秒\s*后开奖", txt)
+    m = re.search(r"(\d{1,2})\s*分\s*(\d{1,2})\s*秒\s*后\s*开奖", txt)
     if m:
         v = int(m.group(1)) * 60 + int(m.group(2))
         if 0 < v <= 1200: return v
