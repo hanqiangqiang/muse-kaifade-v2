@@ -1,0 +1,65 @@
+{
+  "folder": "reviews/2026-12-15-missed-rules",
+  "assembled_at": "2026-12-15 ~09:52 CST",
+  "source": "Windows C:\\\\fudai\\\\runner 与 C:\\\\fudai\\\\logs 只读拉取，未改正在部署文件",
+  "notes": [
+    "browse-20261215.jsonl 在Windows不存在，刷视频记录在actions日志",
+    "config.json无token，代码从本地token.txt/环境变量读，未打包token"
+  ],
+  "files": [
+    {
+      "path": "RULES-CURRENT.md",
+      "bytes": 6786,
+      "lines": 44,
+      "md5": "4457947786b10b3137ef1dc8043f4351"
+    },
+    {
+      "path": "TIMELINE-missed-browse.md",
+      "bytes": 2678,
+      "lines": 30,
+      "md5": "4710af62ec3400df1b6913d5d68d3895"
+    },
+    {
+      "path": "brief.md",
+      "bytes": 2386,
+      "lines": 16,
+      "md5": "b39d0bdbb735426bc0071065a22032ed"
+    },
+    {
+      "path": "code/browse.py",
+      "bytes": 5544,
+      "lines": 123,
+      "md5": "805eccba6efedbd3e4e3baff3af17dbc"
+    },
+    {
+      "path": "code/config.json",
+      "bytes": 341,
+      "lines": 1,
+      "md5": "b042f31088a7ccec8dd45ee79cde8fdd"
+    },
+    {
+      "path": "code/runner.py",
+      "bytes": 66431,
+      "lines": 1206,
+      "md5": "b9f7307821487d713f70b6c1950865c7"
+    },
+    {
+      "path": "code/watchdog.py",
+      "bytes": 15198,
+      "lines": 275,
+      "md5": "362c56703395954bbba04523272648e5"
+    },
+    {
+      "path": "logs/actions-20261215.jsonl",
+      "bytes": 652941,
+      "lines": 2215,
+      "md5": "278451d561e4587cd962445ff7338470"
+    },
+    {
+      "path": "logs/alerts-20261215.jsonl",
+      "bytes": 3710,
+      "lines": 14,
+      "md5": "f4f16f21c776a4752167b181f0902d25"
+    }
+  ]
+}
