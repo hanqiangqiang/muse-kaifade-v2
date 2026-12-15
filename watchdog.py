@@ -20,10 +20,10 @@ PAY_KEYS = ["立即支付", "放弃支付", "继续支付", "实付", "收银台
             "找亲友帮忙付", "立即抢购", "确定放弃最佳优惠"]
 ABANDON_KEYS = ["放弃支付", "确定放弃", "放弃优惠"]
 PKG = "com.ss.android.ugc.aweme"
-VERSION = "graded-v6-devicelock-20261215"
+VERSION = "graded-v7-deadrunner-resume-20261215"
 import sys as _sys; _sys.path.insert(0, RUNNER_DIR)
 try:
-    from device_lock import DeviceLock, read_lock, guard_block
+    from device_lock import DeviceLock, read_lock, guard_block, pid_alive
 except Exception:
     DeviceLock = None
 def in_active_window(now=None, browse_age_s=None, guard=False):
@@ -228,6 +228,30 @@ def _with_maintenance_lock(fn, *args):
         return fn(*args)
     finally:
         lk.release()
+def resume_dead_runner(found, act_age, brw_age):
+    """runner进程已死时直接拉起: 不拿维护锁、不碰手机。
+    2026-12-15 10:35实测: 队列临近开奖时维护锁被拒, 死掉的runner没人拉起,
+    队列轮次过期。拉起runner正是救队列, 不能被守房/临近开奖保护挡住;
+    守房中(page_review已提前返回)不走这里。返回True=已处理。"""
+    try:
+        lk = read_lock() if DeviceLock is not None else None
+    except Exception:
+        lk = None
+    if lk and lk.get("owner") == "runner" and pid_alive(lk.get("pid")):
+        return False  # runner还活着只是日志停更, 走原维护锁路径读屏处理
+    actions = [f"actions_age={int(act_age)}s browse_age={int(brw_age)}s",
+               "runner_dead_resume_no_maintenance_lock"]
+    today = f"{datetime.datetime.now():%Y%m%d}"
+    stop = os.path.exists(os.path.join(STATE_DIR, "stop"))
+    before = log_age(f"browse-{today}.jsonl") if stop else log_age(f"actions-{today}.jsonl")
+    resume_task(actions)
+    ok = False
+    for _ in range(9):
+        time.sleep(5)
+        age = log_age(f"browse-{today}.jsonl") if stop else log_age(f"actions-{today}.jsonl")
+        if age < before: ok = True; break
+    alert("log_stale", 3, found, actions, f"log_advancing={ok}", escalate=note_result("log_stale", ok))
+    return True
 def page_review():
     global _last_sig, _sig_since, _pending_after_guard
     today = f"{datetime.datetime.now():%Y%m%d}"
@@ -236,8 +260,10 @@ def page_review():
         return  # off-hours: no alerts, do not touch phone
     guard = guarding(); runner_active = act_age < 90
     if act_age > 120 and brw_age > 120 and not guard:
-        # 程序已停: 先拉起, 不让读屏失败挡住拉起(08:59停8分43秒教训)
-        _with_maintenance_lock(handle_log_stale, iso(), act_age, brw_age)
+        # 程序已停: 先拉起, 不让读屏失败/维护锁挡住拉起(08:59停8分43秒;
+        # 2026-12-15 10:35队列临近开奖维护锁被拒, 死runner无人拉起)
+        if not resume_dead_runner(iso(), act_age, brw_age):
+            _with_maintenance_lock(handle_log_stale, iso(), act_age, brw_age)
         _last_sig = None; _sig_since = time.time(); return
     try: _, lines, text = ocr_page()
     except Exception as e: clog("page_review_ocr_fail", str(e)); return
@@ -258,7 +284,9 @@ def page_review():
     # 停更判定120秒(2026-12-14 12:25: 旧180秒+60秒巡检, 发现时已停238秒两轮过期;
     # 守房由guarding()提前返回保护, 非守房正常动作间隔<60秒)
     if act_age > 120 and brw_age > 120:
-        _with_maintenance_lock(handle_log_stale, found, act_age, brw_age); _last_sig = None; _sig_since = now; return
+        if not resume_dead_runner(found, act_age, brw_age):
+            _with_maintenance_lock(handle_log_stale, found, act_age, brw_age)
+        _last_sig = None; _sig_since = now; return
     if same_s > 180 and page not in ("feed",) and not runner_active:
         _with_maintenance_lock(handle_stuck, found, text); _last_sig = None; _sig_since = now; return
 if __name__ == "__main__":

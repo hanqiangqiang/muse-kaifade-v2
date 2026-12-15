@@ -43,6 +43,7 @@ assert fil_src.index("swipe(360, 500, 360, 1300)") < fil_src.index("list_rooms()
 assert "deadline" in fil_src
 wd = pathlib.Path(__file__).with_name("watchdog.py").read_text(encoding="utf-8")
 assert "act_age > 120" in wd and "last_review >= 30" in wd
+assert "resume_dead_runner" in wd and "runner_dead_resume_no_maintenance_lock" in wd  # 死runner拉起不被维护锁挡(2026-12-15 10:35)
 # 应用无响应弹窗(2026-12-14 13:49实测打转16分钟): 认弹窗文字+关闭应用, 点关闭重开不点等待; 回列表连败3次强停重开
 assert "无响应。是否将其关闭" in src and "(247, 1288)" in src
 assert 'kind == "应用无响应" and "关闭应用" not in txt' in src
