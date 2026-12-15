@@ -167,3 +167,10 @@ with tempfile.TemporaryDirectory() as td:
     assert lk2.acquire(wait_s=0)[0] is False  # 同一时间只许一个
     lk.release(); assert lk2.acquire(wait_s=0)[0]; lk2.release()
 print("four-ai summary + browse persist + device lock ok")
+# 登录页停手等待(2026-12-15 11:56实测账号退出登录): 认登录页文字, 等待中不强停
+assert "登录后，体验完整功能" in src and "请输入手机号" in src and "验证并登录" in src
+assert "等待登录" in nav_src and "is_login_page(d)" in nav_src
+_no = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_navigate_once")
+_no_src = ast.get_source_segment(src, _no)
+assert _no_src.index("is_login_page(d)") < _no_src.index('any("通知消息" in t')  # 登录页在任何点按/返回键前拦截
+print("login page wait ok")

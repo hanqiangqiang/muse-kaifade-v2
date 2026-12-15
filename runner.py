@@ -518,20 +518,36 @@ def is_live_list(d):
             and not any("我的关注" in t or "隐私设置" in t for t in tx)
             and not any("你关注的人暂未开播" in t for t in tx))
 
+def is_login_page(d):
+    # 账号退出登录(2026-12-15 11:56实测): 停在手机号登录页, 回列表点按/返回键全无效,
+    # 反复强停重开只会打断用户手动登录; 认到就停手等待, 只读屏复查。
+    if not d: return False
+    tx = " ".join(texts(d))
+    return "登录后，体验完整功能" in tx or ("请输入手机号" in tx and "验证并登录" in tx)
+
 _nav_fail_streak = [0]
 def navigate_to_list():
-    d = _navigate_once()
-    if d is not None:
-        _nav_fail_streak[0] = 0
-        return d
-    _nav_fail_streak[0] += 1
-    # 连续回列表失败3次(13:49无响应弹窗打转16分钟教训): 不再原地重试, 强制停止重开再走一次
-    if _nav_fail_streak[0] >= 3:
-        alog("列表页", "通道断恢复", f"连续回列表失败{_nav_fail_streak[0]}次, 强制停止抖音重开")
-        _nav_fail_streak[0] = 0
-        recover_app("列表页")
-        return _navigate_once()
-    return None
+    while True:
+        d = _navigate_once()
+        while d is not None and is_login_page(d):
+            _nav_fail_streak[0] = 0
+            alog("列表页", "等待登录", "抖音已退出登录,停在手机号登录页;不点按不按返回键不强停,等用户在华为手机上重新登录,45秒后只读屏复查")
+            time.sleep(45)
+            d = ocr_safe()
+            if d is not None and not is_login_page(d):
+                alog("列表页", "等待登录", "已离开登录页,恢复回直播列表")
+                d = _navigate_once()
+        if d is not None:
+            _nav_fail_streak[0] = 0
+            return d
+        _nav_fail_streak[0] += 1
+        # 连续回列表失败3次(13:49无响应弹窗打转16分钟教训): 不再原地重试, 强制停止重开再走一次
+        if _nav_fail_streak[0] >= 3:
+            alog("列表页", "通道断恢复", f"连续回列表失败{_nav_fail_streak[0]}次, 强制停止抖音重开")
+            _nav_fail_streak[0] = 0
+            recover_app("列表页")
+            continue
+        return None
 
 def _navigate_once():
     ensure_douyin_foreground()
@@ -540,6 +556,7 @@ def _navigate_once():
         if popup_kind(" ".join(texts(d))):
             d = close_popup("列表页", d, allow_back=True)
         tx = texts(d)
+        if is_login_page(d): return d  # 交navigate_to_list停手等待登录, 不点按不按返回键
         if attempt == 2 and not is_live_list(d):
             # 两轮点按仍回不了列表: 可能抖音被切到后台/通知页, 再拉起一次
             if ensure_douyin_foreground():
@@ -576,6 +593,7 @@ def _navigate_once():
             return d
         key(4); time.sleep(2)
     d = ocr()
+    if is_login_page(d): return d
     return d if is_live_list(d) else None
 
 def list_rooms():
