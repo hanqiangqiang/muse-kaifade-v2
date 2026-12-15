@@ -174,3 +174,6 @@ _no = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 
 _no_src = ast.get_source_segment(src, _no)
 assert _no_src.index("is_login_page(d)") < _no_src.index('any("通知消息" in t')  # 登录页在任何点按/返回键前拦截
 print("login page wait ok")
+_bo = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "browse_one")
+assert "is_login_page(d)" in ast.get_source_segment(src, _bo)  # 登录页不假装刷过
+print("browse login guard ok")

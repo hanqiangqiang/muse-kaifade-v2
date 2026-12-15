@@ -1288,6 +1288,9 @@ def browse_one():
             alog("主页推荐", "刷视频", "遇支付页已返回，不刷", t0)
         elif "正在直播" in alltxt:
             alog("主页推荐", "刷视频", "未切到推荐页(仍在直播列表)，不假装刷过，回列表继续抽", t0)
+        elif is_login_page(d):
+            # 2026-12-15 12:12实测: 登录页被误记刷过并更新计时, 逾期被掩盖
+            alog("主页推荐", "刷视频", "停在登录页，未刷成，不更新上次刷视频时间", t0)
         else:
             watched = True
             dwell = random.uniform(18, 30)
