@@ -193,3 +193,16 @@ print("anchored_secs tests ok")
 assert "bottom_focus" in src and "_last_focus_scroll" in src
 assert "到期重点房在列表最底行" in src
 print("bottom focus scroll tests ok")
+
+# 参加确认门回归(2026-12-15 10:47/11:06原始识图样本: 任务已完成等待开奖+加入购物粉丝团已达成)
+_jc_fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "join_confirmed")
+_jc_ns = {}; exec(compile(ast.Module([_jc_fn], []), "runner.py", "exec"), _jc_ns)
+_jc = _jc_ns["join_confirmed"]
+_s1047 = "超级福袋 完成任务抽取奖品 福袋奖品（免费购）3.4万人成功参与/ 02:28 后开奖 iPhone17手 0元带走 共1份 ￥6799参考价值 任务已完成等待开奖 加入购物粉丝团 已达成 发送评论：澳版原装进口！保税仓直发！破价全 已达成 请勿离开直播间，否则会失去抽奖资格哦"
+_s1106 = "超级福袋 完成任务抽取奖品 福袋奖品（免费购）5.2万人成功参与／00：35 后开奖 iPhone17手 0元带走 共1份 ￥6799参考价值 任务已完成等待开奖 加入购物粉丝团 已达成 发送评论：什么？买一个还送一个正装？ 已达成 请勿离开直播间，否则会失去抽奖资格哦"
+assert _jc(_s1047, _s1047, _s1047.split()) is True # 10:47样本必须判确认
+assert _jc(_s1106, _s1106, _s1106.split()) is True # 11:06样本必须判确认
+assert _jc("加入购物粉丝团 未达成", "加入购物粉丝团 未达成", ["加入购物粉丝团"]) is False # 反例: 只有粉丝团按钮
+assert _jc("任务已完成等待开奖 去发表评论", "任务已完成等待开奖 去发表评论", ["任务已完成等待开奖", "去发表评论"]) is False # 还有待办不确认
+assert "join_confirmed(txt2, full2, texts(d))" in src and '["参与抽奖", "去发表评论"] + FAN_KEYS' not in src
+print("join_confirmed regression ok (10:47/11:06 samples + fan-only counterexample)")

@@ -875,6 +875,16 @@ JOIN_KEYS = ["一键发表评论", "加入购物粉丝团并关注主播", "加�
              "一键参与", "参与抽奖", "立即参与", "加入粉丝团", "点亮粉丝灯牌",
              "点亮粉丝团", "加入粉丝团并点亮", "点亮灯牌", "点亮粉丝团灯牌"]
 FAN_KEYS = ["加入粉丝团", "点亮粉丝团", "点亮粉丝灯牌", "点亮灯牌", "加入购物粉丝团"]
+def join_confirmed(panel_txt, full_txt, line_texts):
+    """参加确认门(纯函数可单测): 只看任务已完成/等待开奖/任务完成且无参与抽奖/去发表评论等待办。
+    粉丝团按钮存在本身不再否决已完成状态: 2026-12-15 10:47彩虹夫妇/11:06潮爸老刘两轮
+    页面已读到"任务已完成等待开奖"+"加入购物粉丝团 已达成", 旧门把FAN_KEYS当未完成标志误记未确认。
+    参加流程里该点的加入粉丝团照常先点(上方attempt逻辑不变), 这里只改确认判定。"""
+    if "已参与" in full_txt or "参与成功" in full_txt:
+        return True
+    done = any(k in panel_txt for k in ("任务已完成", "等待开奖", "任务完成"))
+    pending = any(any(k in t for k in ("参与抽奖", "去发表评论")) for t in line_texts)
+    return done and not pending
 def is_redpacket(room): return any(r in room for r in REDPACKET)
 def focus_window():
     h = now_dt().hour
@@ -1008,7 +1018,7 @@ def join_panel(room, d, secs, prize):
         if cd_bad:
             alog(room, "确认", f"确认重读倒计时{secs2}秒与参加时开奖时间{iso(clicked_draw)}差超过45秒, 判定误读, 按参加时倒计时剩余{secs}秒守房不提前退房", countdown_s=secs, prize=prize)
         full2 = " ".join(texts(d))  # 确认看全屏: 图标区(y150-350)可能显示已参与/等待开奖, panel只取y>350会漏
-        if (("任务已完成" in txt2 or "等待开奖" in txt2 or "任务完成" in txt2) and not find(d, ["参与抽奖", "去发表评论"] + FAN_KEYS)) or "已参与" in full2 or "参与成功" in full2:
+        if join_confirmed(txt2, full2, texts(d)):
             draw_epoch = time.time() + secs
             save_possibly_joined(room, prize, draw_epoch, state="joined")
             stats["joined"] += 1; stats["join_remaining"].append(secs)
