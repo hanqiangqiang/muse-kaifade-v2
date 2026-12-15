@@ -2,7 +2,7 @@ import ast, pathlib, re
 src = pathlib.Path(__file__).with_name("runner.py").read_text(encoding="utf-8")
 tree = ast.parse(src)
 ns = {"re": re, "ROOM_ALIAS": {"澳门COCC": "澳门COCO", "王都来": "王都归来"}}
-for name in ("join_decision", "ocr_fix", "room_key", "is_pseudo_room", "prize_segment", "prize_priority", "pick_queue", "conflict_top", "icon_candidates", "prize_of"):
+for name in ("join_decision", "anchored_secs", "ocr_fix", "room_key", "is_pseudo_room", "prize_segment", "prize_priority", "pick_queue", "conflict_top", "icon_candidates", "prize_of"):
     fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
     exec(compile(ast.Module([fn], []), "runner.py", "exec"), ns)
 f = ns["join_decision"]
@@ -177,3 +177,14 @@ print("login page wait ok")
 _bo = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "browse_one")
 assert "is_login_page(d)" in ast.get_source_segment(src, _bo)  # 登录页不假装刷过
 print("browse login guard ok")
+
+# 确认重读倒计时误读不许提前退房(2026-12-15 14:02陈三废iPhone17: 参加剩余176秒,
+# 确认误读1秒覆盖后14:03:19提前退房, 开奖14:05:08前约102秒离开)
+_a = ns["anchored_secs"]
+_now = 1000000; _draw = _now + 158  # 确认时刻真实剩余158秒
+assert _a(1, _draw, _now) == (158, True)      # 误读1秒: 按锚点守房
+assert _a(155, _draw, _now) == (155, False)   # 正常微调照常采用
+assert _a(None, _draw, _now) == (158, False)  # 读不到: 按锚点
+assert _a(600, _draw, _now) == (158, True)    # 误读成下一轮也不许改锚点
+assert "anchored_secs(secs2, clicked_draw" in src  # join_panel确认路径已接入
+print("anchored_secs tests ok")

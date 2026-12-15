@@ -904,6 +904,17 @@ def join_decision(secs, join_at_s=180, return_lead_s=300):
     if secs >= 25: return "join"
     return "too_late"
 
+def anchored_secs(secs2, anchor_draw, now, tol=45):
+    """重读倒计时只能微调参加时已锚定的开奖时间, 大幅偏离判定误读并按锚点算剩余。
+    2026-12-15 14:02陈三废iPhone17实测: 参加时剩余176秒(开奖14:05:08), 确认重读
+    误读成1秒无条件覆盖, 守房提前结束14:03:19退房, 开奖前约102秒离开资格失效。
+    返回(剩余秒, 是否误读)。"""
+    if not secs2:
+        return (max(1, round(anchor_draw - now)) if anchor_draw else secs2), False
+    if anchor_draw and abs((now + secs2) - anchor_draw) > tol:
+        return max(1, round(anchor_draw - now)), True
+    return secs2, False
+
 def join_panel(room, d, secs, prize):
     clicked_draw = None
     for attempt in range(2):  # 首次点后两读确认; 第二次只在面板明确未完成才点, 状态不明冻结不盲重
@@ -992,7 +1003,9 @@ def join_panel(room, d, secs, prize):
             txt2, _ = panel(d)
             alog(room, "确认", "再点开图标复核(点一次读状态/误开券换边)", tap=None)
         secs2 = find_cd(d)
-        if secs2: secs = secs2
+        secs, cd_bad = anchored_secs(secs2, clicked_draw, time.time())
+        if cd_bad:
+            alog(room, "确认", f"确认重读倒计时{secs2}秒与参加时开奖时间{iso(clicked_draw)}差超过45秒, 判定误读, 按参加时倒计时剩余{secs}秒守房不提前退房", countdown_s=secs, prize=prize)
         full2 = " ".join(texts(d))  # 确认看全屏: 图标区(y150-350)可能显示已参与/等待开奖, panel只取y>350会漏
         if (("任务已完成" in txt2 or "等待开奖" in txt2 or "任务完成" in txt2) and not find(d, ["参与抽奖", "去发表评论"] + FAN_KEYS)) or "已参与" in full2 or "参与成功" in full2:
             draw_epoch = time.time() + secs
@@ -1159,7 +1172,11 @@ def handle_panel(room, d, _retry=0):
         return "skip"
     if secs > CFG["join_at_s"]:
         alog(room, "守房", f"剩余{secs}秒，留在房内等到约{CFG['join_at_s']}秒参加，不退房")
-        time.sleep(max(1, secs - CFG["join_at_s"])); d = ocr(); secs = find_cd(d) or CFG["join_at_s"]
+        anchor_draw = time.time() + secs
+        time.sleep(max(1, secs - CFG["join_at_s"])); d = ocr()
+        secs, cd_bad = anchored_secs(find_cd(d), anchor_draw, time.time())
+        if cd_bad:
+            alog(room, "守房", f"等到参加时重读倒计时与原开奖时间{iso(anchor_draw)}差超过45秒, 判定误读, 按原倒计时剩余{secs}秒参加", countdown_s=secs, prize=prize)
     return "joined" if join_panel(room, d, secs, prize) else "fail"
 
 def icon_wait_for(room):
