@@ -44,6 +44,18 @@ assert "deadline" in fil_src
 wd = pathlib.Path(__file__).with_name("watchdog.py").read_text(encoding="utf-8")
 assert "act_age > 120" in wd and "last_review >= 30" in wd
 assert "resume_dead_runner" in wd and "runner_dead_resume_no_maintenance_lock" in wd  # 死runner拉起不被维护锁挡(2026-12-15 10:35)
+# 维护持锁时不空转拉起(2026-12-15 14:54-15:01 qier-stderr维护, resume反复失败误报no_maintenance_lock)
+_wdtree = ast.parse(wd); _wdns = {"time": __import__("time"), "pid_alive": lambda pid: pid == 4242}
+_fn = next(n for n in _wdtree.body if isinstance(n, ast.FunctionDef) and n.name == "maintenance_lock_active")
+exec(compile(ast.Module([_fn], []), "watchdog.py", "exec"), _wdns)
+_mla = _wdns["maintenance_lock_active"]; _now = 2000000
+assert _mla({"owner": "qier-stderr-maint", "pid": 4242, "heartbeat_at": _now - 5}, _now) is True
+assert _mla({"owner": "qier-stderr-maint", "pid": 4242, "heartbeat_at": _now - 100, "maintenance_deadline": _now + 60}, _now) is True
+assert _mla({"owner": "qier-stderr-maint", "pid": 4242, "heartbeat_at": _now - 100, "maintenance_deadline": _now - 1}, _now) is False
+assert _mla({"owner": "qier-stderr-maint", "pid": 9999, "heartbeat_at": _now - 5}, _now) is False  # 持锁进程已死
+assert _mla({"owner": "runner", "pid": 4242, "heartbeat_at": _now - 5}, _now) is False
+assert _mla(None, _now) is False
+assert "maintenance_lock_active_skip_resume" in wd
 # 应用无响应弹窗(2026-12-14 13:49实测打转16分钟): 认弹窗文字+关闭应用, 点关闭重开不点等待; 回列表连败3次强停重开
 assert "无响应。是否将其关闭" in src and "(247, 1288)" in src
 assert 'kind == "应用无响应" and "关闭应用" not in txt' in src

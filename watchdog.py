@@ -20,7 +20,7 @@ PAY_KEYS = ["立即支付", "放弃支付", "继续支付", "实付", "收银台
             "找亲友帮忙付", "立即抢购", "确定放弃最佳优惠"]
 ABANDON_KEYS = ["放弃支付", "确定放弃", "放弃优惠"]
 PKG = "com.ss.android.ugc.aweme"
-VERSION = "graded-v8-stale-stop-clear-20261215"
+VERSION = "graded-v9-maint-lock-wait-20261215"
 import sys as _sys; _sys.path.insert(0, RUNNER_DIR)
 try:
     from device_lock import DeviceLock, read_lock, guard_block, pid_alive
@@ -249,6 +249,27 @@ def _with_maintenance_lock(fn, *args):
         return fn(*args)
     finally:
         lk.release()
+def maintenance_lock_active(lk, now=None):
+    """维护/查通知等他人持锁且心跳新鲜(或未过维护期限): runner拉起也拿不到锁。
+    2026-12-15 14:54-15:01 qier-stderr维护持锁期间看门狗反复resume
+    FudaiRunner空转失败并误报no_maintenance_lock; 应等锁释放后下一轮巡检再拉起。
+    持锁进程已死或心跳过期且过维护期限 -> False, 走正常拉起+告警路径。"""
+    if not lk or lk.get("owner") in (None, "runner", "watchdog"):
+        return False
+    if not pid_alive(lk.get("pid")):
+        return False
+    now = now or time.time()
+    try:
+        hb_age = now - float(lk.get("heartbeat_at") or 0)
+    except Exception:
+        hb_age = 1e9
+    if hb_age <= 20:
+        return True
+    try:
+        deadline = float(lk.get("maintenance_deadline") or 0)
+    except Exception:
+        deadline = 0
+    return bool(deadline and now <= deadline)
 def resume_dead_runner(found, act_age, brw_age):
     """runner进程已死时直接拉起: 不拿维护锁、不碰手机。
     2026-12-15 10:35实测: 队列临近开奖时维护锁被拒, 死掉的runner没人拉起,
@@ -260,6 +281,10 @@ def resume_dead_runner(found, act_age, brw_age):
         lk = None
     if lk and lk.get("owner") == "runner" and pid_alive(lk.get("pid")):
         return False  # runner还活着只是日志停更, 走原维护锁路径读屏处理
+    if maintenance_lock_active(lk):
+        clog("maintenance_lock_active_skip_resume",
+             f"owner={lk.get('owner')} pid={lk.get('pid')} actions_age={int(act_age)}s; wait lock release, resume next review")
+        return True
     actions = [f"actions_age={int(act_age)}s browse_age={int(brw_age)}s",
                "runner_dead_resume_no_maintenance_lock"]
     today = f"{datetime.datetime.now():%Y%m%d}"
