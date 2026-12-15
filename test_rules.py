@@ -377,3 +377,17 @@ assert _qt([{"room": "彩虹夫妇", "prize": "红米", "draw": _n3 + 900}], "�
 assert "queued_target_after(queue, room, time.time(), secs" in src and "不上冷却, 等本批开奖后重读面板" in src
 assert 'return "retry_queue"' in src and 'return_to(q) != "retain"' in src
 print("queued target after earlier non-target batch ok (2026-12-15 16:32 sample)")
+
+
+# --- 奖池总钻石不是参加费 + X分Y秒后开奖(2026-12-15 21:10陈泽/21:07旭旭宝宝实测) ---
+_df_fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "diamond_fee")
+_df_ns = {"re": re}; exec(compile(ast.Module([_df_fn], []), "runner.py", "exec"), _df_ns)
+_df = _df_ns["diamond_fee"]
+assert _df("福袋 143414人已参加 03:34 总10000钻石 倒计时 200个福袋 参与条件 发送评论 点亮粉丝团 去发表评论") is None
+assert _df("总10000钻石 点亮粉丝团 1钻石") == 1
+assert _df("满100钻减20钻") is None
+assert _df("支付5钻石确认") == 5
+assert _df("没有钻石字样") is None
+assert "diamond_fee(txt)" in src and "diamond_fee(txt2)" in src
+assert r"(\d{1,2})\s*分\s*(\d{1,2})\s*秒\s*后开奖" in src
+print("diamond fee pool exclusion + fen-miao countdown ok (2026-12-15 21:10 sample)")

@@ -920,9 +920,22 @@ def open_panel(room, hit):
         cands = merged
     return None
 
+def diamond_fee(txt):
+    """参加付费钻石数: 奖池"总10000钻石"/满减券"满N钻减N钻"不是参加费, 先剔除再找。
+    2026-12-15 21:10-21:12陈泽三连误判总10000钻石为付费>1, 整轮丢掉。"""
+    t = re.sub(r"总\s*\d+\s*钻(?:石)?", "", txt or "")
+    t = re.sub(r"满\s*\d+\s*钻\s*减\s*\d+\s*钻", "", t)
+    m = re.search(r"(\d+)\s*钻(?:石)?", t)
+    return int(m.group(1)) if m else None
+
 def find_cd(d):
     """倒计时只认 MM:SS后开奖/倒计时；价格数字不当倒计时"""
     txt, _ = panel(d)
+    # 旭旭宝宝会员红包实测(2026-12-15 21:07): "2分31秒后开奖"形态, MM:SS正则读不到被跳过
+    m = re.search(r"(\d{1,2})\s*分\s*(\d{1,2})\s*秒\s*后开奖", txt)
+    if m:
+        v = int(m.group(1)) * 60 + int(m.group(2))
+        if 0 < v <= 1200: return v
     m = re.search(r"(?<!\d)(\d{1,2})\s*[:：]\s*(\d{2})\s*(?:后开奖|倒计时)", txt)
     if m:
         v = int(m.group(1)) * 60 + int(m.group(2))
@@ -1093,9 +1106,9 @@ def join_panel(room, d, secs, prize):
             alog(room, "参加", "面板无参加按钮，状态不明"); return False
         # payment guard: diamond amount >1 -> stop
         txt, _ = panel(d)
-        dm = re.search(r"(\d+)\s*钻(?:石)?", txt)
-        if dm and int(dm.group(1)) > 1 and "任务已完成" not in txt:
-            alog(room, "参加", f"付费{dm.group(1)}钻石超过1钻石，停下不参加：{txt[:150]}")
+        dm = diamond_fee(txt)
+        if dm is not None and dm > 1 and "任务已完成" not in txt:
+            alog(room, "参加", f"付费{dm}钻石超过1钻石，停下不参加：{txt[:150]}")
             return False
         t0 = time.time(); delay = random.uniform(2, 4); time.sleep(delay)
         clicked_draw = time.time() + secs
@@ -1110,10 +1123,10 @@ def join_panel(room, d, secs, prize):
             tap(snd[0]["x"], snd[0]["y"]); time.sleep(3); d = ocr(); txt2, _ = panel(d)
             alog(room, "参加", f"去发表评论后点发送({snd[0]['x']},{snd[0]['y']})")
         # diamond confirm dialog: <=1 pay, >1 stop
-        dm = re.search(r"(\d+)\s*钻(?:石)?", txt2)
-        if dm and "任务已完成" not in txt2:
-            if int(dm.group(1)) > 1:
-                alog(room, "参加", f"付费确认{dm.group(1)}钻石超过1，停下不付；已点参加可能已参加，留房守到开奖")
+        dm = diamond_fee(txt2)
+        if dm is not None and "任务已完成" not in txt2:
+            if dm > 1:
+                alog(room, "参加", f"付费确认{dm}钻石超过1，停下不付；已点参加可能已参加，留房守到开奖")
                 res = stay(room, clicked_draw, prize)
                 stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
                                          "join_remaining": None, "result": res, "confirmed": False})
@@ -1121,7 +1134,7 @@ def join_panel(room, d, secs, prize):
             cbtn = find(d, ["确认", "支付", "点亮"])
             if cbtn:
                 tap(cbtn[0]["x"], cbtn[0]["y"]); time.sleep(3); d = ocr(); txt2, _ = panel(d)
-                alog(room, "参加", f"付费{dm.group(1)}钻石已确认")
+                alog(room, "参加", f"付费{dm}钻石已确认")
         if "任务已完成" not in txt2 and "等待开奖" not in txt2 and "一键发表评论" not in txt2:
             hits = icon_hits(d)
             d_open = open_panel(room, hits) if hits else None
