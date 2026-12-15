@@ -20,7 +20,7 @@ PAY_KEYS = ["立即支付", "放弃支付", "继续支付", "实付", "收银台
             "找亲友帮忙付", "立即抢购", "确定放弃最佳优惠"]
 ABANDON_KEYS = ["放弃支付", "确定放弃", "放弃优惠"]
 PKG = "com.ss.android.ugc.aweme"
-VERSION = "graded-v10-maint-lock-wait-release-20261215"
+VERSION = "graded-v11-channel-heal-attempt2-bridge-alive-20261215"
 import sys as _sys; _sys.path.insert(0, RUNNER_DIR)
 try:
     from device_lock import DeviceLock, read_lock, guard_block, pid_alive
@@ -80,7 +80,8 @@ def probe():
         ok_adb = r.stdout.strip() == b"ok"; detail["adb"] = r.stdout.decode(errors="ignore").strip()
     except Exception as e: detail["adb_err"] = str(e)
     try:
-        h = req("/health", timeout=10); ok_bridge = bool(h.get("ok")); detail["health"] = h
+        # health.ok是手机echo结果不是bridge存活: 2026-12-15 22:17-22:40 bridge在8765监听却被报bridge=False, 每分钟白跑FudaiBridge任务。bridge有响应即存活, 手机通不通由ok_adb/health.ok表示
+        h = req("/health", timeout=10); ok_bridge = isinstance(h, dict) and "ok" in h; detail["health"] = h
     except Exception as e: detail["bridge_err"] = str(e)
     return ok_adb, ok_bridge, detail
 _fails = {}
@@ -88,6 +89,11 @@ def note_result(kind, ok):
     """True if should escalate (2 consecutive auto-handle failures)."""
     _fails[kind] = 0 if ok else _fails.get(kind, 0) + 1
     return _fails[kind] >= 2
+def heal_attempt_for(consecutive_heals):
+    """连续通道修复第几次用第2层(adb kill/start-server): 第2次必用, 之后每10次再用一次。
+    旧写法attempt=min(fails//2,2)而fails每次修复后清零, attempt恒为1, 第2层从未执行
+    (2026-12-15 22:17-22:40 channel告警全是reconnect+bridge task, 无kill/start-server)。"""
+    return 2 if consecutive_heals == 2 or (consecutive_heals > 0 and consecutive_heals % 10 == 0) else 1
 def heal_channel(ok_adb, ok_bridge, attempt):
     """L4 layered: attempt1 reconnect/task-run; attempt2 adb server restart."""
     found = iso(); actions = []
@@ -353,14 +359,14 @@ def page_review():
     if same_s > 180 and page not in ("feed",) and not runner_active:
         _with_maintenance_lock(handle_stuck, found, text); _last_sig = None; _sig_since = now; return
 if __name__ == "__main__":
-    last = None; fails = 0; last_review = 0
+    last = None; fails = 0; heals = 0; last_review = 0
     clog("watchdog_start", f"pid={os.getpid()} {VERSION} graded L1payment L2stuck L3logstale L4channel L5guard-record review=60s")
     while True:
         ok_adb, ok_bridge, detail = probe(); state = (ok_adb, ok_bridge)
         if state != last:
             clog("probe_state", f"adb={ok_adb} bridge={ok_bridge} {detail}"); last = state
         if ok_adb and ok_bridge:
-            fails = 0
+            fails = 0; heals = 0
             if time.time() - last_review >= 30:
                 last_review = time.time()
                 try: page_review()
@@ -384,7 +390,8 @@ if __name__ == "__main__":
                 clog("heal_deferred_guarding", f"adb={ok_adb} bridge={ok_bridge}; 守房中不重启通道, 开奖后再修")
                 fails = 0
             elif fails >= 2:
-                try: heal_channel(ok_adb, ok_bridge, attempt=min(fails // 2, 2))
+                heals += 1
+                try: heal_channel(ok_adb, ok_bridge, attempt=heal_attempt_for(heals))
                 except Exception as e: clog("heal_err", str(e))
                 fails = 0; last = None
         time.sleep(30)

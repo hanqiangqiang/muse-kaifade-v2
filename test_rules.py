@@ -398,3 +398,14 @@ assert "f in room_key(name)" in src
 assert "刷完回列表异常" in src and "_browsed = browse_one()" in src
 assert "time.sleep(dwell); save_last_browse_at()" in src
 print("browse crash guard + gaoyuyu alias ok (2026-12-15 21:57 sample)")
+
+# --- 通道分层修复第2层可达 + bridge存活判定(2026-12-15 22:36心跳: 手机5555拒绝, 看门狗attempt恒1) ---
+_wd_tree = ast.parse(pathlib.Path(__file__).with_name("watchdog.py").read_text(encoding="utf-8"))
+_ha_fn = next(n for n in _wd_tree.body if isinstance(n, ast.FunctionDef) and n.name == "heal_attempt_for")
+_ha_ns = {}; exec(compile(ast.Module([_ha_fn], []), "watchdog.py", "exec"), _ha_ns)
+_ha = _ha_ns["heal_attempt_for"]
+assert [_ha(i) for i in range(1, 12)] == [1, 2, 1, 1, 1, 1, 1, 1, 1, 2, 1]
+_wd_src = pathlib.Path(__file__).with_name("watchdog.py").read_text(encoding="utf-8")
+assert 'ok_bridge = isinstance(h, dict) and "ok" in h' in _wd_src
+assert "attempt=heal_attempt_for(heals)" in _wd_src and "min(fails // 2, 2)" not in _wd_src
+print("channel heal attempt2 reachable + bridge alive probe ok (2026-12-15 22:36 sample)")
