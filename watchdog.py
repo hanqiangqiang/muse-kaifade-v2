@@ -20,7 +20,7 @@ PAY_KEYS = ["立即支付", "放弃支付", "继续支付", "实付", "收银台
             "找亲友帮忙付", "立即抢购", "确定放弃最佳优惠"]
 ABANDON_KEYS = ["放弃支付", "确定放弃", "放弃优惠"]
 PKG = "com.ss.android.ugc.aweme"
-VERSION = "graded-v7-deadrunner-resume-20261215"
+VERSION = "graded-v8-stale-stop-clear-20261215"
 import sys as _sys; _sys.path.insert(0, RUNNER_DIR)
 try:
     from device_lock import DeviceLock, read_lock, guard_block, pid_alive
@@ -133,8 +133,29 @@ def classify(text):
     return "unknown"
 def page_sig(text):
     return hashlib.md5(re.sub(r"[0-9:：.￥%]+", "", text).encode("utf-8", "ignore")).hexdigest()
+def browse_task_disabled():
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-Command",
+                            "(Get-ScheduledTask -TaskName FudaiBrowse).State"],
+                           capture_output=True, timeout=20)
+        return r.stdout.decode("utf-8", "ignore").strip() == "Disabled"
+    except Exception:
+        return False
+def stop_is_stale():
+    """stop present but browse task disabled = stale maintenance stop.
+    2026-12-15 11:25 stop+browse-stop created, runner exited 11:25:55,
+    watchdog kept resuming disabled FudaiBrowse, drawing dead 12.5min.
+    Browse is integrated in runner now; disabled browse task can never
+    own the phone, so the stop file must not block drawing forever."""
+    return os.path.exists(os.path.join(STATE_DIR, "stop")) and browse_task_disabled()
 def resume_task(actions):
-    """Resume owning program: stop-file present = browse mode, else runner."""
+    """Resume owning program: stop-file present = browse mode, else runner.
+    Stale stop (browse task disabled): clear stop files, resume runner."""
+    if stop_is_stale():
+        for name in ("stop", "browse-stop"):
+            try: os.remove(os.path.join(STATE_DIR, name))
+            except OSError: pass
+        actions.append("stale_stop_cleared_browse_disabled")
     if os.path.exists(os.path.join(STATE_DIR, "stop")):
         r = subprocess.run(["schtasks", "/run", "/tn", "FudaiBrowse"], capture_output=True, timeout=20)
         actions.append("resume FudaiBrowse")
@@ -206,7 +227,7 @@ def handle_log_stale(found, act_age, brw_age):
         alert("log_stale", 3, found, actions, f"via stuck handler ok={ok}"); return ok
     # normal page but program dead: restart owner, verify log advances
     today = f"{datetime.datetime.now():%Y%m%d}"
-    before = log_age(f"actions-{today}.jsonl") if not os.path.exists(os.path.join(STATE_DIR, "stop")) else log_age(f"browse-{today}.jsonl")
+    before = log_age(f"browse-{today}.jsonl") if (os.path.exists(os.path.join(STATE_DIR, "stop")) and not stop_is_stale()) else log_age(f"actions-{today}.jsonl")
     resume_task(actions)
     ok = False
     for _ in range(9):
@@ -242,13 +263,13 @@ def resume_dead_runner(found, act_age, brw_age):
     actions = [f"actions_age={int(act_age)}s browse_age={int(brw_age)}s",
                "runner_dead_resume_no_maintenance_lock"]
     today = f"{datetime.datetime.now():%Y%m%d}"
-    stop = os.path.exists(os.path.join(STATE_DIR, "stop"))
+    stop = os.path.exists(os.path.join(STATE_DIR, "stop")) and not stop_is_stale()
     before = log_age(f"browse-{today}.jsonl") if stop else log_age(f"actions-{today}.jsonl")
     resume_task(actions)
     ok = False
     for _ in range(9):
         time.sleep(5)
-        age = log_age(f"browse-{today}.jsonl") if stop else log_age(f"actions-{today}.jsonl")
+        age = log_age(f"browse-{today}.jsonl") if os.path.exists(os.path.join(STATE_DIR, "stop")) else log_age(f"actions-{today}.jsonl")
         if age < before: ok = True; break
     alert("log_stale", 3, found, actions, f"log_advancing={ok}", escalate=note_result("log_stale", ok))
     return True
