@@ -1362,7 +1362,9 @@ def find_in_list(room, deadline=None):
         if past(): return None
         rooms, d = list_rooms()
         for name, ax, ay in rooms:
-            if room in name or name in room: return ax, ay
+            # 截断房名匹配(2026-12-15 20:13实测: 队列植然方适霸气回归, 列表只读到植然方适霸气...,
+            # 子串匹配失败找房76秒记错过, 靠同批第二个房名才参加上; room_key前缀归一可同键)
+            if room in name or name in room or room_key(name) == room_key(room): return ax, ay
         if past(): return None
         swipe(360, 1200, 360, 500); time.sleep(3)
     return None
