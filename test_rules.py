@@ -218,3 +218,19 @@ assert _jc("加入购物粉丝团 未达成", "加入购物粉丝团 未达成",
 assert _jc("任务已完成等待开奖 去发表评论", "任务已完成等待开奖 去发表评论", ["任务已完成等待开奖", "去发表评论"]) is False # 还有待办不确认
 assert "join_confirmed(txt2, full2, texts(d))" in src and '["参与抽奖", "去发表评论"] + FAN_KEYS' not in src
 print("join_confirmed regression ok (10:47/11:06 samples + fan-only counterexample)")
+
+
+# 写日志被占用不许崩进程(2026-12-15 15:13 PermissionError整进程退出停2分半)
+import json as _json, os as _os, tempfile as _tf, types as _types
+_ap_fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_append")
+with _tf.TemporaryDirectory() as _td:
+    _ap_ns = {"os": _os, "json": _json, "LOG_DIR": _td, "day": lambda: "20261215",
+              "time": _types.SimpleNamespace(sleep=lambda s: None)}
+    exec(compile(ast.Module([_ap_fn], []), "runner.py", "exec"), _ap_ns)
+    assert _ap_ns["_append"]("actions", {"a": 1}) is True
+    _os.remove(_os.path.join(_td, "actions-20261215.jsonl"))
+    _os.mkdir(_os.path.join(_td, "actions-20261215.jsonl"))  # 模拟写不进
+    assert _ap_ns["_append"]("actions", {"a": 2}) is False  # 不抛错
+    _fb = pathlib.Path(_td, "actions-fallback-20261215.jsonl").read_text(encoding="utf-8")
+    assert _json.loads(_fb) == {"a": 2}
+print("log append fallback ok (2026-12-15 15:13 PermissionError)")

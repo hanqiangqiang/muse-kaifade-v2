@@ -64,8 +64,28 @@ BASE = CFG["bridge"]
 
 _ocr_seq = [0]
 def _append(name, obj):
-    with open(os.path.join(LOG_DIR, f"{name}-{day()}.jsonl"), "a", encoding="utf-8") as f:
-        f.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    # 写日志绝不许崩掉抽奖: 2026-12-15 15:13 actions文件被占用PermissionError,
+    # 异常处理里再写日志又失败, 整进程退出停2分半。重试后仍写不进就落备用文件。
+    line = json.dumps(obj, ensure_ascii=False) + "\n"
+    path = os.path.join(LOG_DIR, f"{name}-{day()}.jsonl")
+    for delay in (0, 0.1, 0.2, 0.4, 0.8, 1.6):
+        if delay:
+            time.sleep(delay)
+        try:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(line)
+            return True
+        except OSError:
+            continue
+    try:
+        with open(os.path.join(LOG_DIR, f"{name}-fallback-{day()}.jsonl"), "a", encoding="utf-8") as f:
+            f.write(line)
+    except OSError:
+        try:
+            print("LOG_WRITE_FAILED", name, line.strip(), flush=True)
+        except Exception:
+            pass
+    return False
 
 def alog(room, action, result, t0=None, **kw):
     t1 = time.time()
