@@ -20,7 +20,12 @@ PAY_KEYS = ["立即支付", "放弃支付", "继续支付", "实付", "收银台
             "找亲友帮忙付", "立即抢购", "确定放弃最佳优惠"]
 ABANDON_KEYS = ["放弃支付", "确定放弃", "放弃优惠"]
 PKG = "com.ss.android.ugc.aweme"
-VERSION = "graded-v5-guardstale-20261215"
+VERSION = "graded-v6-devicelock-20261215"
+import sys as _sys; _sys.path.insert(0, RUNNER_DIR)
+try:
+    from device_lock import DeviceLock, read_lock, guard_block
+except Exception:
+    DeviceLock = None
 def in_active_window(now=None, browse_age_s=None, guard=False):
     """Active = golden drawing window (08:00-15:00, 20:00-01:30),
     browse session (browse log advanced within 10 min), or guarding a
@@ -211,6 +216,18 @@ def handle_log_stale(found, act_age, brw_age):
     alert("log_stale", 3, found, actions, f"log_advancing={ok}", escalate=note_result("log_stale", ok))
     return ok
 _last_sig = None; _sig_since = 0; _pending_after_guard = None
+def _with_maintenance_lock(fn, *args):
+    """操作手机前拿维护锁: 守房/临近开奖不抢, 拿不到只记录不碰手机。"""
+    if DeviceLock is None:
+        return fn(*args)
+    lk = DeviceLock("watchdog", maintenance=True)
+    ok, reason = lk.acquire(wait_s=0)
+    if not ok:
+        clog("maintenance_lock_denied", reason); return False
+    try:
+        return fn(*args)
+    finally:
+        lk.release()
 def page_review():
     global _last_sig, _sig_since, _pending_after_guard
     today = f"{datetime.datetime.now():%Y%m%d}"
@@ -220,7 +237,7 @@ def page_review():
     guard = guarding(); runner_active = act_age < 90
     if act_age > 120 and brw_age > 120 and not guard:
         # 程序已停: 先拉起, 不让读屏失败挡住拉起(08:59停8分43秒教训)
-        handle_log_stale(iso(), act_age, brw_age)
+        _with_maintenance_lock(handle_log_stale, iso(), act_age, brw_age)
         _last_sig = None; _sig_since = time.time(); return
     try: _, lines, text = ocr_page()
     except Exception as e: clog("page_review_ocr_fail", str(e)); return
@@ -235,15 +252,15 @@ def page_review():
     if _pending_after_guard:
         clog("guard_anomaly_now_handling", str(_pending_after_guard)); _pending_after_guard = None
     if page == "payment" and not runner_active:
-        handle_payment(found, lines, text); _last_sig = None; _sig_since = now; return
+        _with_maintenance_lock(handle_payment, found, lines, text); _last_sig = None; _sig_since = now; return
     if page == "payment" and runner_active:
         clog("payment_page_runner_active", "runner owns screen; recheck next review"); return
     # 停更判定120秒(2026-12-14 12:25: 旧180秒+60秒巡检, 发现时已停238秒两轮过期;
     # 守房由guarding()提前返回保护, 非守房正常动作间隔<60秒)
     if act_age > 120 and brw_age > 120:
-        handle_log_stale(found, act_age, brw_age); _last_sig = None; _sig_since = now; return
+        _with_maintenance_lock(handle_log_stale, found, act_age, brw_age); _last_sig = None; _sig_since = now; return
     if same_s > 180 and page not in ("feed",) and not runner_active:
-        handle_stuck(found, text); _last_sig = None; _sig_since = now; return
+        _with_maintenance_lock(handle_stuck, found, text); _last_sig = None; _sig_since = now; return
 if __name__ == "__main__":
     last = None; fails = 0; last_review = 0
     clog("watchdog_start", f"pid={os.getpid()} {VERSION} graded L1payment L2stuck L3logstale L4channel L5guard-record review=60s")
@@ -267,6 +284,9 @@ if __name__ == "__main__":
             _today = f"{datetime.datetime.now():%Y%m%d}"
             if fails >= 2 and not in_active_window(browse_age_s=log_age(f"browse-{_today}.jsonl"), guard=guarding()):
                 clog("channel_offhours_no_heal", f"adb={ok_adb} bridge={ok_bridge}; off-hours, heal deferred to active window")
+                fails = 0
+            elif fails >= 2 and guarding():
+                clog("heal_deferred_guarding", f"adb={ok_adb} bridge={ok_bridge}; 守房中不重启通道, 开奖后再修")
                 fails = 0
             elif fails >= 2:
                 try: heal_channel(ok_adb, ok_bridge, attempt=min(fails // 2, 2))

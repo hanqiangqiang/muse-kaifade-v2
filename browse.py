@@ -13,9 +13,20 @@ def _token():
     m = re.search(r"BRIDGE_TOKEN\s*=\s*'([^']+)'", s) or re.search(r'BRIDGE_TOKEN\s*=\s*"([^"]+)"', s)
     return m.group(1) if m else ""
 TOKEN = _token()
-LOG = os.path.join(ROOT, "logs", "browse-20261213.jsonl")
+LOG = os.path.join(ROOT, "logs", f"browse-{datetime.datetime.now():%Y%m%d}.jsonl")
 STOP = os.path.join(ROOT, "state", "browse-stop")
-END = datetime.datetime(2026, 12, 13, 19, 55, tzinfo=datetime.timezone(datetime.timedelta(hours=8)))
+import sys as _sys; _sys.path.insert(0, os.path.join(ROOT, "runner"))
+try:
+    from device_lock import DeviceLock, guard_block
+except Exception:
+    DeviceLock = None
+LOCK = DeviceLock("browse") if DeviceLock else None
+def _sleep_hb(sec):
+    end = time.time() + sec
+    while time.time() < end:
+        if LOCK is not None and LOCK.held: LOCK.heartbeat()
+        time.sleep(min(4, max(0, end - time.time())))
+END = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))) + datetime.timedelta(hours=12)
 
 def iso():
     return datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).isoformat(timespec="seconds")
@@ -78,6 +89,18 @@ def goto_feed():
     return False
 
 def main():
+    blocked, reason = guard_block() if DeviceLock else (False, "")
+    if blocked:
+        log("browse_deferred_guard", reason); return
+    if LOCK is not None:
+        ok, reason = LOCK.acquire(wait_s=180)
+        log("device_lock", f"browse acquire ok={ok} {reason}")
+        if not ok: return
+    try:
+        _main_locked()
+    finally:
+        if LOCK is not None: LOCK.release()
+def _main_locked():
     log("browse_start", "recommend feed, no like/comment/follow")
     goto_feed()
     n = 0
@@ -85,7 +108,7 @@ def main():
         n += 1
         dwell = round(random.choice([random.uniform(3, 8), random.uniform(6, 15),
                                      random.uniform(10, 25), random.uniform(20, 40)]), 1)
-        time.sleep(dwell)
+        _sleep_hb(dwell)
         if os.path.exists(STOP): break
         # occasionally open comments
         if random.random() < 0.12:
@@ -95,7 +118,7 @@ def main():
             tap(random.randint(650, 675), random.randint(1020, 1060))
             cd = round(random.uniform(3, 9), 1)
             log("open_comments", f"video#{n}", cd)
-            time.sleep(cd)
+            _sleep_hb(cd)
             if random.random() < 0.5:
                 swipe(360, 1100, 360, 700, random.randint(300, 500))
                 log("scroll_comments", f"video#{n}")
