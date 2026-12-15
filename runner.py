@@ -767,7 +767,9 @@ def wait_icon(room, wait=30):
         if page_stable(d): stable_reads += 1
         if popup_kind(" ".join(texts(d))):
             close_popup(room, d); continue
-        hits = [l for l in d["lines"] if 150 < l["y"] < 350 and l["x"] < 300 and
+        # y收窄240-320: 2026-12-15 17:01陈三废返房把时钟17:01(y225)误认倒计时点错丢iPhone轮;
+        # 当天303次图标命中302次y264-276, 唯一y225即误认。时钟/时间叠字在y225一带, 不得当福袋图标。
+        hits = [l for l in d["lines"] if 240 < l["y"] < 320 and l["x"] < 300 and
                 ("待参与" in l["text"] or "红包" in l["text"] or re.fullmatch(r"[7]?\d{1,2}[:：]\d{2}", l["text"].strip()))]
         if hits:
             first_seen_s = round(time.time() - t0, 1)
@@ -812,7 +814,7 @@ def icon_candidates(hits):
     return cands
 
 def icon_hits(d):
-    return [l for l in d.get("lines", []) if 150 < l["y"] < 350 and l["x"] < 300 and
+    return [l for l in d.get("lines", []) if 240 < l["y"] < 320 and l["x"] < 300 and
             ("待参与" in l["text"] or "红包" in l["text"] or "参与" in l["text"] or
              re.fullmatch(r"[7]?\d{1,2}[:：]\d{2}", l["text"].strip()))]
 

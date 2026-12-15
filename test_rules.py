@@ -6,7 +6,7 @@ for _assign in ("ROOM_ALIAS", "ROOM_PREFIX_ALIAS"):
     _node = next(n for n in tree.body if isinstance(n, ast.Assign)
                  and getattr(n.targets[0], "id", "") == _assign)
     exec(compile(ast.Module([_node], []), "runner.py", "exec"), ns)
-for name in ("join_decision", "anchored_secs", "ocr_fix", "room_key", "is_pseudo_room", "prize_segment", "prize_priority", "pick_queue", "conflict_top", "icon_candidates", "prize_of"):
+for name in ("join_decision", "anchored_secs", "ocr_fix", "room_key", "is_pseudo_room", "prize_segment", "prize_priority", "pick_queue", "conflict_top", "icon_candidates", "icon_hits", "prize_of"):
     fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
     exec(compile(ast.Module([fn], []), "runner.py", "exec"), ns)
 f = ns["join_decision"]
@@ -74,6 +74,11 @@ assert "_nav_fail_streak[0] >= 3" in nav_src and 'recover_app("列表页")' in n
 assert ns["icon_candidates"]([{"x": 142, "y": 273}]) == [(142, 235), (60, 255)]  # 右优先, 左兜底, 同侧不重复
 assert ns["icon_candidates"]([]) == [(60, 255)]  # 删140盲点只用OCR位置
 assert ns["icon_candidates"]([{"x": 60, "y": 293}, {"x": 142, "y": 273}]) == [(142, 235), (60, 255)]
+# 图标y收窄(2026-12-15 17:01时钟17:01 y225误认倒计时丢陈三废iPhone轮; 当天303命中302次y264-276)
+assert ns["icon_hits"]({"lines":[{"text":"17:01","x":146,"y":225}]}) == []
+assert len(ns["icon_hits"]({"lines":[{"text":"709:12","x":143,"y":273}]})) == 1
+assert len(ns["icon_hits"]({"lines":[{"text":"待参与","x":60,"y":273}]})) == 1
+assert src.count('240 < l["y"] < 320') == 2  # wait_icon与icon_hits两处同口径
 assert "关后换边" in src and "icon_candidates(icon_hits(d2))" in src  # 关券后复核图标位置
 assert "(140, 255)" not in src and "关弹窗后复读仍有弹窗" in src
 assert "confirmed=True" in src and "已点参加未确认守房" in src  # stay分confirmed
