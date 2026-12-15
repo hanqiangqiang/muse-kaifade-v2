@@ -417,6 +417,15 @@ def queue_return_done(q, now, ok):
     if q.get("_return_retries", 0) >= 1:
         return True
     return q["draw"] - now <= 120
+def queued_target_after(qs, room, now, secs, lead=300):
+    """当前面板是更早的非目标批次时, 同房队列里是否还有稍后开奖的目标轮
+    (2026-12-15 16:32实测: 彩虹夫妇队列红米16:36:00返房, 面板先读到HW
+    16:32:49非目标批次, 旧代码跳过+15分钟冷却+删队列, 目标轮被吃掉)。
+    仅当当前批次<=120秒内开奖、目标轮在返房窗口内且比本批晚>90秒才等。"""
+    if secs is None or secs > 120: return None
+    cands = [q for q in qs if room_key(q.get("room", "")) == room_key(room)
+             and 0 < q["draw"] - now <= lead and q["draw"] - (now + secs) > 90]
+    return min(cands, key=lambda q: q["draw"]) if cands else None
 def pick_queue(qs, now, lead=300):
     """队列取舍纯函数: 到返房时间的轮次里, 与最早轮开奖差<180秒的iPhone/MacBook优先"""
     due = [q for q in qs if q["draw"] - now <= lead]
@@ -1250,6 +1259,14 @@ def handle_panel(room, d, _retry=0):
         elif "福袋奖品" not in txt and secs is None:
             alog(room, "跳过", "奖品段未明确读到(识图不确定), 不启动非目标冷却"); return "fail"
         else:
+            qt = queued_target_after(queue, room, time.time(), secs, CFG["return_lead_s"]) if _retry == 0 else None
+            if qt:
+                alog(room, "跳过", f"非目标奖品{prize}剩余{secs}秒, 同房队列目标轮{qt.get('prize')} {iso(qt['draw'])}开奖在后, 不上冷却, 等本批开奖后重读面板")
+                time.sleep(secs + 6); d2 = ocr_safe()
+                if d2 is not None and "超级福袋" in panel(d2)[0]:
+                    return handle_panel(room, d2, _retry=1)
+                alog(room, "返房", "等更早非目标批次开奖后面板未读到, 保留队列目标轮重试进房")
+                return "retry_queue"
             wait_s, streak = record_non_target(room, prize)
             alog(room, "跳过", f"非目标奖品{prize}，统一冷却{wait_s//60}分钟(连续{streak}批, 普通/重点共用15/30/45)")
             return "skip"
@@ -1388,15 +1405,22 @@ def return_to(q):
         alog(room, "返房", f"剩余{int(q['draw']-time.time())}秒太紧，仍尝试进房")
     for attempt in range(2):
         r = check_room(room, coords[0], coords[1])
-        if r not in ("nobag", "ui_unresolved"): return
-        # 页面稳定没图标不盲目重进; 页面异常或剩余很足(>参加阈值+60)才重进一次
         remaining = q["draw"] - time.time()
-        if attempt == 0 and (r == "ui_unresolved" or remaining > CFG["join_at_s"] + 60):
-            alog(room, "返房", f"{'页面异常' if r=='ui_unresolved' else '剩余时间很足'}，退房重进一次（剩余{int(remaining)}秒）")
+        if r not in ("nobag", "ui_unresolved", "retry_queue"):
+            # 读到别的批次被跳过/面板失败但队列目标轮还远: 保留条目重返一次, 不许吃掉
+            if r in ("skip", "fail", "panelfail") and remaining > 120:
+                alog(room, "返房", f"本趟结果{r}但队列目标轮还剩{int(remaining)}秒, 保留队列重返一次")
+                return "retain"
+            return
+        # 页面稳定没图标不盲目重进; 页面异常/等更早批次后没读到面板/剩余很足才重进一次
+        if attempt == 0 and (r in ("ui_unresolved", "retry_queue") and remaining > 60 or remaining > CFG["join_at_s"] + 60):
+            alog(room, "返房", f"{'页面异常' if r=='ui_unresolved' else '等更早批次后重读' if r=='retry_queue' else '剩余时间很足'}，退房重进一次（剩余{int(remaining)}秒）")
             c2 = find_in_list(room, deadline=q["draw"] - 40)
             if c2: coords = c2
             continue
         break
+    if q["draw"] - time.time() > 120:
+        alog(room, "返房", "本趟未参加但队列目标轮还远, 保留队列重返一次"); return "retain"
     alog(room, "返房", "图标未出现且不满足重进条件，记错过去下一间"); stats["missed"].append(room)
 
 PAY_KEYS = ["立即支付", "放弃支付", "继续支付", "实付", "收银台", "确认付款", "立即抢购"]
@@ -1520,7 +1544,7 @@ def main():
                 # 陈三废13:24:52与植然iPad13:27:01两轮从队列消失再也回不来。
                 # 返房完成前保留队列条目(崩溃重启load_queue能读回重返), 完成后才删。
                 _return_ok = True
-                try: return_to(q)
+                try: _return_ok = return_to(q) != "retain"
                 except Exception as e:
                     _return_ok = False
                     alog(q["room"], "执行异常", f"{e}\n{traceback.format_exc()[-500:]}")

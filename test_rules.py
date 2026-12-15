@@ -357,3 +357,17 @@ with _tf.TemporaryDirectory() as _td4:
     assert _ap_ns2["_append"]("actions", {"x": object()}) is True  # default=str不崩
 print("bottom focus scroll + append non-serializable ok")
 
+
+# --- 返房读到更早非目标批次不吃队列目标轮(2026-12-15 16:32彩虹夫妇实测) ---
+_qt_fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "queued_target_after")
+_qt_ns = {"room_key": ns["room_key"]}; exec(compile(ast.Module([_qt_fn], []), "runner.py", "exec"), _qt_ns)
+_qt = _qt_ns["queued_target_after"]; _n3 = 3000000
+_qs3 = [{"room": "彩虹夫妇", "prize": "小米红米Redmi14C", "draw": _n3 + 237}]
+assert _qt(_qs3, "彩虹夫妇", _n3, 46) is _qs3[0]          # HW剩46秒, 红米237秒后: 等
+assert _qt(_qs3, "彩虹夫妇", _n3, 121) is None            # 当前批次太久不等
+assert _qt(_qs3, "陈三废姐弟", _n3, 46) is None           # 他房队列不算
+assert _qt([{"room": "彩虹夫妇", "prize": "红米", "draw": _n3 + 100}], "彩虹夫妇", _n3, 46) is None  # 差<=90同批
+assert _qt([{"room": "彩虹夫妇", "prize": "红米", "draw": _n3 + 900}], "彩虹夫妇", _n3, 46) is None  # 不在返房窗口
+assert "queued_target_after(queue, room, time.time(), secs" in src and "不上冷却, 等本批开奖后重读面板" in src
+assert 'return "retry_queue"' in src and 'return_to(q) != "retain"' in src
+print("queued target after earlier non-target batch ok (2026-12-15 16:32 sample)")
