@@ -830,7 +830,8 @@ REDPACKET = {"陈伯", "陈泽", "旭旭宝宝"}
 
 def shot(room):
     t0 = time.time()
-    fn = os.path.join(SHOT_DIR, f"{room}-{now_dt().strftime('%H%M%S')}.png")
+    safe_room = re.sub(r'[<>:"/\\|?*]', "_", room)
+    fn = os.path.join(SHOT_DIR, f"{safe_room}-{now_dt().strftime('%H%M%S')}.png")
     try:
         b = _req("/shot", timeout=15)
         if isinstance(b, bytes) and len(b) > 50000 and b[:4] == b"\x89PNG":
@@ -1382,12 +1383,17 @@ def main():
             if q:
                 if q is not queue[0]:
                     alog(q["room"], "队列取舍", f"撞时间优先iPhone/MacBook: 先返{q['room']} {q.get('prize')}, {queue[0]['room']} {queue[0].get('prize')}让位")
-                queue.remove(q); save_queue()
+                # 2026-12-15 13:23/13:25实测: 先remove落盘再返房, 进程死在返房途中
+                # 陈三废13:24:52与植然iPad13:27:01两轮从队列消失再也回不来。
+                # 返房完成前保留队列条目(崩溃重启load_queue能读回重返), 完成后才删。
                 try: return_to(q)
                 except Exception as e:
                     alog(q["room"], "执行异常", f"{e}\n{traceback.format_exc()[-500:]}")
+                finally:
+                    if q in queue:
+                        queue.remove(q); save_queue()
                 continue
-            if time.time() >= next_browse_at and not GUARD and (not queue or queue[0]["draw"] - time.time() > 480):
+            if time.time() >= next_browse_at and not GUARD and (not queue or min(x["draw"] for x in queue) - time.time() > 480):
                 # 抽满1小时刷1个视频; 守房不打断, 队列临近开奖延后; 刷成功才更新落盘时间
                 if browse_one():
                     save_last_browse_at()
