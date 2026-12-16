@@ -1778,8 +1778,8 @@ def main():
     if os.path.exists(lock):
         try:
             pid = int(open(lock).read().strip())
-            r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, timeout=10)
-            if str(pid).encode() in r.stdout:
+            # 2026-12-16 PID复用: 只查PID存在会被复用进程误挡, 用pid_alive核映像名
+            if pid_alive(pid):
                 print("another runner running pid", pid); return
         except Exception:
             pass

@@ -188,7 +188,7 @@ def maybe_restore_original():
         lk = read_lock() if DeviceLock is not None else None
     except Exception:
         lk = None
-    if lk and pid_alive and pid_alive(lk.get("pid")):
+    if lk and pid_alive and pid_alive(lk.get("pid"), lk.get("started_at")):
         return
     stop_present = os.path.exists(os.path.join(STATE_DIR, "stop")) and not stop_is_stale()
     ok, reason, adb_ok = display_profile.gate_check(cfg()["device"])
@@ -335,7 +335,7 @@ def maintenance_lock_active(lk, now=None):
     持锁进程已死或心跳过期且过维护期限 -> False, 走正常拉起+告警路径。"""
     if not lk or lk.get("owner") in (None, "runner", "watchdog"):
         return False
-    if not pid_alive(lk.get("pid")):
+    if not pid_alive(lk.get("pid"), lk.get("started_at")):
         return False
     now = now or time.time()
     try:
@@ -358,7 +358,7 @@ def resume_dead_runner(found, act_age, brw_age, wait_cap_s=200):
         lk = read_lock() if DeviceLock is not None else None
     except Exception:
         lk = None
-    if lk and lk.get("owner") == "runner" and pid_alive(lk.get("pid")):
+    if lk and lk.get("owner") == "runner" and pid_alive(lk.get("pid"), lk.get("started_at")):
         return False  # runner还活着只是日志停更, 走原维护锁路径读屏处理
     if maintenance_lock_active(lk):
         # 维护持锁期间不拉起(拉起也拿不到设备锁只会空转误报), 等锁释放后立刻拉起,
@@ -379,7 +379,7 @@ def resume_dead_runner(found, act_age, brw_age, wait_cap_s=200):
                  f"owner={lk.get('owner')} pid={lk.get('pid')} waited={waited}s; resume next review")
             return True
         clog("maintenance_lock_released_resume_now", f"waited={waited}s; resume runner now")
-        if lk and lk.get("owner") == "runner" and pid_alive(lk.get("pid")):
+        if lk and lk.get("owner") == "runner" and pid_alive(lk.get("pid"), lk.get("started_at")):
             return False  # 等待期间runner已被人拉起, 不重复拉
     actions = [f"actions_age={int(act_age)}s browse_age={int(brw_age)}s",
                "runner_dead_resume_no_maintenance_lock"]
