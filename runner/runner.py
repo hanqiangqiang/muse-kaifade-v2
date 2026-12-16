@@ -1523,22 +1523,48 @@ def check_room(room, ax, ay):
         exit_room(room); return "joined"
     key(4); time.sleep(1); exit_room(room); return r
 
-def find_in_list(room, deadline=None):
-    # 先回顶部再往下找(2026-12-14 12:25: 列表已滚到下面, 彩虹在顶部,
-    # 旧逻辑先往下翻4屏再回顶部, 白耗约50秒); deadline到了放弃, 不拖死队列
-    def past(): return deadline is not None and time.time() > deadline
-    swipe(360, 500, 360, 1300); time.sleep(2)
-    if past(): return None
-    swipe(360, 500, 360, 1300); time.sleep(2)
-    for i in range(4):
-        if past(): return None
+def scroll_to_top(deadline=None):
+    """回关注直播列表顶部: 一直下滑到读到「直播中」分区标题或名单不变。
+    2026-12-16小米实测: 关注主播在顶部「直播中」区, 下面是推荐服装店;
+    旧逻辑只下滑2次回不到顶, 返房往下翻进服装店连丢3轮。"""
+    last_sig = None; same = 0
+    for i in range(10):
+        if deadline is not None and time.time() > deadline: break
         rooms, d = list_rooms()
+        if any(l["text"] == "直播中" and l["y"] < 450 for l in d.get("lines", [])):
+            return rooms, d
+        sig = tuple(r[0] for r in rooms)
+        if sig == last_sig:
+            same += 1
+            if same >= 2: return rooms, d
+        else:
+            same = 0; last_sig = sig
+        swipe(360, 500, 360, 1300); time.sleep(2)
+    return list_rooms()
+
+def find_in_list(room, deadline=None):
+    # 关注主播在列表顶部「直播中」区(2026-12-16小米实测), 下面是推荐服装店:
+    # 先回顶部, 只在顶部2屏找, 没找到回顶部下拉刷新再找一遍, 不往下翻进推荐区。
+    def past(): return deadline is not None and time.time() > deadline
+    def match(rooms):
         for name, ax, ay in rooms:
-            # 截断房名匹配(2026-12-15 20:13实测: 队列植然方适霸气回归, 列表只读到植然方适霸气...,
-            # 子串匹配失败找房76秒记错过, 靠同批第二个房名才参加上; room_key前缀归一可同键)
             if room in name or name in room or room_key(name) == room_key(room): return ax, ay
+        return None
+    for round_ in range(2):
+        if past(): return None
+        rooms, d = scroll_to_top(deadline)
+        hit = match(rooms)
+        if hit: return hit
         if past(): return None
         swipe(360, 1200, 360, 500); time.sleep(3)
+        if past(): return None
+        rooms, d = list_rooms()
+        hit = match(rooms)
+        if hit: return hit
+        if round_ == 0 and not past():
+            # 回顶部下拉刷新, 列表重排后目标房可能回到顶部
+            rooms, d = scroll_to_top(deadline)
+            swipe(360, 500, 360, 1300); time.sleep(4)
     return None
 
 def scan_for_trio():
@@ -1854,6 +1880,9 @@ def main():
                 rooms = sorted(rooms, key=lambda r: (0 if is_focus(r[0]) else 1, _ord(r[0])))
             cand = None; bottom_focus = None
             for name, ax, ay in rooms:
+                # 小米关注少, 列表下方是推荐服装店(2026-12-16实测连进随机店浪费):
+                # 巡房只进重点房/已知主播名单, 随机推荐房不进; 队列返房走find_in_list不受此限
+                if not (is_focus(name) or any(a in name for a in A)): continue
                 if (any(s in name for s in skip_set) and not is_focus(name)) or "正在" in name: continue
                 if room_next_scan(name) > time.time(): continue  # 双轨退避/非目标冷却, 重点房不绕过
                 if any(room_key(q["room"]) == room_key(name) and q["draw"] - time.time() > CFG["return_lead_s"] for q in queue): continue
@@ -1881,9 +1910,7 @@ def main():
                                 for k in ("暂时没有更多", "没有更多了", "暂无更多"))
                 if at_bottom or (swipes > 0 and sig == last_list_sig):
                     alog("列表页", "查房", "列表已到底，回顶部刷新重新查房")
-                    swipe(360, 500, 360, 1300); time.sleep(2)
-                    swipe(360, 500, 360, 1300); time.sleep(2)
-                    swipe(360, 500, 360, 1300); time.sleep(5)
+                    scroll_to_top(); swipe(360, 500, 360, 1300); time.sleep(5)
                     swipes = 0; last_list_sig = None; continue
                 if swipes < 6:
                     last_list_sig = sig
@@ -1895,7 +1922,7 @@ def main():
                     time.sleep(wait_s + 1); swipes = 0
                     navigate_to_list(); continue
                 alog("列表页", "查房", "无新房间，回顶部等30秒刷新")
-                swipe(360, 500, 360, 1300); time.sleep(3); swipe(360, 500, 360, 1300)
+                scroll_to_top()
                 time.sleep(27); navigate_to_list(); swipes = 0; continue
             name, ax, ay = cand
             visited_at[room_key(name)] = time.time()
