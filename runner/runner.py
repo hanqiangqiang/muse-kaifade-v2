@@ -122,7 +122,8 @@ def elog():
     return env
 
 queue = []
-GUARD = None  # {room, draw_epoch, prize, state} 已参加/可能已参加守房, alog不得覆盖
+GUARD = None  # {room, draw_epoch, prize, state}
+LAST_PANEL_SLOT = None  # 最近打开福袋面板的图标槽位(x,y), 核验关/重开点同一槽位
 stats = {"discovered": 0, "joined": 0, "join_remaining": [], "stay_secs": [], "missed": [], "rounds": []}
 visited_at = {}
 _last_focus_scroll = {}  # 底行重点房上滑限频: 同房10分钟最多滑一次防打转
@@ -1034,7 +1035,7 @@ def icon_hits(d):
             ("待参与" in l["text"] or "红包" in l["text"] or "参与" in l["text"] or
              re.fullmatch(r"[7]?\d{1,2}[:：]\d{2}", l["text"].strip()))]
 
-def open_panel(room, hit):
+def open_panel(room, hit, prefer_slot=None):
     # 点一次先读状态再决定下一次点哪边(2026-12-14 GPT损耗结论简单先做):
     # 打开->返回; 误开券->关券后复核图标位置并换边, 不重复同坐标/同侧;
     # 未打开->换边一次。最多3次, 两边都试过就停, 不原地循环误开券。
@@ -1058,6 +1059,8 @@ def open_panel(room, hit):
         for c in ((144, 235), (229, 235), (59, 235)):
             if all(abs(c[0] - u[0]) >= 40 for u in cands):
                 cands.append(c)
+        if prefer_slot:  # 核验重开: 先点刚才打开面板的同一槽位, 不先试优惠券/人气红包槽位
+            cands = [prefer_slot] + [c for c in cands if abs(c[0] - prefer_slot[0]) >= 40]
     else:
         cands = icon_candidates(hits)
     tried = []
@@ -1132,7 +1135,9 @@ def open_panel(room, hit):
                     merged.append(c)
             cands = merged
             continue
-        if ok: return d
+        if ok:
+            globals()["LAST_PANEL_SLOT"] = (cx, cy)
+            return d
         # 未打开: 用本次读屏复核图标位置, 下一次换边
         fresh = icon_candidates(icon_hits(d))
         merged = []
@@ -1249,13 +1254,15 @@ def panel_pending_tasks(panel_txt, line_texts):
     if any("参与抽奖" in t for t in line_texts):
         tasks.append("other")
     return tasks
-def choose_join_btn(btn, clicked_kinds):
+def choose_join_btn(btn, clicked_kinds, secs=None):
     """选参加按钮(纯函数): 首次粉丝团优先; 之后只点没点过的任务种类,
     只剩已点过的粉丝团/评论按钮时返回None, 禁止重复点充当参加
     (2026-12-16陈伯23:04/旭旭宝宝23:32只点粉丝团、评论未完成)。"""
     if not btn: return None
     groups = {k: [l for l in btn if btn_kind(l["text"]) == k] for k in ("fan", "comment", "other")}
-    order = ("fan", "comment", "other") if not clicked_kinds else ("comment", "fan", "other")
+    # 剩余<70秒先发评论(实际参加入口), 粉丝团后补: 陈伯23:04剩余35秒先点粉丝团,
+    # 核验完已过开奖, 评论没发上。时间够仍粉丝团优先(用户定)。
+    order = ("comment", "fan", "other") if (clicked_kinds or (secs and secs < 70)) else ("fan", "comment", "other")
     for k in order:
         if groups[k] and k not in clicked_kinds:
             return max(groups[k], key=lambda l: l["y"])
@@ -1270,6 +1277,10 @@ def reopen_panel_verify(room, d):
     hits = icon_hits(d)
     if xs:
         x = max(xs, key=lambda l: l["y"]); tap(x["x"], x["y"])
+    elif LAST_PANEL_SLOT:
+        # 三人房三槽位(59/144/229)只有一个是福袋: 关面板点刚才打开的同一槽位,
+        # 不用通用右图标优先, 免得点到优惠券/人气红包图标
+        tap(LAST_PANEL_SLOT[0], LAST_PANEL_SLOT[1])
     elif hits:
         cx, cy = icon_candidates(hits)[0]; tap(cx, cy)
     else:
@@ -1280,11 +1291,26 @@ def reopen_panel_verify(room, d):
     if d2 is None:
         alog(room, "确认", "再点开核验: 关面板后读屏失败, 回退参加后读屏", t0)
         return d
-    if any(k in panel(d2)[0] for k in ("超级福袋", "福袋奖品", "任务已完成", "等待开奖")):
-        alog(room, "确认", f"再点开核验: 面板未关掉, 强制重读状态：{panel(d2)[0][:200]}", t0)
-        return d2
+    # 三人会员面板文字是参与条件/未达成/去发表评论, 不是超级福袋/福袋奖品;
+    # 只认旧关键词会把未关掉的会员面板当已关, 再点图标把面板点关后乱试槽位
+    _open_keys = ("超级福袋", "福袋奖品", "任务已完成", "等待开奖",
+                  "参与条件", "去发表评论", "会员红包", "人已参加", "未达成")
+    if any(k in panel(d2)[0] for k in _open_keys):
+        # 关一次没关掉: 再关一次(X或同一槽位), 还开着就强制重读核验, 不乱点其他槽位
+        xs2 = [l for l in d2.get("lines", []) if l["text"].strip() in ("X", "x", "×")
+               and l["x"] > 550 and l["y"] > 300]
+        if xs2:
+            x = max(xs2, key=lambda l: l["y"]); tap(x["x"], x["y"])
+        elif LAST_PANEL_SLOT:
+            tap(LAST_PANEL_SLOT[0], LAST_PANEL_SLOT[1])
+        time.sleep(2); d3 = ocr_safe()
+        if d3 is not None and not any(k in panel(d3)[0] for k in _open_keys):
+            d2 = d3
+        else:
+            alog(room, "确认", f"再点开核验: 面板未关掉, 强制重读状态：{panel(d2)[0][:200]}", t0)
+            return d2
     hits2 = icon_hits(d2)
-    d_open = open_panel(room, hits2) if hits2 else None
+    d_open = open_panel(room, hits2, prefer_slot=LAST_PANEL_SLOT) if (hits2 or LAST_PANEL_SLOT) else None
     if d_open is not None:
         alog(room, "确认", f"再点开核验读到：{panel(d_open)[0][:240]}", t0)
         return d_open
@@ -1298,7 +1324,15 @@ def join_confirmed(panel_txt, full_txt, line_texts):
     if ("已参与" in full_txt or "参与成功" in full_txt) and not panel_pending_tasks(panel_txt, line_texts):
         return True
     done = any(k in panel_txt for k in ("任务已完成", "等待开奖", "任务完成"))
-    return done and not panel_pending_tasks(panel_txt, line_texts)
+    if done and not panel_pending_tasks(panel_txt, line_texts):
+        return True
+    # 三人会员面板形态: 参与条件 发送评论:点点关注 未达成/已达成 点亮粉丝团 未达成/已达成,
+    # 没有任务已完成/等待开奖字样; 全部已达成且无未达成、无待办即参加成功
+    if ("未达成" not in panel_txt and panel_txt.count("已达成") >= 1
+            and ("参与条件" in panel_txt or "人已参加" in panel_txt)
+            and not panel_pending_tasks(panel_txt, line_texts)):
+        return True
+    return False
 def is_redpacket(room): return any(r in room for r in REDPACKET)
 def focus_window():
     h = now_dt().hour
@@ -1373,7 +1407,7 @@ def join_panel(room, d, secs, prize):
             btn = [{"text": "底部参加按钮(已知坐标)", "x": 360, "y": 1470}]
         # 粉丝团任务优先(2026-12-13 22:09用户定), 但每种任务只点一次:
         # 核验后只剩已点过的按钮就不重复点, 状态不明守房(choose_join_btn)
-        chosen = choose_join_btn(btn, clicked_kinds)
+        chosen = choose_join_btn(btn, clicked_kinds, secs)
         if btn and chosen is None:
             alog(room, "参加", f"核验后只剩已点过的{sorted(clicked_kinds)}按钮, 不重复点, 状态不明留房守到开奖")
             if clicked_draw:
@@ -1534,7 +1568,7 @@ def handle_panel(room, d, _retry=0):
     alog(room, "读奖品倒计时", f"{txt[:150]}；倒计时约{secs}秒，真实开奖{drawt}，决策={join_decision(secs, CFG['join_at_s'], CFG['return_lead_s'])}", t0,
          countdown_s=secs, prize=prize, draw_at=drawt if secs else None,
          ocr_ms=d.get("ocr_ms"), shot_ms=d.get("shot_ms"))
-    if ("任务已完成" in txt or "等待开奖" in txt) and not find(d, ["参与抽奖", "一键发表评论", "去发表评论"]):
+    if ("任务已完成" in txt or "等待开奖" in txt) and not find(d, ["参与抽奖", "一键发表评论", "去发表评论"]) and not panel_pending_tasks(txt, texts(d)):
         if CFG.get("mode") == "live" and secs:
             res = stay(room, time.time() + secs, prize, confirmed=True)
             stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(time.time() + secs),
