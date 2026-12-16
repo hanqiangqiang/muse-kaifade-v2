@@ -133,7 +133,7 @@ d_mix={"lines":[{"text":"百万幸运抽奖 00:06:41后开奖","x":360,"y":900},
 assert ns3["find_cd"](d_mix)==587
 print("hh:mm:ss activity countdown excluded ok")
 assert "先点倒计时最长的图标" in src and "需1钻" in src
-assert "只第一次点粉丝团, 第二次必须点评论按钮" in src
+assert "每种任务只点一次" in src and "choose_join_btn" in src
 # 列表底部空转(2026-12-15): 读到暂时没有更多/上滑后同屏 -> 回顶部刷新, 不反复上滑
 assert "暂时没有更多" in src and "列表已到底，回顶部刷新重新查房" in src
 assert "sig == last_list_sig" in src
@@ -231,8 +231,9 @@ assert "到期重点房在列表最底行" in src
 print("bottom focus scroll tests ok")
 
 # 参加确认门回归(2026-12-15 10:47/11:06原始识图样本: 任务已完成等待开奖+加入购物粉丝团已达成)
-_jc_fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "join_confirmed")
-_jc_ns = {}; exec(compile(ast.Module([_jc_fn], []), "runner.py", "exec"), _jc_ns)
+_jc_fns = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("btn_kind", "panel_pending_tasks", "choose_join_btn", "join_confirmed")]
+_jc_ns = {"FAN_KEYS": ["加入粉丝团", "点亮粉丝团", "点亮粉丝灯牌", "点亮灯牌", "加入购物粉丝团"], "COMMENT_KEYS": ["一键发表评论", "去发表评论", "发送评论", "发表评论"]}
+exec(compile(ast.Module(_jc_fns, []), "runner.py", "exec"), _jc_ns)
 _jc = _jc_ns["join_confirmed"]
 _s1047 = "超级福袋 完成任务抽取奖品 福袋奖品（免费购）3.4万人成功参与/ 02:28 后开奖 iPhone17手 0元带走 共1份 ￥6799参考价值 任务已完成等待开奖 加入购物粉丝团 已达成 发送评论：澳版原装进口！保税仓直发！破价全 已达成 请勿离开直播间，否则会失去抽奖资格哦"
 _s1106 = "超级福袋 完成任务抽取奖品 福袋奖品（免费购）5.2万人成功参与／00：35 后开奖 iPhone17手 0元带走 共1份 ￥6799参考价值 任务已完成等待开奖 加入购物粉丝团 已达成 发送评论：什么？买一个还送一个正装？ 已达成 请勿离开直播间，否则会失去抽奖资格哦"
@@ -242,6 +243,20 @@ assert _jc("加入购物粉丝团 未达成", "加入购物粉丝团 未达成",
 assert _jc("任务已完成等待开奖 去发表评论", "任务已完成等待开奖 去发表评论", ["任务已完成等待开奖", "去发表评论"]) is False # 还有待办不确认
 assert "join_confirmed(txt2, full2, texts(d))" in src and '["参与抽奖", "去发表评论"] + FAN_KEYS' not in src
 print("join_confirmed regression ok (10:47/11:06 samples + fan-only counterexample)")
+# 参加后核验(2026-12-17用户重申): 每次点参加后关面板再点开核验; 待办补点; 不重复点已点过的
+assert "reopen_panel_verify(room, d)" in src and "再点开核验" in src
+assert "clicked_kinds" in _jp and "choose_join_btn(btn, clicked_kinds)" in _jp
+_pt = _jc_ns["panel_pending_tasks"]; _cb = _jc_ns["choose_join_btn"]
+assert _pt("加入购物粉丝团 已达成 发送评论：x 已达成", ["加入购物粉丝团", "发送评论：x"]) == []
+assert _pt("加入粉丝团 发送评论", ["加入粉丝团", "发送评论"]) == ["fan", "comment"]
+assert _pt("加入粉丝团 已达成 发送评论", ["加入粉丝团", "发送评论"]) == ["fan", "comment"]  # 已达成不够数保守待办
+_fan = {"text": "加入粉丝团", "x": 360, "y": 1400}; _com = {"text": "发送评论", "x": 360, "y": 1470}
+assert _cb([_fan, _com], set()) is _fan          # 首次粉丝团优先
+assert _cb([_fan, _com], {"fan"}) is _com        # 核验后补评论, 不重复粉丝团
+assert _cb([_fan], {"fan"}) is None              # 只剩已点过的粉丝团: 不重复点
+assert _cb([_com], {"comment"}) is None
+assert _jc("任务已完成等待开奖 加入粉丝团", "已参与 任务已完成等待开奖 加入粉丝团", ["加入粉丝团"]) is False  # 已参与但有待办不算确认
+print("reopen verify + pending tasks + no repeat click ok")
 
 
 # 写日志被占用不许崩进程(2026-12-15 15:13 PermissionError整进程退出停2分半)
