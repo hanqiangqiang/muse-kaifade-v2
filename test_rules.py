@@ -421,3 +421,9 @@ _wd_src = pathlib.Path(__file__).with_name("watchdog.py").read_text(encoding="ut
 assert 'ok_bridge = isinstance(h, dict) and "ok" in h' in _wd_src
 assert "attempt=heal_attempt_for(heals)" in _wd_src and "min(fails // 2, 2)" not in _wd_src
 print("channel heal attempt2 reachable + bridge alive probe ok (2026-12-15 22:36 sample)")
+
+# --- 三人房只读到一个图标误开红包页后换槽位 + panelfail清查房间隔(2026-12-17 01:06陈伯) ---
+assert "for c in ((144, 235), (229, 235), (59, 235)):" in src
+assert 'if r == "panelfail" and is_focus(name):' in src
+assert "visited_at.pop(room_key(name), None)" in src
+print("redpacket slot fallback + panelfail re-enter ok (2026-12-17 01:06 sample)")
