@@ -1228,16 +1228,77 @@ JOIN_KEYS = ["一键发表评论", "加入购物粉丝团并关注主播", "加�
              "一键参与", "参与抽奖", "立即参与", "加入粉丝团", "点亮粉丝灯牌",
              "点亮粉丝团", "加入粉丝团并点亮", "点亮灯牌", "点亮粉丝团灯牌"]
 FAN_KEYS = ["加入粉丝团", "点亮粉丝团", "点亮粉丝灯牌", "点亮灯牌", "加入购物粉丝团"]
+
+COMMENT_KEYS = ["一键发表评论", "去发表评论", "发送评论", "发表评论"]
+def btn_kind(text):
+    if any(k in text for k in FAN_KEYS): return "fan"
+    if any(k in text for k in COMMENT_KEYS): return "comment"
+    return "other"
+def panel_pending_tasks(panel_txt, line_texts):
+    """核验面板待办(纯函数): 粉丝团/评论按钮还在且未见已达成才算待办。
+    2026-12-15样本"加入购物粉丝团 已达成/发送评论:.. 已达成"不是待办;
+    已达成个数少于任务个数时保守记待办, 靠clicked_kinds只补没点过的那种。"""
+    txt = panel_txt or ""
+    tasks = []
+    if any(any(k in t for k in FAN_KEYS) for t in line_texts): tasks.append("fan")
+    if any(any(k in t for k in COMMENT_KEYS) for t in line_texts): tasks.append("comment")
+    if "fan" in tasks and any(k in txt for k in ("已加入粉丝团", "已点亮", "粉丝团任务已完成")):
+        tasks.remove("fan")
+    if tasks and txt.count("已达成") >= len(tasks):
+        tasks = []
+    if any("参与抽奖" in t for t in line_texts):
+        tasks.append("other")
+    return tasks
+def choose_join_btn(btn, clicked_kinds):
+    """选参加按钮(纯函数): 首次粉丝团优先; 之后只点没点过的任务种类,
+    只剩已点过的粉丝团/评论按钮时返回None, 禁止重复点充当参加
+    (2026-12-16陈伯23:04/旭旭宝宝23:32只点粉丝团、评论未完成)。"""
+    if not btn: return None
+    groups = {k: [l for l in btn if btn_kind(l["text"]) == k] for k in ("fan", "comment", "other")}
+    order = ("fan", "comment", "other") if not clicked_kinds else ("comment", "fan", "other")
+    for k in order:
+        if groups[k] and k not in clicked_kinds:
+            return max(groups[k], key=lambda l: l["y"])
+    return None
+def reopen_panel_verify(room, d):
+    """参加后核验(2026-12-17用户重申): 每次点参加后必须再点开福袋核验,
+    不是只读还开着的面板。先关面板(OCR到的面板X, 无X点图标收起),
+    再点图标重开读状态; 重开失败回退参加后读屏并记明, 不盲点。"""
+    t0 = time.time()
+    xs = [l for l in d.get("lines", []) if l["text"].strip() in ("X", "x", "×")
+          and l["x"] > 550 and l["y"] > 300]
+    hits = icon_hits(d)
+    if xs:
+        x = max(xs, key=lambda l: l["y"]); tap(x["x"], x["y"])
+    elif hits:
+        cx, cy = icon_candidates(hits)[0]; tap(cx, cy)
+    else:
+        d2 = ocr()
+        alog(room, "确认", f"再点开核验: 未定位到面板X/图标, 强制重读状态：{panel(d2)[0][:200]}", t0)
+        return d2
+    time.sleep(2); d2 = ocr_safe()
+    if d2 is None:
+        alog(room, "确认", "再点开核验: 关面板后读屏失败, 回退参加后读屏", t0)
+        return d
+    if any(k in panel(d2)[0] for k in ("超级福袋", "福袋奖品", "任务已完成", "等待开奖")):
+        alog(room, "确认", f"再点开核验: 面板未关掉, 强制重读状态：{panel(d2)[0][:200]}", t0)
+        return d2
+    hits2 = icon_hits(d2)
+    d_open = open_panel(room, hits2) if hits2 else None
+    if d_open is not None:
+        alog(room, "确认", f"再点开核验读到：{panel(d_open)[0][:240]}", t0)
+        return d_open
+    alog(room, "确认", "再点开核验: 重开面板失败, 回退参加后读屏, 状态不明冻结不盲点", t0)
+    return d
 def join_confirmed(panel_txt, full_txt, line_texts):
     """参加确认门(纯函数可单测): 只看任务已完成/等待开奖/任务完成且无参与抽奖/去发表评论等待办。
     粉丝团按钮存在本身不再否决已完成状态: 2026-12-15 10:47彩虹夫妇/11:06潮爸老刘两轮
     页面已读到"任务已完成等待开奖"+"加入购物粉丝团 已达成", 旧门把FAN_KEYS当未完成标志误记未确认。
     参加流程里该点的加入粉丝团照常先点(上方attempt逻辑不变), 这里只改确认判定。"""
-    if "已参与" in full_txt or "参与成功" in full_txt:
+    if ("已参与" in full_txt or "参与成功" in full_txt) and not panel_pending_tasks(panel_txt, line_texts):
         return True
     done = any(k in panel_txt for k in ("任务已完成", "等待开奖", "任务完成"))
-    pending = any(any(k in t for k in ("参与抽奖", "去发表评论")) for t in line_texts)
-    return done and not pending
+    return done and not panel_pending_tasks(panel_txt, line_texts)
 def is_redpacket(room): return any(r in room for r in REDPACKET)
 def focus_window():
     h = now_dt().hour
@@ -1281,7 +1342,8 @@ def anchored_secs(secs2, anchor_draw, now, tol=45):
 
 def join_panel(room, d, secs, prize):
     clicked_draw = None
-    for attempt in range(2):  # 首次点后两读确认; 第二次只在面板明确未完成才点, 状态不明冻结不盲重
+    clicked_kinds = set()
+    for attempt in range(3):  # 点参加->再点开核验->有待办补点->再核验; 状态不明冻结不盲重
         alog(room, "参加决策", f"第{attempt+1}次 剩余{secs}秒 决策={join_decision(secs, CFG['join_at_s'], CFG['return_lead_s'])} join_at={CFG['join_at_s']} return_lead={CFG['return_lead_s']}", countdown_s=secs, prize=prize)
         if attempt > 0 and secs and secs > CFG["join_at_s"]:
             # 面板已翻到下一轮(剩余>180): 绝不再点, 否则未确认会锁房9分钟(08:20实测550秒)
@@ -1296,30 +1358,30 @@ def join_panel(room, d, secs, prize):
                                          "join_remaining": None, "result": res, "confirmed": False})
             return False
         btn = find(d, JOIN_KEYS)
+        # 评论按钮常写"发送评论"不在JOIN_KEYS里: 底部评论行一并纳入候选,
+        # 否则面板只有粉丝团按钮被读到, 第二次又点粉丝团(陈伯/旭旭宝宝实测)
+        for l in d.get("lines", []):
+            if l["y"] > 1100 and "评论" in l["text"] and l not in btn:
+                btn.append(l)
         if attempt > 0 and clicked_draw and not btn:
             alog(room, "参加", "首次已点状态不明, 冻结不盲重, 留房守到开奖")
             res = stay(room, clicked_draw, prize)
             stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
                                      "join_remaining": None, "result": res, "confirmed": False})
             return False
-        if not btn:
-            # OCR 常把“一键发表评论”读花（如“键发丰评论”）：底部含评论字样的行即按钮
-            btn = [l for l in d.get("lines", []) if l["y"] > 1300 and "评论" in l["text"]
-                   and "发送评论" not in l["text"]]
         if not btn and "福袋任务" in panel(d)[0]:
             btn = [{"text": "底部参加按钮(已知坐标)", "x": 360, "y": 1470}]
-        # 粉丝团任务优先(2026-12-13 22:09用户定:陈泽/旭旭宝宝/陈伯要点亮粉丝团就点亮)
-        # 但只第一次点粉丝团, 第二次必须点评论按钮: 陈伯实测(2026-12-14 23:12)
-        # 两次都点加入粉丝团, 发送评论条件一直未达成, 参加未确认守了个寂寞。
-        if btn:
-            fan = [l for l in btn if any(k in l["text"] for k in FAN_KEYS)]
-            nonfan = [l for l in btn if not any(k in l["text"] for k in FAN_KEYS)]
-            if attempt == 0 and fan:
-                btn = [max(fan, key=lambda l: l["y"])]
-            elif nonfan:
-                btn = [max(nonfan, key=lambda l: l["y"])]
-            else:
-                btn = [max(btn, key=lambda l: l["y"])]
+        # 粉丝团任务优先(2026-12-13 22:09用户定), 但每种任务只点一次:
+        # 核验后只剩已点过的按钮就不重复点, 状态不明守房(choose_join_btn)
+        chosen = choose_join_btn(btn, clicked_kinds)
+        if btn and chosen is None:
+            alog(room, "参加", f"核验后只剩已点过的{sorted(clicked_kinds)}按钮, 不重复点, 状态不明留房守到开奖")
+            if clicked_draw:
+                res = stay(room, clicked_draw, prize)
+                stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
+                                         "join_remaining": None, "result": res, "confirmed": False})
+            return False
+        btn = [chosen] if chosen else []
         if not btn:
             if clicked_draw:
                 alog(room, "参加", "已点参加未确认、面板无按钮，状态不明，留房守到开奖不退房")
@@ -1337,13 +1399,13 @@ def join_panel(room, d, secs, prize):
         t0 = time.time(); delay = random.uniform(2, 4); time.sleep(delay)
         clicked_draw = time.time() + secs
         save_possibly_joined(room, prize, clicked_draw)  # 点击前先落盘, 崩溃重启不丢
-        tap(btn[0]["x"], btn[0]["y"])
+        tap(btn[0]["x"], btn[0]["y"]); clicked_kinds.add(btn_kind(btn[0]["text"]))
         alog(room, "参加", f"第{attempt+1}次延迟{delay:.1f}秒点{btn[0]['text']}({btn[0]['x']},{btn[0]['y']})参加时剩余约{secs}秒",
              t0, tap={"x": btn[0]["x"], "y": btn[0]["y"]}, countdown_s=secs, prize=prize)
         time.sleep(3); d = ocr(); txt2, _ = panel(d)
         # 去发表评论形态(陈伯实测): 点按钮弹出评论框(预设"点点关注"), 还要点发送才算参加
         snd = [l for l in d.get("lines", []) if l["text"].strip() == "发送"]
-        if snd and "去发表评论" in btn[0]["text"]:
+        if snd and btn_kind(btn[0]["text"]) == "comment":
             tap(snd[0]["x"], snd[0]["y"]); time.sleep(3); d = ocr(); txt2, _ = panel(d)
             alog(room, "参加", f"去发表评论后点发送({snd[0]['x']},{snd[0]['y']})")
         # diamond confirm dialog: <=1 pay, >1 stop
@@ -1359,13 +1421,8 @@ def join_panel(room, d, secs, prize):
             if cbtn:
                 tap(cbtn[0]["x"], cbtn[0]["y"]); time.sleep(3); d = ocr(); txt2, _ = panel(d)
                 alog(room, "参加", f"付费{dm}钻石已确认")
-        if "任务已完成" not in txt2 and "等待开奖" not in txt2 and "一键发表评论" not in txt2:
-            hits = icon_hits(d)
-            d_open = open_panel(room, hits) if hits else None
-            if d_open is not None:
-                d = d_open
-            txt2, _ = panel(d)
-            alog(room, "确认", "再点开图标复核(点一次读状态/误开券换边)", tap=None)
+        # 每次点参加后必须再点开福袋核验(2026-12-17用户重申), 面板开着也要关掉重开
+        d = reopen_panel_verify(room, d); txt2, _ = panel(d)
         secs2 = find_cd(d)
         secs, cd_bad = anchored_secs(secs2, clicked_draw, time.time())
         if cd_bad:
@@ -1390,7 +1447,7 @@ def join_panel(room, d, secs, prize):
             alog(room, "轮次汇总", f"{prize} 开奖{iso(draw_epoch)} 参加时剩余{secs}秒 结果:{res}",
                  prize=prize, draw_at=iso(draw_epoch), countdown_s=secs)
             return True
-        alog(room, "确认", f"第{attempt+1}次参加未确认(全屏)：{full2[:300]}")
+        alog(room, "确认", f"第{attempt+1}次再点开核验未确认, 待办{panel_pending_tasks(txt2, texts(d))}(全屏)：{full2[:300]}")
         if secs and secs < 20: break
     if "陈泽" in room and secs and secs > 40:
         # 陈泽一键评论失灵可手动输入评论(用户规则, 其余房不手动输入)
