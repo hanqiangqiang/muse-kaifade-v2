@@ -1086,14 +1086,16 @@ def diamond_fee(txt):
     return int(m.group(1)) if m else None
 
 def find_cd(d):
-    """倒计时只认 MM:SS后开奖/倒计时；价格数字不当倒计时"""
+    """倒计时只认 MM:SS后开奖/倒计时；价格数字不当倒计时。
+    HH:MM:SS后开奖(2026-12-17 00:45陈伯锦囊00:06:41后开奖)是活动倒计时,
+    不得截取MM:SS当福袋倒计时, 故冒号前不许再有数字或冒号。"""
     txt, _ = panel(d)
     # 旭旭宝宝会员红包实测(2026-12-15 21:07): "2分31秒后开奖"形态, MM:SS正则读不到被跳过
     m = re.search(r"(\d{1,2})\s*分\s*(\d{1,2})\s*秒\s*后\s*开奖", txt)
     if m:
         v = int(m.group(1)) * 60 + int(m.group(2))
         if 0 < v <= 1200: return v
-    m = re.search(r"(?<!\d)(\d{1,2})\s*[:：]\s*(\d{2})\s*(?:后开奖|倒计时)", txt)
+    m = re.search(r"(?<![\d:：])(\d{1,2})\s*[:：]\s*(\d{2})\s*(?:后开奖|倒计时)", txt)
     if m:
         v = int(m.group(1)) * 60 + int(m.group(2))
         if 0 < v <= 1200: return v
@@ -1102,7 +1104,7 @@ def find_cd(d):
     # 且有MM:SS时认该MM:SS, 图标区/聊天区的时间不算。
     low = " ".join(l["text"] for l in d.get("lines", []) if l["y"] > 700)
     if "倒计时" in low:
-        m = re.search(r"(?<!\d)(\d{1,2})\s*[:：]\s*(\d{2})(?!\d)", low)
+        m = re.search(r"(?<![\d:：])(\d{1,2})\s*[:：]\s*(\d{2})(?!\d)", low)
         if m:
             v = int(m.group(1)) * 60 + int(m.group(2))
             if 0 < v <= 1200: return v

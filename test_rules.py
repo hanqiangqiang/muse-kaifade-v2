@@ -123,6 +123,12 @@ d_chenbo = {"lines": [{"text": "08:40", "x": 120, "y": 942}, {"text": "价值264
                       {"text": "1个福袋", "x": 617, "y": 983}, {"text": "倒计时", "x": 96, "y": 992}]}
 assert ns3["find_cd"](d_chenbo) == 520
 print("chenbo panel ok")
+# HH:MM:SS活动倒计时不得截MM:SS(2026-12-17 00:45陈伯锦囊00:06:41后开奖误记00:52队列)
+d_act={"lines":[{"text":"百万幸运抽奖 00:06:41后开奖","x":360,"y":900}]}
+assert ns3["find_cd"](d_act) is None
+d_mix={"lines":[{"text":"百万幸运抽奖 00:06:41后开奖","x":360,"y":900},{"text":"09:47后开奖","x":360,"y":950}]}
+assert ns3["find_cd"](d_mix)==587
+print("hh:mm:ss activity countdown excluded ok")
 assert "先点倒计时最长的图标" in src and "需1钻" in src
 assert "只第一次点粉丝团, 第二次必须点评论按钮" in src
 # 列表底部空转(2026-12-15): 读到暂时没有更多/上滑后同屏 -> 回顶部刷新, 不反复上滑
