@@ -1920,7 +1920,11 @@ def main():
                     swipe(360, 1200, 360, 500); time.sleep(3); swipes += 1; continue
                 if queue:
                     wait_s = max(0, min(60, queue[0]["draw"] - time.time() - CFG["return_lead_s"]))
-                    alog("列表页", "查房", f"无新房间，队列下一轮{queue_str()}，等{wait_s:.0f}秒")
+                    alog("列表页", "查房", f"无新房间，队列下一轮{queue_str()}，回顶部等{wait_s:.0f}秒")
+                    # 等队列前先回顶部再清swipes(2026-12-16小米实测: 只清计数不回顶,
+                    # 每等60秒再上滑一屏, 越翻越深进服装店区, 返房前还要花约40秒爬回顶部)
+                    scroll_to_top()
+                    wait_s = max(0, min(60, queue[0]["draw"] - time.time() - CFG["return_lead_s"]))
                     time.sleep(wait_s + 1); swipes = 0
                     navigate_to_list(); continue
                 alog("列表页", "查房", "无新房间，回顶部等30秒刷新")
