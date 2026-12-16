@@ -1912,7 +1912,9 @@ def main():
                     alog("列表页", "查房", "列表已到底，回顶部刷新重新查房")
                     scroll_to_top(); swipe(360, 500, 360, 1300); time.sleep(5)
                     swipes = 0; last_list_sig = None; continue
-                if swipes < 6:
+                if swipes < 1:
+                    # 小米关注主播在顶部2屏, 再往下是推荐服装店(2026-12-16实测),
+                    # 只上滑1屏, 不翻进推荐区浪费约45秒/轮
                     last_list_sig = sig
                     alog("列表页", "查房", "本屏无新房间，上滑查更多")
                     swipe(360, 1200, 360, 500); time.sleep(3); swipes += 1; continue
