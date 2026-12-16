@@ -108,3 +108,26 @@ r.ocr = lambda: douyin
 r.ocr_safe = lambda: douyin
 assert r.browse_one() is True and len(saved) == 1, saved
 print("BROWSE TESTS PASS")
+
+# --- 等图标途中息屏唤醒桩测(2026-12-16) ---
+# A) 连续空2次+息屏: 唤醒一次
+wakes=[]
+r.screen_state=lambda:"asleep"
+r.ensure_screen_awake=lambda room="x": wakes.append(room) or True
+r.ocr_safe=lambda:{"lines":[{"text":"正在直播","x":1,"y":1}]}
+assert r.maybe_wake_in_wait("房",2,0)==(1,False) and wakes==["房"]
+# B) 亮屏: 不唤醒
+wakes.clear(); r.screen_state=lambda:"awake"
+assert r.maybe_wake_in_wait("房",5,0)==(0,False) and wakes==[]
+# C) 空1次不查不唤醒; 状态读不到不唤醒
+assert r.maybe_wake_in_wait("房",1,0)==(0,False)
+r.screen_state=lambda:None
+assert r.maybe_wake_in_wait("房",3,0)==(0,False) and wakes==[]
+# D) 唤醒后锁屏: lock_stop
+r.screen_state=lambda:"asleep"
+r.ocr_safe=lambda:{"lines":[{"text":"输入密码","x":1,"y":1}]}
+assert r.maybe_wake_in_wait("房",2,0)==(1,True)
+# E) 已唤醒2次: 不再唤醒防死循环
+wakes.clear()
+assert r.maybe_wake_in_wait("房",9,2)==(2,False) and wakes==[]
+print("WAIT WAKE TESTS PASS")

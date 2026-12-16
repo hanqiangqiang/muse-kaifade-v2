@@ -840,17 +840,42 @@ def page_stable(d):
     txt = " ".join(texts(d))
     if any(k in txt for k in ("加载中", "正在加载", "网络异常", "点击重试")): return False
     return any(k in txt for k in ("关注", "粉丝", "直播", "评论", "说点什么", "购物", "福袋", "红包"))
+def maybe_wake_in_wait(room, empty_streak, wake_tries):
+    """等图标途中息屏唤醒(2026-12-16四家审查唯一证据硬小改): 连续2次读屏空/超时
+    才查息屏, 确认息屏才唤醒, 亮屏绝不按键; 每轮等图标最多唤醒2次防死循环。
+    返回 (wake_tries, lock_stop): lock_stop=True表示唤醒后锁屏密码页, 停手退出等待。"""
+    if empty_streak < 2 or wake_tries >= 2:
+        return wake_tries, False
+    if screen_state() != "asleep":
+        return wake_tries, False
+    wake_tries += 1
+    alog(room, "等图标", f"途中连续{empty_streak}次读屏空且确认息屏, 立刻唤醒(第{wake_tries}次)", time.time())
+    ensure_screen_awake(room)
+    d = ocr_safe()
+    if is_lock_screen(d):
+        alog(room, "等图标", "唤醒后锁屏密码页, 停手不输入密码, 退出等图标", time.time())
+        return wake_tries, True
+    return wake_tries, False
+
 def wait_icon(room, wait=30):
     """返回 (hits, d, meta): meta含icon_first_seen_s(首次可见秒数, 供50次样本校准)、
     complete(完整观察且页面稳定, 无图标才可计数)、ui_unresolved(页面未加载完整)。"""
-    ensure_screen_awake(room)  # 进房前息屏先唤醒, 防空画面等满窗口误判无图标
+    ensure_screen_awake(room)
     t0 = time.time(); last_d = None; stable_reads = 0
+    empty_streak = 0; wake_tries = 0
     while time.time() - t0 < wait:
         d = ocr_safe()
-        if d is None:
-            # 盲点取消(四家P0): 读屏超时不点任何坐标, 等待重试, 状态不明不猜
-            alog(room, "等图标", "读屏超时，不盲点，等待重试", t0)
-            time.sleep(3); continue
+        if d is None or not d.get("lines"):
+            empty_streak += 1
+            if d is None:
+                alog(room, "等图标", "读屏超时，不盲点，等待重试", t0)
+            wake_tries, lock_stop = maybe_wake_in_wait(room, empty_streak, wake_tries)
+            if lock_stop:
+                return None, last_d, {"icon_first_seen_s": None, "complete": False, "ui_unresolved": True}
+            if wake_tries and empty_streak >= 2:
+                empty_streak = 0
+            time.sleep(3 if d is None else 0.5); continue
+        empty_streak = 0
         last_d = d
         if page_stable(d): stable_reads += 1
         if popup_kind(" ".join(texts(d))):
