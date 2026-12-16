@@ -245,7 +245,7 @@ assert "join_confirmed(txt2, full2, texts(d))" in src and '["参与抽奖", "去
 print("join_confirmed regression ok (10:47/11:06 samples + fan-only counterexample)")
 # 参加后核验(2026-12-17用户重申): 每次点参加后关面板再点开核验; 待办补点; 不重复点已点过的
 assert "reopen_panel_verify(room, d)" in src and "再点开核验" in src
-assert "clicked_kinds" in _jp and "choose_join_btn(btn, clicked_kinds)" in _jp
+assert "clicked_kinds" in _jp and "choose_join_btn(btn, clicked_kinds, secs)" in _jp
 _pt = _jc_ns["panel_pending_tasks"]; _cb = _jc_ns["choose_join_btn"]
 assert _pt("加入购物粉丝团 已达成 发送评论：x 已达成", ["加入购物粉丝团", "发送评论：x"]) == []
 assert _pt("加入粉丝团 发送评论", ["加入粉丝团", "发送评论"]) == ["fan", "comment"]
@@ -257,6 +257,18 @@ assert _cb([_fan], {"fan"}) is None              # 只剩已点过的粉丝团: 
 assert _cb([_com], {"comment"}) is None
 assert _jc("任务已完成等待开奖 加入粉丝团", "已参与 任务已完成等待开奖 加入粉丝团", ["加入粉丝团"]) is False  # 已参与但有待办不算确认
 print("reopen verify + pending tasks + no repeat click ok")
+# 三人会员面板核验(2026-12-17用户强调旭旭宝宝/陈泽/陈伯也要核验; 昨晚真实面板文字回放)
+_trio = ["福袋 106314人已参加", "参与条件", "发送评论：点点关注 未达成", "点亮粉丝团 未达成", "去发表评论"]
+assert _pt(" ".join(_trio), _trio) == ["fan", "comment"]
+assert _jc(" ".join(_trio), " ".join(_trio), _trio) is False
+_trio_done = ["福袋 106314人已参加", "参与条件", "发送评论：点点关注 已达成", "点亮粉丝团 已达成", "去发表评论"]
+assert _jc(" ".join(_trio_done), " ".join(_trio_done), _trio_done) is True
+_trio_half = ["参与条件", "发送评论：点点关注 已达成", "加入粉丝团 未达成", "去发表评论"]
+assert _jc(" ".join(_trio_half), " ".join(_trio_half), _trio_half) is False
+assert _cb([_fan, _com], set(), 35) is _com   # 剩余<70秒评论优先(陈伯23:04)
+assert _cb([_fan, _com], set(), 177) is _fan  # 时间够粉丝团优先
+assert "LAST_PANEL_SLOT" in src and "prefer_slot=LAST_PANEL_SLOT" in src  # 核验关/重开同一槽位
+print("trio member panel verify ok")
 
 
 # 写日志被占用不许崩进程(2026-12-15 15:13 PermissionError整进程退出停2分半)
