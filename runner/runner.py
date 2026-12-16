@@ -828,9 +828,26 @@ def is_login_page(d):
     return "登录后，体验完整功能" in tx or ("请输入手机号" in tx and "验证并登录" in tx)
 
 _nav_fail_streak = [0]
+def _navigate_once_safe():
+    # 2026-12-17 02:38实测: 空列表等60秒后navigate_to_list里ocr 502未捕获,
+    # runner直接崩溃退出, 靠watchdog 121秒后拉起。回列表通道异常只记日志+重连,
+    # 返回None交主循环继续, 绝不因一次识图502退出。
+    try:
+        return _navigate_once()
+    except Exception as e:
+        alog("列表页", "执行异常", f"回列表识图/通道异常,不退出主循环: {e}")
+        try:
+            h = health(); clog("health_after_ocr_fail", str(h))
+            if not h.get("ok"):
+                adb_reconnect()
+        except Exception:
+            pass
+        time.sleep(5)
+        return None
+
 def navigate_to_list():
     while True:
-        d = _navigate_once()
+        d = _navigate_once_safe()
         while d is not None and is_login_page(d):
             _nav_fail_streak[0] = 0
             alog("列表页", "等待登录", "抖音已退出登录,停在手机号登录页;不点按不按返回键不强停,等用户在华为手机上重新登录,45秒后只读屏复查")
@@ -838,7 +855,7 @@ def navigate_to_list():
             d = ocr_safe()
             if d is not None and not is_login_page(d):
                 alog("列表页", "等待登录", "已离开登录页,恢复回直播列表")
-                d = _navigate_once()
+                d = _navigate_once_safe()
         while d is not None and is_lock_screen(d):
             _nav_fail_streak[0] = 0
             alog("列表页", "等待解锁", "锁屏密码页,停下不输入密码/PIN不乱滑,等用户在华为手机上解锁,45秒后只读屏复查")
@@ -846,7 +863,7 @@ def navigate_to_list():
             d = ocr_safe()
             if d is not None and not is_lock_screen(d):
                 alog("列表页", "等待解锁", "已离开锁屏页,恢复回直播列表")
-                d = _navigate_once()
+                d = _navigate_once_safe()
         if d is not None:
             _nav_fail_streak[0] = 0
             return d
