@@ -1034,6 +1034,13 @@ def open_panel(room, hit):
             c = (h["x"], h["y"] - 38)
             if all(abs(c[0] - u[0]) >= 40 for u in cands):
                 cands.append(c)
+        # 三人房三图标槽位已多次OCR实测(x=59/144/229,y=235); 只读到一个倒计时时
+        # 误开红包页后必须还能换其他槽位(2026-12-17 01:06/01:08陈伯只读到x=59,
+        # 误开会员红包页后无候选panelfail, 又被120秒查房间隔挡住, 丢轮)。
+        # 仅限已确认在三人房内、且排在OCR最长倒计时之后, 不是未知页面盲点。
+        for c in ((144, 235), (229, 235), (59, 235)):
+            if all(abs(c[0] - u[0]) >= 40 for u in cands):
+                cands.append(c)
     else:
         cands = icon_candidates(hits)
     tried = []
@@ -2009,6 +2016,10 @@ def main():
             try:
                 r = check_room(name, ax, ay)
                 alog(name, "查房结果", r)
+                if r == "panelfail" and is_focus(name):
+                    # 重点房福袋页没打开不是查完了: 清120秒查房间隔立刻重进,
+                    # 否则图标倒计时<2分钟时整轮被间隔挡掉(2026-12-17 01:07陈伯实测)
+                    visited_at.pop(room_key(name), None)
             except Exception as e:
                 alog(name, "执行异常", f"{e}\n{traceback.format_exc()[-500:]}")
                 try: navigate_to_list()
