@@ -37,7 +37,8 @@ assert len(coord.import_peer_queue(rk, [], p, now)) == 1
 # 查房去重/刷视频错开
 assert coord.peer_recently_checked(rk, "琦儿", peer(recent={"琦儿": now - 30}), now)
 assert not coord.peer_recently_checked(rk, "琦儿", peer(recent={"琦儿": now - 300}), now)
-assert coord.browse_stagger(peer(browse=now + 300), now, now) == now + 1200
+assert coord.browse_stagger(peer(browse=now + 120), now, now) == now + 420
+assert coord.browse_stagger(peer(browse=now + 590), now, now) is None  # 2026-12-17 regression: 10min apart already staggered, must not defer past 70min cap
 assert coord.browse_stagger(peer(browse=now + 300), now, now - 1800) is None
 # shared batch imported once only: missed/removed entry must not be re-imported (2026-12-16 tight loop)
 seen = set()
