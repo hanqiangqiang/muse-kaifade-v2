@@ -39,4 +39,10 @@ assert coord.peer_recently_checked(rk, "琦儿", peer(recent={"琦儿": now - 30
 assert not coord.peer_recently_checked(rk, "琦儿", peer(recent={"琦儿": now - 300}), now)
 assert coord.browse_stagger(peer(browse=now + 300), now, now) == now + 1200
 assert coord.browse_stagger(peer(browse=now + 300), now, now - 1800) is None
+# shared batch imported once only: missed/removed entry must not be re-imported (2026-12-16 tight loop)
+seen = set()
+p = peer(queue=[{"room": "roomA", "prize": "iPhone17", "draw": now + 400}])
+assert len(coord.import_peer_queue(rk, [], p, now, seen=seen)) == 1
+assert coord.import_peer_queue(rk, [], p, now, seen=seen) == []
+assert coord.import_peer_queue(rk, [], p, now + 300, seen=seen) == []
 print("coord tests all pass")

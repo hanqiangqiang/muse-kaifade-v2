@@ -112,7 +112,7 @@ def decide(room_key, room, prize, draw, my_queue, peer, now):
             return "redirect_near", f"对方发现更近iPhone/MacBook轮{q.get('room')}早{int(draw-q['draw'])}秒, 两台都去近的, 本轮记队列", q
     return "join", "无协同冲突", None
 
-def import_peer_queue(room_key, my_queue, peer, now, takeover=False):
+def import_peer_queue(room_key, my_queue, peer, now, takeover=False, seen=None):
     """共享发现/离线接管: 返回应导入的对方队列条目(去重)。"""
     if not peer:
         return []
@@ -122,11 +122,16 @@ def import_peer_queue(room_key, my_queue, peer, now, takeover=False):
     for q in peer.get("queue", []):
         if q.get("draw", 0) <= now + (60 if takeover else 20):
             continue
+        batch = (room_key(q.get("room", "")), int(q["draw"]))
+        if seen is not None and batch in seen:
+            continue  # already imported/handled once; re-import after miss caused 2026-12-16 tight loop
         if any(room_key(m.get("room", "")) == room_key(q.get("room", ""))
                and abs(m.get("draw", 0) - q["draw"]) < 90 for m in my_queue):
             continue
         out.append({"room": q.get("room"), "prize": q.get("prize"), "draw": q["draw"],
                     "found_at": q.get("found_at"), "shared_from": "peer_takeover" if takeover else "peer"})
+        if seen is not None:
+            seen.add(batch)
     return out
 
 def peer_recently_checked(room_key, room, peer, now, within=120):
