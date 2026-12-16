@@ -1135,7 +1135,7 @@ def find_cd(d):
     if m:
         v = int(m.group(1)) * 60 + int(m.group(2))
         if 0 < v <= 1200: return v
-    m = re.search(r"(?<!\d)(\d{1,2})\s*[:：]\s*(\d{2})\s*(?:后开奖|倒计时)", txt)
+    m = re.search(r"(?<![\d:：])(\d{1,2})\s*[:：]\s*(\d{2})\s*(?:后开奖|倒计时)", txt)
     if m:
         v = int(m.group(1)) * 60 + int(m.group(2))
         if 0 < v <= 1200: return v
@@ -1144,7 +1144,7 @@ def find_cd(d):
     # 且有MM:SS时认该MM:SS, 图标区/聊天区的时间不算。
     low = " ".join(l["text"] for l in d.get("lines", []) if l["y"] > 700)
     if "倒计时" in low:
-        m = re.search(r"(?<!\d)(\d{1,2})\s*[:：]\s*(\d{2})(?!\d)", low)
+        m = re.search(r"(?<![\d:：])(\d{1,2})\s*[:：]\s*(\d{2})(?!\d)", low)
         if m:
             v = int(m.group(1)) * 60 + int(m.group(2))
             if 0 < v <= 1200: return v
