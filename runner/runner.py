@@ -1531,7 +1531,7 @@ def scroll_to_top(deadline=None):
     for i in range(10):
         if deadline is not None and time.time() > deadline: break
         rooms, d = list_rooms()
-        if any(l["text"] == "直播中" and l["y"] < 450 for l in d.get("lines", [])):
+        if any("直播中" in l["text"] and l["y"] < 450 and l["x"] < 220 for l in d.get("lines", [])):  # OCR实测读成山直播中
             return rooms, d
         sig = tuple(r[0] for r in rooms)
         if sig == last_sig:
