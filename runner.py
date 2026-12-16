@@ -1835,6 +1835,19 @@ def main():
                     time.sleep(10)
                 continue
             if any("你关注的人暂未开播" in t for t in texts(d)):
+                # 空列表也不能绕过三人翻屏(2026-12-17 01:20翻屏后01:24列表变空,
+                # 旧分支在翻屏检查前continue, 22-02每15分钟翻屏被无限推迟):
+                # 到期先翻4屏核实不是空页卡住/三人在下面, 再等刷新
+                if trio_scan_due(now_dt().hour, last_trio_scan, time.time(),
+                                   queue[0]["draw"] if queue else None):
+                    last_trio_scan = time.time()
+                    try:
+                        scan_for_trio()
+                    except Exception as e:
+                        alog("列表页", "执行异常", f"空列表翻屏找三人异常 {e}\n{traceback.format_exc()[-500:]}")
+                        try: navigate_to_list()
+                        except Exception: pass
+                    continue
                 alog("列表页", "查房", "正在直播列表为空，等60秒刷新")
                 time.sleep(60); navigate_to_list(); continue
             if not is_live_list(d):

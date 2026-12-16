@@ -427,3 +427,6 @@ assert "for c in ((144, 235), (229, 235), (59, 235)):" in src
 assert 'if r == "panelfail" and is_focus(name):' in src
 assert "visited_at.pop(room_key(name), None)" in src
 print("redpacket slot fallback + panelfail re-enter ok (2026-12-17 01:06 sample)")
+
+# 空列表不绕过三人翻屏(2026-12-17心跳: 空分支须先查trio_scan_due再continue)
+assert "空列表翻屏找三人异常" in src and src.index("空列表翻屏找三人异常") < src.index("正在直播列表为空")
