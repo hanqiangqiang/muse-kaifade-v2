@@ -20,12 +20,16 @@ PAY_KEYS = ["立即支付", "放弃支付", "继续支付", "实付", "收银台
             "找亲友帮忙付", "立即抢购", "确定放弃最佳优惠"]
 ABANDON_KEYS = ["放弃支付", "确定放弃", "放弃优惠"]
 PKG = "com.ss.android.ugc.aweme"
-VERSION = "graded-v11-channel-heal-attempt2-bridge-alive-20261215"
+VERSION = "graded-v12-xiaomi-display-restore-20261216"
 import sys as _sys; _sys.path.insert(0, RUNNER_DIR)
 try:
     from device_lock import DeviceLock, read_lock, guard_block, pid_alive
 except Exception:
     DeviceLock = None
+try:
+    import display_profile
+except Exception:
+    display_profile = None
 def in_active_window(now=None, browse_age_s=None, guard=False):
     """Active = golden drawing window (08:00-15:00, 20:00-01:30),
     browse session (browse log advanced within 10 min), or guarding a
@@ -155,18 +159,71 @@ def stop_is_stale():
     own the phone, so the stop file must not block drawing forever."""
     return os.path.exists(os.path.join(STATE_DIR, "stop")) and browse_task_disabled()
 def adb_device_ok():
+    """拉起前四条件全查(家里WiFi+充电+没人用+adb连通), 与runner共用判定。"""
+    if display_profile is None:
+        clog("xiaomi_gate", "display_profile模块缺失不启动"); return False
     try:
-        subprocess.run([r"C:\platform-tools\adb.exe","connect","192.168.31.200:5555"],capture_output=True,timeout=10)
-        r=subprocess.run([r"C:\platform-tools\adb.exe","-s","192.168.31.200:5555","get-state"],capture_output=True,timeout=10)
-        if r.stdout.decode("utf-8","ignore").strip()!="device": return False
-        adb=r"C:\platform-tools\adb.exe"; dev="192.168.31.200:5555"
-        w=subprocess.run([adb,"-s",dev,"shell","dumpsys wifi | grep -m1 -E 'mWifiInfo|SSID:'"],capture_output=True,timeout=15).stdout.decode("utf-8","ignore")
-        if "Younger" not in w: clog("xiaomi_gate",f"不在家里WiFi不启动 {w.strip()[:80]}"); return False
-        b=subprocess.run([adb,"-s",dev,"shell","dumpsys battery | grep -E 'AC powered|USB powered'"],capture_output=True,timeout=15).stdout.decode("utf-8","ignore")
-        if "true" not in b: clog("xiaomi_gate","未充电不启动"); return False
-        return True
+        subprocess.run([r"C:\platform-tools\adb.exe","connect",cfg()["device"]],capture_output=True,timeout=10)
     except Exception:
-        return False
+        pass
+    ok, reason, _adb_ok = display_profile.gate_check(cfg()["device"])
+    if not ok:
+        clog("xiaomi_gate", f"四条件不满足不启动: {reason}")
+    return ok
+
+def maybe_restore_original():
+    """停抽/拔电/归还恢复原版设置的兜底(2026-12-16用户)。
+
+    runner正常退出路径自己恢复; 这里覆盖runner硬死、手机当时连不上、
+    开奖后才失效等runner没来得及恢复的情况。每30秒巡检:
+    - 正在等开奖: 不碰, 开奖后再说
+    - 有活着的程序持设备锁(runner/维护): 不抢, 对方退出路径处理
+    - 四条件仍满足且无stop: 手机还在抽奖状态, 不恢复, 等拉起续抽
+    - 条件失效或stop停抽: 恢复原版1080x2400/密度440/120Hz/动画1.0并读回核对;
+      手机连不上时把待恢复落盘, 连上后下一轮巡检补恢复, 不假装已恢复
+    """
+    if display_profile is None or guarding():
+        return
+    try:
+        lk = read_lock() if DeviceLock is not None else None
+    except Exception:
+        lk = None
+    if lk and pid_alive and pid_alive(lk.get("pid")):
+        return
+    stop_present = os.path.exists(os.path.join(STATE_DIR, "stop")) and not stop_is_stale()
+    ok, reason, adb_ok = display_profile.gate_check(cfg()["device"])
+    if ok and not stop_present:
+        return
+    state = display_profile.load_profile_state(STATE_DIR)
+    if state.get("profile") == "original" and not state.get("pending"):
+        return
+    why = "stop文件停抽" if stop_present else f"四条件失效: {reason}"
+    if not adb_ok:
+        if state.get("desired_profile") != "original" or not state.get("pending"):
+            display_profile.mark_pending(STATE_DIR, "original", why, error=reason)
+            clog("display_profile", f"待恢复原版已落盘(手机连不上, 连上后补恢复) reason={why}")
+        return
+    def _restore():
+        done, data = display_profile.apply_display_profile(
+            cfg()["device"], "original", f"watchdog兜底 {why}", STATE_DIR,
+            log=clog, attempts=1)
+        clog("display_profile",
+             f"watchdog恢复原版{'已读回核对' if done else '未成待重试'} reason={why} "
+             f"readback={data.get('readback')} error={data.get('error')}")
+        return done
+    if DeviceLock is not None:
+        lk2 = DeviceLock("watchdog", maintenance=True)
+        got, why_not = lk2.acquire(wait_s=0)
+        if not got:
+            clog("display_profile", f"恢复原版等设备锁({why_not}), 下一轮巡检重试 reason={why}")
+            return
+        try:
+            _restore()
+        finally:
+            lk2.release()
+    else:
+        _restore()
+
 def resume_task(actions):
     if not adb_device_ok():
         actions.append("windows_adb_not_connected_wait_no_start"); clog("xiaomi_gate","Windows未成功连上小米(局域网adb未授权/断开), 不启动抽奖, 等连通")
@@ -378,6 +435,10 @@ if __name__ == "__main__":
     last = None; fails = 0; heals = 0; last_review = 0
     clog("watchdog_start", f"pid={os.getpid()} {VERSION} graded L1payment L2stuck L3logstale L4channel L5guard-record review=60s")
     while True:
+        try:
+            maybe_restore_original()
+        except Exception as e:
+            clog("display_profile_err", str(e))
         ok_adb, ok_bridge, detail = probe(); state = (ok_adb, ok_bridge)
         if state != last:
             clog("probe_state", f"adb={ok_adb} bridge={ok_bridge} {detail}"); last = state

@@ -133,9 +133,15 @@ nobag_until = {}
 # 设备唯一操作权: 同一时间只许一个程序操作手机(device_lock.py协议)
 sys.path.insert(0, RUNNER_DIR)
 try:
-    from device_lock import DeviceLock
+    from device_lock import DeviceLock, read_lock, pid_alive
 except Exception:
     DeviceLock = None
+    read_lock = None
+    pid_alive = None
+try:
+    import display_profile
+except Exception:
+    display_profile = None
 DEVICE_LOCK = DeviceLock("runner") if DeviceLock else None
 # 重点房双轨退避/非目标冷却状态跨重启持久化(原子写+备份恢复)
 ROOM_STATE_PATH = os.path.join(STATE_DIR, "room_state.json")
@@ -571,26 +577,67 @@ def close_popup(room, d, allow_back=False):
 
 def gate_check():
     """小米启动/停止四条件(2026-12-16 11:29用户): 家里WiFi Younger的wifi_5G + 充电中 +
-    没人用(前台非其他应用) + Windows局域网adb连通授权。返回(ok,reason)。"""
-    dev=CFG["device"]
+    没人用(前台非其他应用) + Windows局域网adb连通授权。返回(ok,reason)。
+    实现在display_profile.gate_check, runner与watchdog共用同一份判定。"""
+    if display_profile is None:
+        return False, "display_profile模块缺失, 不启动"
+    ok, reason, _adb_ok = display_profile.gate_check(CFG["device"])
+    return ok, reason
+
+def _display_log(event, detail):
+    clog(event, detail)
+
+def apply_display(profile, reason):
+    """切显示配置并读回核对(2026-12-16用户: 拔电停抽归还恢复原版1080x2400/
+    密度440/120Hz/动画1.0, 下次开抽前切回720x1600/293/60Hz/动画0)。
+    返回(ok,detail); 失败时期望配置留在state/display_profile.json待watchdog重试。"""
+    if display_profile is None:
+        alog("通道", "显示配置", f"display_profile模块缺失, 无法切到{profile} reason={reason}")
+        return False, {"error": "display_profile missing"}
+    ok, data = display_profile.apply_display_profile(
+        CFG["device"], profile, reason, STATE_DIR, log=_display_log)
+    rb = data.get("readback") or {}
+    alog("通道", "显示配置",
+         f"{'已切到' if ok else '未切成'}{profile} reason={reason} "
+         f"读回 size={rb.get('size')} density={rb.get('density')} "
+         f"peak_refresh_rate={rb.get('peak_refresh_rate')} animations={rb.get('animation_scales')} "
+         f"pending={data.get('pending')} error={data.get('error')}")
+    return ok, data
+
+def guarding_future():
+    if GUARD and GUARD.get("draw_epoch", 0) > time.time():
+        return True
     try:
-        r=subprocess.run(["adb","-s",dev,"get-state"],capture_output=True,timeout=10)
-        if r.stdout.decode(errors="ignore").strip()!="device":
-            return False,"Windows局域网adb未连通授权"
-        r=subprocess.run(["adb","-s",dev,"shell","dumpsys wifi | grep -m1 -E 'mWifiInfo|SSID:'"],capture_output=True,timeout=15)
-        wifi=r.stdout.decode(errors="ignore")
-        if "Younger" not in wifi:
-            return False,f"不在家里WiFi({wifi.strip()[:80]})"
-        r=subprocess.run(["adb","-s",dev,"shell","dumpsys battery | grep -E 'AC powered|USB powered|status:'"],capture_output=True,timeout=15)
-        bat=r.stdout.decode(errors="ignore")
-        if "AC powered: true" not in bat and "USB powered: true" not in bat:
-            return False,"未充电(拔电)"
-        fg=foreground_pkg()
-        if fg and fg not in (DOUYIN_PKG,"com.miui.home","com.android.systemui","com.mi.android.globallauncher"):
-            return False,f"有人在用其他应用({fg})"
-        return True,f"四条件满足 wifi=Younger的wifi_5G 充电中 前台={fg} adb=device"
-    except Exception as e:
-        return False,f"gate检查异常{e}"
+        pj = load_possibly_joined()
+        return bool(pj and pj.get("draw_epoch", 0) > time.time())
+    except Exception:
+        return False
+
+def _other_owner_alive():
+    """Another live program owns the phone: do not touch display settings."""
+    try:
+        lk = read_lock() if read_lock else None
+        return bool(lk and lk.get("pid") not in (None, os.getpid())
+                    and pid_alive and pid_alive(lk.get("pid")))
+    except Exception:
+        return False
+
+def _cleanup_locks(lock):
+    if DEVICE_LOCK is not None:
+        try: DEVICE_LOCK.release()
+        except Exception: pass
+    try: os.remove(lock)
+    except Exception: pass
+
+def restore_original(reason):
+    """停抽/拔电/归还恢复原版。正在等开奖绝不恢复打断; 开奖后由本进程退出
+    路径或watchdog在条件失效时恢复。"""
+    if guarding_future():
+        alog("通道", "显示配置",
+             f"正在等开奖不恢复原版打断, reason={reason}, 开奖后再恢复")
+        return False
+    ok, _data = apply_display("original", reason)
+    return ok
 
 def health():
     try:
@@ -1648,8 +1695,9 @@ def main():
     open(lock, "w").write(str(os.getpid()))
     if os.path.exists(os.path.join(STATE_DIR, "stop")):
         alog("通道", "跳过", "stop文件存在(停抽/刷视频), runner不启动live")
-        try: os.remove(lock)
-        except Exception: pass
+        if not _other_owner_alive():
+            restore_original("stop文件停抽")
+        _cleanup_locks(lock)
         return
     load_queue(); load_room_state()
     if DEVICE_LOCK is not None:
@@ -1657,8 +1705,7 @@ def main():
         clog("device_lock", f"runner acquire ok={ok} {reason}")
         if not ok:
             alog("通道", "跳过", f"设备被其他程序占用({reason}), runner不启动防双写")
-            try: os.remove(lock)
-            except Exception: pass
+            _cleanup_locks(lock)
             return
     elog()
     h = health()
@@ -1666,19 +1713,26 @@ def main():
     eff["icon_wait"] = {"ordinary": 30, "focus": 32, "trio": 42}
     eff["focus_backoff_min"] = {"productive": [5, 10, 20, 30], "zero": [10, 30, 60], "qier_max_per_hour": 1}
     eff["non_target_cooldown_min"] = [15, 30, 45]
+    eff["display_draw"] = "720x1600/293/60Hz/anim0"
+    eff["display_original_on_stop"] = "1080x2400/440/120Hz/anim1.0"
     clog("runner_start", f"effective_config={eff} health={h} queue={queue_str()}")
     alog("通道", "通道断恢复", f"runner启动 effective_config={eff} health={h} 队列:{queue_str()}")
-    if CFG.get("mode") == "live" and not h.get("ok"):
-        alog("通道", "跳过", f"手机/识图health不通, 不启动live health={h}")
-        try: os.remove(lock)
-        except Exception: pass
-        return
     _gok,_greason=gate_check()
     alog("通道","小米触发检查",_greason)
     if not _gok:
         alog("通道","停抽",f"四条件不满足不启动: {_greason}")
-        try: os.remove(lock)
-        except Exception: pass
+        restore_original(f"四条件不满足: {_greason}")
+        _cleanup_locks(lock)
+        return
+    _dok,_ddata=apply_display("draw", "四条件满足开抽前切抽奖配置")
+    if not _dok:
+        alog("通道","停抽","抽奖显示配置未切成/读回不符, 不按错坐标抽, 恢复原版待重试")
+        restore_original("抽奖配置切换失败")
+        _cleanup_locks(lock)
+        return
+    if CFG.get("mode") == "live" and not h.get("ok"):
+        alog("通道", "跳过", f"手机/识图health不通, 不启动live health={h}; 四条件仍满足暂留抽奖配置等通道恢复, 条件失效由watchdog恢复原版")
+        _cleanup_locks(lock)
         return
     # 崩溃重启恢复可能已参加: 开奖未到就优先返房续守, 已过记待查清除
     pj = load_possibly_joined()
@@ -1701,6 +1755,7 @@ def main():
     if browse_due(_last_browse, time.time(), CFG.get("browse_interval_s", 3600)):
         alog("主页推荐", "刷视频", "重启读回上次刷视频已逾期, 安全空档补刷1个(守房/临近队列不打断)")
     _last_gate=0
+    _exit_reason="crash_or_unknown"
     try:
         while time.time() < deadline and not os.path.exists(stop_file):
             if time.time()-_last_gate>60:
@@ -1708,12 +1763,14 @@ def main():
                 _gok,_greason=gate_check()
                 if not _gok:
                     alog("通道","停抽归还",f"触发条件失效立刻停抽: {_greason}")
+                    _exit_reason=f"gate_fail: {_greason}"
                     return
             if DEVICE_LOCK is not None and DEVICE_LOCK.held:
                 DEVICE_LOCK.heartbeat(guard_state=GUARD)
             CFG = load_config()
             if CFG.get("mode") == "live" and stats["joined"] >= CFG.get("max_joins", 3):
                 alog("汇总", "达到max_joins", f"已参加{stats['joined']}轮，停止验证")
+                _exit_reason="max_joins"
                 break
             queue[:] = [q for q in queue if q["draw"] > time.time() + 20]
             save_queue()
@@ -1759,6 +1816,7 @@ def main():
                 h = health(); clog("health_after_ocr_fail", str(h))
                 if not h.get("ok"):
                     alog("通道","停抽","Windows与小米局域网adb断开, 停抽归还, 等Windows重新连通授权后再由watchdog启动")
+                    _exit_reason="health_fail"
                     return
                 else:
                     time.sleep(10)
@@ -1848,14 +1906,31 @@ def main():
                 alog(name, "执行异常", f"{e}\n{traceback.format_exc()[-500:]}")
                 try: navigate_to_list()
                 except Exception: pass
+    except Exception:
+        _exit_reason="crash"
+        raise
+    else:
+        if _exit_reason == "crash_or_unknown":
+            _exit_reason="deadline_or_stop_file"
     finally:
+        # 停抽/拔电/归还恢复原版(2026-12-16用户): 明确停抽或四条件失效才恢复;
+        # 通道/程序瞬时故障且四条件仍满足时留抽奖配置等watchdog拉起续抽, 不来回切。
+        # 正在等开奖时restore_original自己会跳过, 开奖后watchdog按条件失效恢复。
+        try:
+            if _exit_reason.startswith("gate_fail") or _exit_reason in ("max_joins", "deadline_or_stop_file"):
+                restore_original(f"runner结束 {_exit_reason}")
+            else:
+                _gok2,_greason2=gate_check()
+                if not _gok2:
+                    restore_original(f"runner结束 {_exit_reason} 且四条件失效: {_greason2}")
+                else:
+                    alog("通道","显示配置",f"runner结束 {_exit_reason} 但四条件仍满足, 暂留抽奖配置等拉起续抽")
+        except Exception as _e:
+            alog("通道","显示配置",f"退出恢复原版异常 {_e}, 期望配置已落盘待watchdog重试")
         alog("汇总", "runner结束", f"mode={CFG.get('mode')} 参加成功{stats['joined']}轮 发现{stats['discovered']} "
              f"参加时剩余{stats['join_remaining']} 守房{stats['stay_secs']} 错过{stats['missed']} 轮次{stats['rounds']}")
         elog()
-        if DEVICE_LOCK is not None:
-            DEVICE_LOCK.release()
-        try: os.remove(lock)
-        except Exception: pass
+        _cleanup_locks(lock)
 
 if __name__ == "__main__":
     main()
