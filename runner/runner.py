@@ -150,6 +150,7 @@ except Exception:
     COORD = None
 COORD_ID = "xiaomi"
 COORD_PEER = [None]
+COORD_SEEN = set()  # peer batches already imported/handled this process; never re-import
 COORD_RECENT = {}
 COORD_BROWSE_DUE = [0]
 _coord_pub_at = [0]
@@ -171,7 +172,10 @@ def coord_sync():
         if not peer:
             return
         takeover = not COORD.peer_alive(peer, time.time())
-        imp = COORD.import_peer_queue(room_key, queue, peer, time.time(), takeover=takeover)
+        for _q in queue:
+            COORD_SEEN.add((room_key(_q.get("room", "")), int(_q.get("draw", 0))))
+        COORD_SEEN.difference_update({b for b in COORD_SEEN if b[1] < time.time() - 3600})
+        imp = COORD.import_peer_queue(room_key, queue, peer, time.time(), takeover=takeover, seen=COORD_SEEN)
         for q in imp:
             queue.append(q)
             alog(q["room"], "协同", f"{'对方离线接管' if takeover else '共享对方发现'} {q.get('prize')} {iso(q['draw'])}开奖记队列")
@@ -1608,7 +1612,8 @@ def find_in_list(room, deadline=None):
     def past(): return deadline is not None and time.time() > deadline
     def match(rooms):
         for name, ax, ay in rooms:
-            if room in name or name in room or room_key(name) == room_key(room): return ax, ay
+            _rk, _rr = room_key(name), room_key(room)
+            if room in name or name in room or _rk == _rr or (min(len(_rk), len(_rr)) >= 4 and (_rk.startswith(_rr) or _rr.startswith(_rk))): return ax, ay
         return None
     for round_ in range(2):
         if past(): return None
