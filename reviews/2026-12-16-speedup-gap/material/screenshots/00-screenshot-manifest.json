@@ -1,0 +1,281 @@
+[
+  {
+    "original": "00-current.png",
+    "included": "00-current.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 4477,
+    "included_bytes": 6899,
+    "original_sha256": "f2c89a6d3ecdc5f8b6397a1755b605937e9257c4cdcd86539cfa0d87c671b544"
+  },
+  {
+    "original": "00b-wake.png",
+    "included": "00b-wake.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1179093,
+    "included_bytes": 149136,
+    "original_sha256": "8cd1a0094f5aaf94c3082b27e58cd0c891715974079e6671d0368e167936a689"
+  },
+  {
+    "original": "01-list.png",
+    "included": "01-list.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 710267,
+    "included_bytes": 116317,
+    "original_sha256": "3addf9fa7542d169aad5ade4cfa76fe82e519a39bb7bbaadb1d939cf8efdc526"
+  },
+  {
+    "original": "burst-sihuo-02-t12s.png",
+    "included": "burst-sihuo-02-t12s.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 213804,
+    "included_bytes": 23161,
+    "original_sha256": "2a9efd5b3b601a7bfdc4c43053b1a2a3ab96af28d1cfdbb13d1f1c16c3664894"
+  },
+  {
+    "original": "burst-sihuo-03-t20s.png",
+    "included": "burst-sihuo-03-t20s.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1297318,
+    "included_bytes": 173366,
+    "original_sha256": "0519775c57f841bfcc436552a776992aa25a6d1b914994ac9e322551aacc2396"
+  },
+  {
+    "original": "burst-sihuo-04-t24s.png",
+    "included": "burst-sihuo-04-t24s.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1280822,
+    "included_bytes": 177615,
+    "original_sha256": "c39d6d912a87d06655f3bde303458f5d128fc3eed3239c180a4c5f821204d76c"
+  },
+  {
+    "original": "burst-sihuo-05-t28s.png",
+    "included": "burst-sihuo-05-t28s.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1349685,
+    "included_bytes": 178348,
+    "original_sha256": "68ef3be5b67b8648971b12c3f3aa2486c0ba0b8d612bb8c7e4c32936dc04ac58"
+  },
+  {
+    "original": "burst-sihuo-06-t32s.png",
+    "included": "burst-sihuo-06-t32s.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1367086,
+    "included_bytes": 177194,
+    "original_sha256": "e0f561769dbd32a1921f4f3c4273b726f6ce4426e3289fe27ee214924eb6617a"
+  },
+  {
+    "original": "burst-sihuo-07-t36s.png",
+    "included": "burst-sihuo-07-t36s.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1335189,
+    "included_bytes": 178268,
+    "original_sha256": "543e1a6d9ad977ffaf1aae0a819081b7ab61b26c1edf9c0890857171c27872a5"
+  },
+  {
+    "original": "burst-sihuo-08-t38s.png",
+    "included": "burst-sihuo-08-t38s.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1248531,
+    "included_bytes": 161714,
+    "original_sha256": "72d62995509653c29546ebd0b4b87312ae386a933ff4bcddf50c0fb3a12d821b"
+  },
+  {
+    "original": "r1-chensanfei-01-t3s.png",
+    "included": "r1-chensanfei-01-t3s.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 16168,
+    "included_bytes": 11943,
+    "original_sha256": "5f2b607eb39cb41e9c69a6ddf327d07aad4476b4bf89daa44b5ba80fdf20f205"
+  },
+  {
+    "original": "r1-chensanfei-02-t11s.png",
+    "included": "r1-chensanfei-02-t11s.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1513791,
+    "included_bytes": 192067,
+    "original_sha256": "0c33af9cbefeb0c7fe4eedf0a905a3d4aaadf82051122bdb5562702d09757a08"
+  },
+  {
+    "original": "r1-chensanfei-03-t30s.png",
+    "included": "r1-chensanfei-03-t30s.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1505124,
+    "included_bytes": 200515,
+    "original_sha256": "82994b996d832ab6eedd8ef7a92601eb556788028f5d0ec19279229e72f1ebaa"
+  },
+  {
+    "original": "r1-chensanfei-04-t38s.png",
+    "included": "r1-chensanfei-04-t38s.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1516150,
+    "included_bytes": 195233,
+    "original_sha256": "c13cbc97e79b3ed0a007ec59138aadcf4c8d3cddd5599fdbd2b5b6557d022ae3"
+  },
+  {
+    "original": "r1-chensanfei-05-t44s.png",
+    "included": "r1-chensanfei-05-t44s.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1724252,
+    "included_bytes": 228241,
+    "original_sha256": "36945121feb861693d8fb078b0e200eb88fb0ff596634688a59fef6d81f0fd51"
+  },
+  {
+    "original": "r2-qinlei-01-t3s.png",
+    "included": "r2-qinlei-01-t3s.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1204209,
+    "included_bytes": 118502,
+    "original_sha256": "8056553fd82a12ce12af2f0fc7054a82f3d65bb5950ae19481d205cb9ef9f95f"
+  },
+  {
+    "original": "r3-sihuo-01-t3s.png",
+    "included": "r3-sihuo-01-t3s.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1536342,
+    "included_bytes": 183642,
+    "original_sha256": "1977037e03ae7b7f30ceac056543f1383667b5ab2169589038621ab2f4dd2640"
+  },
+  {
+    "original": "r3-sihuo-03-t20s.png",
+    "included": "r3-sihuo-03-t20s.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1608620,
+    "included_bytes": 207904,
+    "original_sha256": "4769b6dd0bfa54ff48325a351f0e1ba80083badc91344b5170807d55a15322ad"
+  },
+  {
+    "original": "r3-sihuo-04-t36s.png",
+    "included": "r3-sihuo-04-t36s.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1613343,
+    "included_bytes": 214643,
+    "original_sha256": "1f022c2dd50cd3c212a7b0d99305adef6321167f920f494eef215483943e8e22"
+  },
+  {
+    "original": "r3-sihuo-aftertap.png",
+    "included": "r3-sihuo-aftertap.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1654308,
+    "included_bytes": 218646,
+    "original_sha256": "9dc84a82547b6d02a00409079d50ca3d3c239d6312e6f677280265db5f3433cb"
+  },
+  {
+    "original": "r4-sihuo-01-t4s.png",
+    "included": "r4-sihuo-01-t4s.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1256478,
+    "included_bytes": 145297,
+    "original_sha256": "56c80f21182ac25a8132fb734a5a9f004920297ef5a8e13b96795a8ede2a79ac"
+  },
+  {
+    "original": "r4-sihuo-04-t22s.png",
+    "included": "r4-sihuo-04-t22s.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1259826,
+    "included_bytes": 165032,
+    "original_sha256": "652555f65a7f5d9bb27e5a3e8a299881ed3c005ae61582b073dc4b928f8957d7"
+  },
+  {
+    "original": "r5-chensanfei-01-t4s.png",
+    "included": "r5-chensanfei-01-t4s.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1457603,
+    "included_bytes": 178422,
+    "original_sha256": "777d0b70ae291d9e4c0532a3511c3c0c2404cb7a54c32f1e326a094213c3fe53"
+  },
+  {
+    "original": "r5-chensanfei-04-t35s.png",
+    "included": "r5-chensanfei-04-t35s.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1578492,
+    "included_bytes": 204092,
+    "original_sha256": "10cc3ecbf478d7e7717b64b007065b1b8d2189392352f0257ad424ec94b60115"
+  },
+  {
+    "original": "r5-chensanfei-aftertap.png",
+    "included": "r5-chensanfei-aftertap.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1521709,
+    "included_bytes": 192646,
+    "original_sha256": "c6f313b723a75f8df94cb0609d06665daa9f6972d8f05fffa563eebc861dd883"
+  },
+  {
+    "original": "r6-sihuo-center-01-t3s.png",
+    "included": "r6-sihuo-center-01-t3s.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1469790,
+    "included_bytes": 167126,
+    "original_sha256": "e8a8832ab1c0eeb473c0e115b769e51b870b5535e175ed9b8df3fc76c30a4575"
+  },
+  {
+    "original": "r6-sihuo-center-04-t36s.png",
+    "included": "r6-sihuo-center-04-t36s.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1660143,
+    "included_bytes": 216823,
+    "original_sha256": "3ff2ff0f6eec0971b624e24b3210fd69299cf218f8f1b4debd3658644d3d309f"
+  },
+  {
+    "original": "r6-sihuo-center-aftertap.png",
+    "included": "r6-sihuo-center-aftertap.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1688315,
+    "included_bytes": 223213,
+    "original_sha256": "9df32e9b53f97ce272183c8b63e99def72af8563052350242361b6e1ef10b6f9"
+  },
+  {
+    "original": "r7-chensanfei-center-01-t3s.png",
+    "included": "r7-chensanfei-center-01-t3s.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1461577,
+    "included_bytes": 179180,
+    "original_sha256": "fd4b539cd4c7009ef5dcb235721c74ca712099746e44250abedeacebb3f1b6e1"
+  },
+  {
+    "original": "r7-chensanfei-center-06-t44s.png",
+    "included": "r7-chensanfei-center-06-t44s.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1268306,
+    "included_bytes": 162515,
+    "original_sha256": "8a2d8b00892c85c0ad449f4d0d1f5069d4447ff4e9fce99f16d15779f9c15bdd"
+  },
+  {
+    "original": "r7-chensanfei-center-aftertap.png",
+    "included": "r7-chensanfei-center-aftertap.jpg",
+    "width": 720,
+    "height": 1560,
+    "original_bytes": 1143981,
+    "included_bytes": 159289,
+    "original_sha256": "d648464753900fd24a5c49cff0ea7f09b80ff6ee280086de6b841f466637f73d"
+  }
+]
