@@ -569,6 +569,29 @@ def close_popup(room, d, allow_back=False):
     alog(room, "关弹窗", f"{kind}弹窗{_how}{'成功' if gone else '未确认关掉'}, 不领取不支付", t0)
     return d2 if d2 is not None else d
 
+def gate_check():
+    """小米启动/停止四条件(2026-12-16 11:29用户): 家里WiFi Younger的wifi_5G + 充电中 +
+    没人用(前台非其他应用) + Windows局域网adb连通授权。返回(ok,reason)。"""
+    dev=CFG["device"]
+    try:
+        r=subprocess.run(["adb","-s",dev,"get-state"],capture_output=True,timeout=10)
+        if r.stdout.decode(errors="ignore").strip()!="device":
+            return False,"Windows局域网adb未连通授权"
+        r=subprocess.run(["adb","-s",dev,"shell","dumpsys wifi | grep -m1 -E 'mWifiInfo|SSID:'"],capture_output=True,timeout=15)
+        wifi=r.stdout.decode(errors="ignore")
+        if "Younger" not in wifi:
+            return False,f"不在家里WiFi({wifi.strip()[:80]})"
+        r=subprocess.run(["adb","-s",dev,"shell","dumpsys battery | grep -E 'AC powered|USB powered|status:'"],capture_output=True,timeout=15)
+        bat=r.stdout.decode(errors="ignore")
+        if "AC powered: true" not in bat and "USB powered: true" not in bat:
+            return False,"未充电(拔电)"
+        fg=foreground_pkg()
+        if fg and fg not in (DOUYIN_PKG,"com.miui.home","com.android.systemui","com.mi.android.globallauncher"):
+            return False,f"有人在用其他应用({fg})"
+        return True,f"四条件满足 wifi=Younger的wifi_5G 充电中 前台={fg} adb=device"
+    except Exception as e:
+        return False,f"gate检查异常{e}"
+
 def health():
     try:
         return _req("/health", timeout=10)
@@ -1650,6 +1673,13 @@ def main():
         try: os.remove(lock)
         except Exception: pass
         return
+    _gok,_greason=gate_check()
+    alog("通道","小米触发检查",_greason)
+    if not _gok:
+        alog("通道","停抽",f"四条件不满足不启动: {_greason}")
+        try: os.remove(lock)
+        except Exception: pass
+        return
     # 崩溃重启恢复可能已参加: 开奖未到就优先返房续守, 已过记待查清除
     pj = load_possibly_joined()
     if pj and pj.get("draw_epoch", 0) > time.time() + 25:
@@ -1670,8 +1700,15 @@ def main():
     next_browse_at = next_browse_time(_last_browse, time.time(), CFG.get("browse_interval_s", 3600))
     if browse_due(_last_browse, time.time(), CFG.get("browse_interval_s", 3600)):
         alog("主页推荐", "刷视频", "重启读回上次刷视频已逾期, 安全空档补刷1个(守房/临近队列不打断)")
+    _last_gate=0
     try:
         while time.time() < deadline and not os.path.exists(stop_file):
+            if time.time()-_last_gate>60:
+                _last_gate=time.time()
+                _gok,_greason=gate_check()
+                if not _gok:
+                    alog("通道","停抽归还",f"触发条件失效立刻停抽: {_greason}")
+                    return
             if DEVICE_LOCK is not None and DEVICE_LOCK.held:
                 DEVICE_LOCK.heartbeat(guard_state=GUARD)
             CFG = load_config()

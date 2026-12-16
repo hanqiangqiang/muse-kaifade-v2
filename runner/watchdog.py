@@ -158,7 +158,13 @@ def adb_device_ok():
     try:
         subprocess.run([r"C:\platform-tools\adb.exe","connect","192.168.31.200:5555"],capture_output=True,timeout=10)
         r=subprocess.run([r"C:\platform-tools\adb.exe","-s","192.168.31.200:5555","get-state"],capture_output=True,timeout=10)
-        return r.stdout.decode("utf-8","ignore").strip()=="device"
+        if r.stdout.decode("utf-8","ignore").strip()!="device": return False
+        adb=r"C:\platform-tools\adb.exe"; dev="192.168.31.200:5555"
+        w=subprocess.run([adb,"-s",dev,"shell","dumpsys wifi | grep -m1 -E 'mWifiInfo|SSID:'"],capture_output=True,timeout=15).stdout.decode("utf-8","ignore")
+        if "Younger" not in w: clog("xiaomi_gate",f"不在家里WiFi不启动 {w.strip()[:80]}"); return False
+        b=subprocess.run([adb,"-s",dev,"shell","dumpsys battery | grep -E 'AC powered|USB powered'"],capture_output=True,timeout=15).stdout.decode("utf-8","ignore")
+        if "true" not in b: clog("xiaomi_gate","未充电不启动"); return False
+        return True
     except Exception:
         return False
 def resume_task(actions):
