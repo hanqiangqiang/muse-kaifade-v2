@@ -607,6 +607,83 @@ def foreground_pkg():
     except Exception:
         return None
 
+def parse_wakefulness(out):
+    """纯函数可单测: dumpsys power输出→awake/asleep/None。
+    2026-12-16实测华为输出 mWakefulness=Awake + Display Power: state=ON;
+    stay_on_while_plugged_in=7仍息屏(充电电流0), 不能只靠设置, 必须代码自愈。"""
+    if not out: return None
+    m = re.search(r"mWakefulness=(\w+)", out)
+    if m:
+        return "awake" if m.group(1) == "Awake" else "asleep"
+    m = re.search(r"Display Power: state=(\w+)", out)
+    if m:
+        return "awake" if m.group(1) == "ON" else "asleep"
+    return None
+
+def screen_state():
+    try:
+        r = subprocess.run(["adb", "-s", CFG["device"], "shell",
+                            "dumpsys power | grep -E 'mWakefulness=|Display Power'"],
+                           capture_output=True, timeout=12)
+        return parse_wakefulness((r.stdout or b"").decode(errors="ignore"))
+    except Exception:
+        return None
+
+def is_lock_screen(d):
+    """锁屏密码页: 只认明确密码/PIN/图案字样, 认到停手不输入不乱滑。"""
+    if not d: return False
+    tx = " ".join(texts(d))
+    return any(k in tx for k in ("输入密码", "请输入密码", "输入PIN", "请输入PIN",
+                                  "绘制解锁图案", "图案解锁", "密码错误"))
+
+def ensure_screen_awake(room="列表页"):
+    """息屏自愈(2026-12-16 09:07实测: 手机息屏后识图空画面、回列表全失败、
+    反复强停重开抖音, 错过秦磊09:12:44与陈三废09:16:06两轮)。
+    亮屏直接返回True不按键; 息屏keyevent 224唤醒后读屏确认;
+    锁屏密码页停下汇报, 绝不输入密码/PIN。返回是否已亮屏可读。"""
+    st = screen_state()
+    if st == "awake":
+        return True
+    if st is None:
+        return False  # 读不到状态不乱按键, 交原回列表/通道恢复路径
+    t0 = time.time()
+    alog(room, "息屏唤醒", "发现息屏(mWakefulness非Awake), keyevent 224唤醒", t0)
+    for _ in range(2):
+        try:
+            subprocess.run(["adb", "-s", CFG["device"], "shell", "input", "keyevent", "224"],
+                           capture_output=True, timeout=15)
+        except Exception as e:
+            alog(room, "息屏唤醒", f"唤醒按键失败 {e}", t0)
+            return False
+        time.sleep(2)
+        if screen_state() == "awake":
+            break
+    d = ocr_safe()
+    if is_lock_screen(d):
+        alog(room, "息屏唤醒", "唤醒后是锁屏密码页, 停下不输入密码/PIN, 等用户解锁", t0)
+        return False
+    if screen_state() == "awake" and d and d.get("lines"):
+        alog(room, "息屏唤醒", f"唤醒成功, 读屏{len(d['lines'])}行, 继续回列表/查房", t0)
+        return True
+    if screen_state() == "awake":
+        # 亮屏但读屏空: 可能是滑动解锁页, 上滑一次再确认(密码页上方已停手)
+        try:
+            subprocess.run(["adb", "-s", CFG["device"], "shell", "input", "swipe",
+                            "360", "1200", "360", "500", "400"],
+                           capture_output=True, timeout=15)
+        except Exception:
+            pass
+        time.sleep(2)
+        d = ocr_safe()
+        if is_lock_screen(d):
+            alog(room, "息屏唤醒", "上滑后是锁屏密码页, 停下不输入密码/PIN, 等用户解锁", t0)
+            return False
+        ok = bool(d and d.get("lines"))
+        alog(room, "息屏唤醒", f"唤醒后读屏空, 上滑解锁{'成功读屏'+str(len(d['lines']))+'行' if ok else '仍读不到画面'}", t0)
+        return ok
+    alog(room, "息屏唤醒", "唤醒两次仍息屏, 交通道恢复路径处理", t0)
+    return False
+
 def ensure_douyin_foreground(room="列表页"):
     # 自愈兜底(2026-12-14 08:00): 抖音不在前台(通知页/桌面/别的App)时回列表点按全无效,
     # 先拉起抖音再走回列表; 只拉起不强停, 不打断已有页面状态
@@ -651,6 +728,14 @@ def navigate_to_list():
             if d is not None and not is_login_page(d):
                 alog("列表页", "等待登录", "已离开登录页,恢复回直播列表")
                 d = _navigate_once()
+        while d is not None and is_lock_screen(d):
+            _nav_fail_streak[0] = 0
+            alog("列表页", "等待解锁", "锁屏密码页,停下不输入密码/PIN不乱滑,等用户在华为手机上解锁,45秒后只读屏复查")
+            time.sleep(45)
+            d = ocr_safe()
+            if d is not None and not is_lock_screen(d):
+                alog("列表页", "等待解锁", "已离开锁屏页,恢复回直播列表")
+                d = _navigate_once()
         if d is not None:
             _nav_fail_streak[0] = 0
             return d
@@ -664,9 +749,11 @@ def navigate_to_list():
         return None
 
 def _navigate_once():
+    ensure_screen_awake()  # 息屏先唤醒再回列表, 否则点按/强停全无效(2026-12-16实测)
     ensure_douyin_foreground()
     for attempt in range(5):
         d = ocr()
+        if is_lock_screen(d): return d  # 交navigate_to_list停手等待解锁, 不输入密码
         if popup_kind(" ".join(texts(d))):
             d = close_popup("列表页", d, allow_back=True)
         tx = texts(d)
@@ -756,6 +843,7 @@ def page_stable(d):
 def wait_icon(room, wait=30):
     """返回 (hits, d, meta): meta含icon_first_seen_s(首次可见秒数, 供50次样本校准)、
     complete(完整观察且页面稳定, 无图标才可计数)、ui_unresolved(页面未加载完整)。"""
+    ensure_screen_awake(room)  # 进房前息屏先唤醒, 防空画面等满窗口误判无图标
     t0 = time.time(); last_d = None; stable_reads = 0
     while time.time() - t0 < wait:
         d = ocr_safe()
@@ -982,6 +1070,7 @@ def stay(room, draw_epoch, prize="", confirmed=False):
     end = draw_epoch + 8  # 先等到开奖+8, 下面再轮询到+30读结果弹窗
     while time.time() < end:
         write_status(room, "守房等开奖", "参加成功" if confirmed else "已点参加未确认守房")
+        ensure_screen_awake(room)  # 守房中息屏只唤醒不退房, 亮屏不按键
         time.sleep(min(20, max(1, end - time.time())))
     d = ocr(); txt = " ".join(texts(d))
     for _ in range(4):  # 开奖弹窗可能延迟, 轮询到约+30秒再判待查
@@ -1448,6 +1537,23 @@ def return_to(q):
     alog(room, "返房", "图标未出现且不满足重进条件，记错过去下一间"); stats["missed"].append(room)
 
 PAY_KEYS = ["立即支付", "放弃支付", "继续支付", "实付", "收银台", "确认付款", "立即抢购"]
+DESKTOP_KEYS = ("小艺建议", "VMALL", "华为商城", "华为视频", "应用市场", "畅连")
+def is_douyin_page(d):
+    """纯函数可单测: 抖音页面特征(底部首页+朋友/消息导航)且不是华为桌面/登录页。
+    2026-12-16 08:53实测: 逾期补刷停在华为桌面(小艺建议/华为视频/VMALL),
+    旧判定只排除直播列表/登录/支付, 桌面被误记刷成并更新browse_state。"""
+    if not d: return False
+    tx = " ".join(texts(d))
+    if any(k in tx for k in DESKTOP_KEYS): return False
+    if is_login_page(d): return False
+    return "首页" in tx and ("朋友" in tx or "消息" in tx)
+
+def is_douyin_recommend_page(d):
+    """抖音主页推荐页: 抖音页面特征+推荐字样, 且不在直播列表。"""
+    if not is_douyin_page(d): return False
+    tx = " ".join(texts(d))
+    return "推荐" in tx and "正在直播" not in tx
+
 def browse_one():
     """抽满1小时刷1个主页推荐短视频(2026-12-13 18:15用户定): 只看不点赞不评论, 偶尔看评论区; 守房中不调用, 开奖后由主循环执行"""
     t0 = time.time(); watched = False
@@ -1473,12 +1579,21 @@ def browse_one():
         elif is_login_page(d):
             # 2026-12-15 12:12实测: 登录页被误记刷过并更新计时, 逾期被掩盖
             alog("主页推荐", "刷视频", "停在登录页，未刷成，不更新上次刷视频时间", t0)
+        elif not is_douyin_recommend_page(d):
+            # 2026-12-16 08:53实测: 停在华为桌面被误记刷成; 不在抖音推荐页不记刷成,
+            # 逾期状态保留, 主循环10分钟后安全空档补刷
+            alog("主页推荐", "刷视频", f"不在抖音主页推荐页(前台={foreground_pkg()})，未刷成，不更新上次刷视频时间；页面:{alltxt[:100]}", t0)
         else:
-            watched = True
             dwell = random.uniform(18, 30)
             alog("主页推荐", "刷视频", f"刷1个推荐短视频约{dwell:.0f}秒，只看不点赞不评论；页面:{alltxt[:100]}", t0)
-            time.sleep(dwell); save_last_browse_at()  # 2026-12-15 21:56刷完回列表识图502崩溃,计时未落盘;刷完立刻落盘
-            if random.random() < 0.25:
+            time.sleep(dwell)
+            d2 = ocr_safe()
+            if d2 is not None and not is_douyin_page(d2):
+                alog("主页推荐", "刷视频", "刷完复核不在抖音页面，未记刷成，不更新上次刷视频时间", t0)
+            else:
+                watched = True
+                save_last_browse_at()  # 2026-12-15 21:56刷完回列表识图502崩溃,计时未落盘;确认在抖音页后立刻落盘
+            if watched and random.random() < 0.25:
                 d = ocr(); alltxt = " ".join(texts(d))
                 if "首页" in alltxt and not any(k in alltxt for k in PAY_KEYS):
                     tap(665, 1040); time.sleep(random.uniform(4, 7))
