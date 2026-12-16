@@ -65,6 +65,9 @@ assert _mla({"owner": "qier-stderr-maint", "pid": 4242, "heartbeat_at": _now - 1
 assert _mla({"owner": "qier-stderr-maint", "pid": 9999, "heartbeat_at": _now - 5}, _now) is False  # 持锁进程已死
 assert _mla({"owner": "runner", "pid": 4242, "heartbeat_at": _now - 5}, _now) is False
 assert _mla(None, _now) is False
+assert _mla({"owner": "huawei-optimize", "pid": 0, "heartbeat_at": _now - 5, "lease_expiry": _now + 55, "maintenance_deadline": _now + 120}, _now) is True  # cloud holder pid=0 fresh hb (2026-12-17 04:48)
+assert _mla({"owner": "huawei-optimize", "pid": 0, "heartbeat_at": _now - 30, "lease_expiry": _now + 30}, _now) is True  # cloud holder within lease
+assert _mla({"owner": "huawei-optimize", "pid": 0, "heartbeat_at": _now - 100, "lease_expiry": _now - 40, "maintenance_deadline": _now + 60}, _now) is False  # cloud holder lease expired, resume
 assert "maintenance_lock_active_skip_resume" in wd
 # 应用无响应弹窗(2026-12-14 13:49实测打转16分钟): 认弹窗文字+关闭应用, 点关闭重开不点等待; 回列表连败3次强停重开
 assert "无响应。是否将其关闭" in src and "(247, 1288)" in src

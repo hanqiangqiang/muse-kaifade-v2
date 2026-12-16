@@ -153,6 +153,11 @@ def stop_is_stale():
     watchdog kept resuming disabled FudaiBrowse, drawing dead 12.5min.
     Browse is integrated in runner now; disabled browse task can never
     own the phone, so the stop file must not block drawing forever."""
+    try:
+        if DeviceLock is not None and maintenance_lock_active(read_lock()):
+            return False  # live maintenance stop is not stale (2026-12-17 04:48)
+    except Exception:
+        pass
     return os.path.exists(os.path.join(STATE_DIR, "stop")) and browse_task_disabled()
 def resume_task(actions):
     """Resume owning program: stop-file present = browse mode, else runner.
@@ -262,9 +267,16 @@ def maintenance_lock_active(lk, now=None):
     持锁进程已死或心跳过期且过维护期限 -> False, 走正常拉起+告警路径。"""
     if not lk or lk.get("owner") in (None, "runner", "watchdog"):
         return False
-    if not pid_alive(lk.get("pid")):
-        return False
     now = now or time.time()
+    # 2026-12-17 04:48: cloud maintenance owner holds lock with pid=0 (no Windows pid);
+    # pid_alive(0)=False made watchdog clear its stop and resume runner mid-maintenance.
+    # pid<=0 = cloud holder: judge by heartbeat/lease. Dead local pid still resumes at once.
+    try:
+        _cloud = int(lk.get("pid") or 0) <= 0
+    except Exception:
+        _cloud = True
+    if not _cloud and not pid_alive(lk.get("pid")):
+        return False
     try:
         hb_age = now - float(lk.get("heartbeat_at") or 0)
     except Exception:
@@ -275,6 +287,12 @@ def maintenance_lock_active(lk, now=None):
         deadline = float(lk.get("maintenance_deadline") or 0)
     except Exception:
         deadline = 0
+    if _cloud:
+        try:
+            lease = float(lk.get("lease_expiry") or 0)
+        except Exception:
+            lease = 0
+        return bool((lease and now <= lease) or (not lease and deadline and now <= deadline and hb_age <= 90))
     return bool(deadline and now <= deadline)
 def resume_dead_runner(found, act_age, brw_age, wait_cap_s=200):
     """runner进程已死时直接拉起: 不拿维护锁、不碰手机。
