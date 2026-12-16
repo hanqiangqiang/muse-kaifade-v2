@@ -1,0 +1,8 @@
+logs/
+state/
+shots/
+runner/token.txt
+bridge/start-bridge.ps1
+bridge/bridge.jsonl
+*.bak*
+__pycache__/
