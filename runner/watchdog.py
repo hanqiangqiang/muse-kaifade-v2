@@ -225,9 +225,10 @@ def maybe_restore_original():
         _restore()
 
 def resume_task(actions):
+    """返回True=已拉起程序; False=四条件不满足正常归还不启动(不是故障)。"""
     if not adb_device_ok():
-        actions.append("windows_adb_not_connected_wait_no_start"); clog("xiaomi_gate","Windows未成功连上小米(局域网adb未授权/断开), 不启动抽奖, 等连通")
-        return
+        actions.append("xiaomi_gate_not_met_no_start")
+        return False
     """Resume owning program: stop-file present = browse mode, else runner.
     Stale stop (browse task disabled): clear stop files, resume runner."""
     if stop_is_stale():
@@ -241,6 +242,7 @@ def resume_task(actions):
     else:
         r = subprocess.run(["schtasks", "/run", "/tn", "FudaiXiaomiRunner"], capture_output=True, timeout=20)
         actions.append("resume FudaiRunner")
+    return True
 def goto_target(actions):
     """Back/tap 首页 until feed or live page. Returns page type."""
     for i in range(4):
@@ -386,7 +388,10 @@ def resume_dead_runner(found, act_age, brw_age, wait_cap_s=200):
     today = f"{datetime.datetime.now():%Y%m%d}"
     stop = os.path.exists(os.path.join(STATE_DIR, "stop")) and not stop_is_stale()
     before = log_age(f"browse-{today}.jsonl") if stop else log_age(f"actions-{today}.jsonl")
-    resume_task(actions)
+    if not resume_task(actions):
+        # 四条件不满足=母亲手机正常归还停抽, 日志停更是预期, 不报log_stale告警
+        clog("xiaomi_gate", "四条件不满足, 正常归还停抽, 不报日志停更告警")
+        return True
     ok = False
     for _ in range(9):
         time.sleep(5)
