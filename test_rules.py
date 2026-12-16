@@ -38,6 +38,12 @@ assert ns["conflict_top"](qs, now + 250, "红米Redmi14C")["room"] == "彩虹夫
 assert ns["conflict_top"](qs, now + 279, "iPhone17") is None  # 本轮是iPhone不让位
 assert ns["conflict_top"](far, now + 250, "红米") is None
 assert ns["prize_priority"]("MacBook Pro") == 0 and ns["prize_priority"]("红米14C") == 1
+# 2026-12-16 23:36实测: 琦儿红米23:36:04 vs 陈伯会员红包23:36:46(队列prize截断无iPhone字样)差42秒, 须选陈伯
+_qier_chenbo = [{"room": "琦儿12月16...", "prize": "福袋奖品 （免费购） 470人成功参与／18：50后开奖 官方正品 【琦儿专属】", "draw": now + 250},
+                {"room": "陈伯(全能王)", "prize": "149 福袋 122233人已参加 09:37 总10钻石 倒计时 1个福袋 参", "draw": now + 292}]
+assert ns["pick_queue"](_qier_chenbo, now)["room"] == "陈伯(全能王)"
+assert ns["conflict_top"](_qier_chenbo, now + 250, "红米Redmi17C", "琦儿12月16...")["room"] == "陈伯(全能王)"
+assert ns["prize_priority"]("总10钻石", "陈泽") == 0 and ns["prize_priority"]("总10钻石", "琦儿") == 1
 # 防卡死(2026-12-14 12:25停更238秒): 单步超时15秒/找房先回顶部+时限/放弃继续队列
 assert "def _req(path, data=None, timeout=15)" in src
 assert "find_in_list(room, deadline=q[\"draw\"] - 40)" in src

@@ -445,8 +445,11 @@ def load_queue():
             queue = [x for x in q if x.get("draw", 0) > time.time() + 20]
         except Exception:
             queue = []
-def prize_priority(prize):
+def prize_priority(prize, room=None):
     # 撞时间优先 iPhone/MacBook(用户规则; 2026-12-14 11:29守红米撞掉彩虹iPhone17)
+    # 2026-12-16 23:36实测: 陈伯会员红包队列prize被截断成"总10钻石..."无iPhone字样,
+    # 只看奖品文字与琦儿红米同级, 按最早选了琦儿丢陈伯iPhone轮; 红包房按房名判iPhone级。
+    if room and any(r in str(room) for r in ("陈伯", "陈泽", "旭旭宝宝")): return 0
     return 0 if re.search(r"iPhone|MacBook|苹果\s*(?:1[678]|Duo)", ocr_fix(prize), re.I) else 1
 def queue_return_done(q, now, ok):
     """返房条目何时可删(纯函数可单测): 正常结束(参加/错过已记录)删;
@@ -473,12 +476,12 @@ def pick_queue(qs, now, lead=300):
     earliest = min(due, key=lambda q: q["draw"])
     # 撞时间的iPhone可能还没到返房线(11:29实测差29秒), 候选看全部队列
     cands = [q for q in qs if abs(q["draw"] - earliest["draw"]) < 180]
-    return min(cands, key=lambda q: (prize_priority(q.get("prize")), q["draw"]))
-def conflict_top(qs, draw_epoch, prize):
+    return min(cands, key=lambda q: (prize_priority(q.get("prize"), q.get("room")), q["draw"]))
+def conflict_top(qs, draw_epoch, prize, room=None):
     """当前轮非iPhone/MacBook且队列有开奖差<180秒的iPhone/MacBook轮 -> 返回该轮, 当前轮让位"""
-    if prize_priority(prize) == 0: return None
+    if prize_priority(prize, room) == 0: return None
     for q in qs:
-        if prize_priority(q.get("prize")) == 0 and abs(q["draw"] - draw_epoch) < 180:
+        if prize_priority(q.get("prize"), q.get("room")) == 0 and abs(q["draw"] - draw_epoch) < 180:
             return q
     return None
 def queue_str():
@@ -1490,7 +1493,7 @@ def handle_panel(room, d, _retry=0):
                 alog(room, "协同", _detail, countdown_s=secs, prize=prize)
         except Exception as _e:
             alog(room, "协同", f"协同判定异常不阻断参加: {_e}")
-    cq = None if is_redpacket(room) else conflict_top(queue, time.time() + secs, prize)
+    cq = None if is_redpacket(room) else conflict_top(queue, time.time() + secs, prize, room)
     if cq:
         alog(room, "跳过", f"撞时间让位: 本轮{prize}开奖{drawt}与队列{cq['room']} {cq.get('prize')}开奖差<180秒, 优先iPhone/MacBook不参加本轮",
              countdown_s=secs, prize=prize, draw_at=drawt)
