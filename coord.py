@@ -143,14 +143,14 @@ def peer_recently_checked(room_key, room, peer, now, within=120):
     return False
 
 def browse_stagger(peer, now, my_due_at):
-    """对方10分钟内刷/正在刷且我未逾期>20分钟 -> 延后到对方到期+15分钟。"""
+    """对方5分钟内到期/正在刷且我未逾期>20分钟 -> 延后到对方到期+5分钟(2026-12-17: 原10分钟窗+15分钟延后使小米06:36刷后被推到08:01, 间隔85分钟超70分钟上限; 到期差>5分钟本已错开不延后)。"""
     if not peer_alive(peer, now):
         return None
     if now - my_due_at > 1200:
         return None
     if "刷视频" in (peer.get("doing") or ""):
-        return now + 900
+        return now + 300
     pd = peer.get("browse_due_at") or 0
-    if pd and abs(pd - my_due_at) < 600:
-        return max(my_due_at, pd) + 900
+    if pd and abs(pd - my_due_at) < 300:
+        return max(my_due_at, pd) + 300
     return None
