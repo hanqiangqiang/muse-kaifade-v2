@@ -4,9 +4,9 @@ import os; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import coord
 rk = lambda s: (s or "").strip().rstrip(".…")
 now = time.time()
-def peer(queue=(), guard=None, ts=None, recent=None, browse=None, doing=""):
+def peer(queue=(), guard=None, ts=None, recent=None, browse=None, doing="", intent=None):
     return {"ts": ts or now, "queue": list(queue), "guard": guard,
-            "recent_checks": recent or {}, "browse_due_at": browse, "doing": doing}
+            "recent_checks": recent or {}, "browse_due_at": browse, "doing": doing, "intent": intent}
 # 用户例: 小米5分钟iPhone, 华为3分钟iPhone -> 都去近的
 p = peer(queue=[{"room": "华为房", "prize": "iPhone17", "draw": now + 180}])
 a, d, q = coord.decide(rk, "小米房", "iPhone17", now + 300, [], p, now)
@@ -46,4 +46,14 @@ p = peer(queue=[{"room": "roomA", "prize": "iPhone17", "draw": now + 400}])
 assert len(coord.import_peer_queue(rk, [], p, now, seen=seen)) == 1
 assert coord.import_peer_queue(rk, [], p, now, seen=seen) == []
 assert coord.import_peer_queue(rk, [], p, now + 300, seen=seen) == []
+# 2026-12-17 intent claim + unfollowed shared filter
+p = peer(intent={"room": "刘媛媛", "prize": "iPhone17", "draw_epoch": now + 240})
+a, d, q = coord.decide(rk, "刘媛媛", "iPhone17", now + 238,
+                       [{"room": "陈三废", "prize": "iPhone17", "draw": now + 400}], p, now)
+assert a == "skip_other", (a, d)
+assert coord.peer_claim(p)["room"] == "刘媛媛"
+p = peer(queue=[{"room": "孙铱", "prize": "iPhone17", "draw": now + 400},
+                {"room": "国岳", "prize": "iPhone18Pro", "draw": now + 400}])
+imp = coord.import_peer_queue(rk, [], p, now, known=lambda r: "国岳" in r)
+assert len(imp) == 1 and imp[0]["room"] == "国岳", imp
 print("coord tests all pass")

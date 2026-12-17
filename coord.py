@@ -47,13 +47,13 @@ def read_state():
     except Exception:
         return {}
 
-def publish(device_id, queue, guard, recent_checks, browse_due_at, doing=""):
+def publish(device_id, queue, guard, recent_checks, browse_due_at, doing="", intent=None):
     f = _lock()
     try:
         st = read_state()
         st[device_id] = {"ts": time.time(), "queue": list(queue or []),
                          "guard": guard, "recent_checks": dict(recent_checks or {}),
-                         "browse_due_at": browse_due_at, "doing": doing}
+                         "browse_due_at": browse_due_at, "doing": doing, "intent": intent}
         tmp = STATE_PATH + f".tmp{os.getpid()}"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(st, fh, ensure_ascii=False)
@@ -84,6 +84,9 @@ def decide(room_key, room, prize, draw, my_queue, peer, now):
     if not peer_alive(peer, now):
         return "join", "对方离线/无状态, 独立参加", None
     guard = peer.get("guard") or {}
+    intent = peer.get("intent") or {}
+    claim = guard or ({"room": intent.get("room"), "prize": intent.get("prize"),
+                       "draw_epoch": intent.get("draw_epoch", 0)} if intent.get("room") else {})
     peer_queue = [q for q in peer.get("queue", []) if q.get("draw", 0) > now + 20]
     # 3 跨台撞时间让位
     if _prio(prize) == 1:
@@ -93,14 +96,14 @@ def decide(room_key, room, prize, draw, my_queue, peer, now):
                and not _same_batch(room_key, room, draw, q.get("room"), q.get("draw")):
                 return "yield_peer_iphone", f"对方有撞时间iPhone/MacBook轮{q.get('room')}, 本轮让位", q
     # 1 同批次对方已守
-    if guard and _same_batch(room_key, room, draw, guard.get("room"), guard.get("draw_epoch")):
+    if claim and _same_batch(room_key, room, draw, claim.get("room"), claim.get("draw_epoch")):
         others = [q for q in list(my_queue or []) + peer_queue
                   if not _same_batch(room_key, room, draw, q.get("room"), q.get("draw"))
                   and q.get("draw", 0) - now <= 900]
         if others:
-            return "skip_other", f"对方已守同批次, 另有{len(others)}轮已知, 我去别的轮", \
+            return "skip_other", f"对方已认领/守同批次, 另有{len(others)}轮已知, 我去别的轮", \
                    min(others, key=lambda q: (_prio(q.get("prize")), q["draw"]))
-        return "join", "对方已守同批次且无其他已知轮, 双账号同守", None
+        return "join", "对方已认领/守同批次且无其他已知轮, 双账号同守", None
     # 2 对方更近的高优先轮: 两台都去近的
     if _prio(prize) == 0:
         near = [q for q in peer_queue
@@ -112,7 +115,7 @@ def decide(room_key, room, prize, draw, my_queue, peer, now):
             return "redirect_near", f"对方发现更近iPhone/MacBook轮{q.get('room')}早{int(draw-q['draw'])}秒, 两台都去近的, 本轮记队列", q
     return "join", "无协同冲突", None
 
-def import_peer_queue(room_key, my_queue, peer, now, takeover=False, seen=None):
+def import_peer_queue(room_key, my_queue, peer, now, takeover=False, seen=None, known=None):
     """共享发现/离线接管: 返回应导入的对方队列条目(去重)。"""
     if not peer:
         return []
@@ -122,6 +125,8 @@ def import_peer_queue(room_key, my_queue, peer, now, takeover=False, seen=None):
     for q in peer.get("queue", []):
         if q.get("draw", 0) <= now + (60 if takeover else 20):
             continue
+        if known is not None and not known(q.get("room", "")):
+            continue  # 本账号未关注该主播: 共享队列返房在列表找不到(2026-12-17孙铱实测浪费41秒), 不导入
         batch = (room_key(q.get("room", "")), int(q["draw"]))
         if seen is not None and batch in seen:
             continue  # already imported/handled once; re-import after miss caused 2026-12-16 tight loop
@@ -153,4 +158,17 @@ def browse_stagger(peer, now, my_due_at):
     pd = peer.get("browse_due_at") or 0
     if pd and abs(pd - my_due_at) < 300:
         return max(my_due_at, pd) + 300
+    return None
+
+
+def peer_claim(peer):
+    """对方当前认领(守房优先, 其次进房/等参加意图), 供开奖前预分工。"""
+    if not peer:
+        return None
+    g = peer.get("guard") or {}
+    if g.get("room"):
+        return {"room": g.get("room"), "prize": g.get("prize"), "draw": g.get("draw_epoch", 0)}
+    i = peer.get("intent") or {}
+    if i.get("room") and i.get("draw_epoch"):
+        return {"room": i.get("room"), "prize": i.get("prize"), "draw": i.get("draw_epoch", 0)}
     return None
