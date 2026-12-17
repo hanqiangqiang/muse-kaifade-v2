@@ -64,5 +64,5 @@ p = peer(guard={"room": "数字管理", "prize": "iPhone18Pro", "draw_epoch": no
 assert coord.pick_divided(rk, qs, p, now)["room"] == "国岳"  # 对方已守, 我去别的
 p = peer(); p["claims"] = [{"room": "国岳", "draw": now + 102, "ts": now}]
 assert coord.pick_divided(rk, qs, p, now)["room"] == "数字管理"  # 对方已认领国岳
-assert coord.pick_divided(rk, qs[:1], peer(guard={"room": "数字管理", "draw_epoch": now + 100}), now)["room"] == "数字管理"  # 无替代双守
+assert coord.pick_divided(rk, qs[:1], peer(guard={"room": "数字管理", "draw_epoch": now + 100}), now) is None  # Codex二轮: 对方已守不重复返房, 巡别的房(双守只在已进房decide路径)
 print("coord tests all pass")
