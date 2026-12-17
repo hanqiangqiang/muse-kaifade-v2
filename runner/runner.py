@@ -1184,7 +1184,7 @@ def find_cd(d):
     if m:
         v = int(m.group(1)) * 60 + int(m.group(2))
         if 0 < v <= 1200: return v
-    m = re.search(r"(?<![\d:：])(\d{1,2})\s*[:：]\s*(\d{2})\s*(?:后开奖|倒计时)", txt)
+    m = re.search(r"(?<![\d:：])(\d{1,2})\s*[:：]\s*(\d{2})[\s）)]{0,3}(?:后开奖|倒计时)", txt)  # OCR实测"02：20 ）后开奖"秒与后开奖间有空格括号(2026-12-17 08:41琦儿漏轮)
     if m:
         v = int(m.group(1)) * 60 + int(m.group(2))
         if 0 < v <= 1200: return v
