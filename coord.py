@@ -207,6 +207,14 @@ def try_scan_claim(device_id, room_key, room, within, now=None):
         # 对方recent_checks也在within内同样拒绝(兼容旧发布)
         peer_id, peer = peer_of(st, device_id)
         if peer_alive(peer, now):
+            for cl in peer.get("claims", []):
+                if room_key(cl.get("room", "")) == rk and cl.get("draw", 0) > now:
+                    return False, {"reason": "peer_join_claim", "owner": peer_id,
+                                   "peer_age": round(now - cl.get("ts", now), 1), "within_used": within}
+            guard = peer.get("guard") or {}
+            if guard and room_key(guard.get("room", "")) == rk:
+                return False, {"reason": "peer_guard", "owner": peer_id,
+                               "peer_age": round(now - peer.get("ts", now), 1), "within_used": within}
             for name, ts in (peer.get("recent_checks") or {}).items():
                 if room_key(name) == rk and now - ts < within:
                     return False, {"reason": "peer_recent_check", "owner": peer_id,
