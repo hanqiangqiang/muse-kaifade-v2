@@ -153,6 +153,7 @@ COORD_ID = "xiaomi"
 COORD_PEER = [None]
 COORD_SEEN = set()  # peer batches already imported/handled this process; never re-import
 COORD_RECENT = {}
+COORD_SHADOW = []  # 对方队列只读影子, 不进可执行queue
 COORD_BROWSE_DUE = [0]
 _coord_pub_at = [0]
 def coord_publish(doing="", force=False):
@@ -164,23 +165,44 @@ def coord_publish(doing="", force=False):
     except Exception:
         pass
 def coord_sync():
-    """共享发现+离线接管: 对方队列导入我队列(去重); 对方离线>180秒接管其未来轮。"""
+    """共享发现只读影子+离线接管(2026-12-17四家P0-1): 对方在线队列不进
+    本机可执行queue; 对方离线>180秒接管; 影子轮到返房时间且对方未认领/
+    未守时生成本机条目, return_to原子认领决定谁执行。"""
     if COORD is None:
         return
     try:
         _pid, peer = COORD.peer_of(COORD.read_state(), COORD_ID)
         COORD_PEER[0] = peer
         if not peer:
-            return
-        takeover = not COORD.peer_alive(peer, time.time())
+            COORD_SHADOW[:] = []; return
+        now = time.time()
+        COORD_SHADOW[:] = COORD.shadow_peer_queue(peer, now) if hasattr(COORD, "shadow_peer_queue") else []
+        takeover = not COORD.peer_alive(peer, now)
         for _q in queue:
             COORD_SEEN.add((room_key(_q.get("room", "")), int(_q.get("draw", 0))))
-        COORD_SEEN.difference_update({b for b in COORD_SEEN if b[1] < time.time() - 3600})
-        imp = COORD.import_peer_queue(room_key, queue, peer, time.time(), takeover=takeover, seen=COORD_SEEN, followed_rooms=CFG.get("followed_rooms"))
+        COORD_SEEN.difference_update({b for b in COORD_SEEN if b[1] < now - 3600})
+        imp = COORD.import_peer_queue(room_key, queue, peer, now, takeover=takeover, seen=COORD_SEEN, followed_rooms=CFG.get("followed_rooms"))
         for q in imp:
             queue.append(q)
-            alog(q["room"], "协同", f"{'对方离线接管' if takeover else '共享对方发现'} {q.get('prize')} {iso(q['draw'])}开奖记队列 本账号关注={'是' if q.get('followed_known') else '否, 不返房找交对方' if q.get('followed_known') is False else '未知'}")
-        if imp:
+            alog(q["room"], "协同", f"对方离线接管 {q.get('prize')} {iso(q['draw'])}开奖记队列 本账号关注={'是' if q.get('followed_known') else '否, 不返房找交对方' if q.get('followed_known') is False else '未知'}")
+        # 影子到期未认领生成执行条目(认领在return_to原子判定, 双台生成也只一台返)
+        if not takeover:
+            for q in COORD_SHADOW:
+                if q["draw"] - now > CFG.get("return_lead_s", 180) or q["draw"] - now <= 20:
+                    continue
+                batch = (room_key(q.get("room", "")), int(q["draw"]))
+                if batch in COORD_SEEN:
+                    continue
+                if COORD.peer_claimed(room_key, q.get("room"), q["draw"], peer, now):
+                    continue
+                if any(room_key(m.get("room", "")) == batch[0] and abs(m.get("draw", 0) - q["draw"]) < 90 for m in queue):
+                    continue
+                COORD_SEEN.add(batch)
+                queue.append({"room": q.get("room"), "prize": q.get("prize"), "draw": q["draw"],
+                              "found_at": q.get("found_at"), "shared_from": "shadow_unclaimed",
+                              "followed_known": COORD.followed_known(room_key, q.get("room"), CFG.get("followed_rooms"))})
+                alog(q.get("room"), "协同", f"影子轮到期对方未认领, 生成本机条目待原子认领 {q.get('prize')} {iso(q['draw'])}开奖")
+        if imp or queue:
             queue.sort(key=lambda x: x["draw"]); save_queue()
     except Exception:
         pass
@@ -506,7 +528,7 @@ def write_status(room, doing, last):
     try:
         with open(os.path.join(STATE_DIR, "status-now.json"), "w", encoding="utf-8") as f:
             json.dump({"ts": iso(), "room": room, "doing": doing, "last": last, "guard": GUARD,
-                       "queue_next": queue_str(), "queue": queue, "stats": stats,
+                       "queue_next": queue_str(), "queue": queue, "shadow_queue": COORD_SHADOW, "stats": stats,
                        "mode": CFG.get("mode"), "code_ver": CODE_VER}, f, ensure_ascii=False, indent=1)
     except Exception:
         pass
@@ -1648,6 +1670,7 @@ def handle_panel(room, d, _retry=0):
             queue.append({"room": room, "prize": prize, "draw": time.time() + secs, "found_at": iso()})
             queue.sort(key=lambda q: q["draw"]); save_queue()
         return "readonly"
+    _allow_double = [False]
     # 双台协同判定(参加前): 同批次分工/更近iPhone两台都去/跨台撞时间让位
     if COORD is not None and CFG.get("mode") == "live":
         try:
@@ -1667,18 +1690,18 @@ def handle_panel(room, d, _retry=0):
                     queue.sort(key=lambda q: q["draw"]); save_queue()
                 return "skip"
             elif "双账号同守" in _detail:
+                _allow_double[0] = True
                 alog(room, "协同", _detail, countdown_s=secs, prize=prize)
         except Exception as _e:
             alog(room, "协同", f"协同判定异常不阻断参加: {_e}")
-    if COORD is not None and hasattr(COORD, "try_claim"):
-        try:
-            if not COORD.try_claim(COORD_ID, room_key, room, time.time() + secs,
-                                   prefer_peer=(COORD_ID == "xiaomi")):
-                alog(room, "协同", "同轮默认单抽: 对方已认领/华为优先, 本台去巡未覆盖房",
-                     countdown_s=secs, prize=prize, draw_at=drawt)
-                return "skip"
-        except Exception as _e:
-            alog(room, "协同", f"认领异常不阻断参加: {_e}")
+    if COORD is not None and hasattr(COORD, "try_join_claim"):
+        _ok, _cd = COORD.try_join_claim(COORD_ID, room_key, room, time.time() + secs,
+                                        prefer_peer=(COORD_ID == "xiaomi"), account=COORD_ID, allow_double=_allow_double[0])
+        alog(room, "协同", f"claim_attempt join result={_ok} reason={_cd.get('reason')} owner={_cd.get('owner')} peer_age={_cd.get('peer_age')}",
+             countdown_s=secs, prize=prize, draw_at=drawt)
+        if not _ok:
+            return "skip"
+        coord_publish("参加认领", force=True)
     cq = None if is_redpacket(room) else conflict_top(queue, time.time() + secs, prize)
     if cq:
         alog(room, "跳过", f"撞时间让位: 本轮{prize}开奖{drawt}与队列{cq['room']} {cq.get('prize')}开奖差<180秒, 优先iPhone/MacBook不参加本轮",
@@ -1699,7 +1722,14 @@ def icon_wait_for(room):
     if is_focus(room): return 32
     return 30
 
-def check_room(room, ax, ay):
+def check_room(room, ax, ay, claimed=False):
+    # 所有进房入口先扫描认领(P0-4); return_to已参加认领时claimed=True不重复拦
+    if COORD is not None and not claimed and hasattr(COORD, "try_scan_claim"):
+        _within = 120 if is_focus(room) else 300
+        _ok, _cd = COORD.try_scan_claim(COORD_ID, room_key, room, _within)
+        alog(room, "协同", f"claim_attempt scan result={_ok} reason={_cd.get('reason')} owner={_cd.get('owner')} peer_age={_cd.get('peer_age')} within_used={_cd.get('within_used')}")
+        if not _ok:
+            return "skip_claimed"
     COORD_RECENT[room] = time.time(); coord_publish("查房认领", force=True)
     write_status(room, "进房查福袋", "见记录")
     t0 = time.time(); tap(ax, ay); time.sleep(3)
@@ -1726,6 +1756,7 @@ def check_room(room, ax, ay):
         exit_room(room); return "panelfail"
     panelfail_streak[0] = 0
     r = handle_panel(room, d)
+    coord_publish("守房变化" if r == "joined" else "查房结束", force=True)
     if r == "joined":
         # 开奖后退房前读下一轮真实倒计时记队列(2026-12-17孙铱下一轮没记录教训):
         # 不推算, 读到才记; 队列有240秒内轮次则不耽误返房。最多连读2轮。
@@ -1826,15 +1857,13 @@ def return_to(q):
     if q.get("followed_known") is False:
         alog(room, "协同", "共享轮本账号未关注该主播, 列表找不到不返房找, 交已关注的对方守(2026-12-17孙铱/宜婴实测)")
         return
-    if COORD is not None and hasattr(COORD, "try_claim"):
-        try:
-            if not COORD.try_claim(COORD_ID, room_key, room, q["draw"],
-                                   prefer_peer=(COORD_ID == "xiaomi")):
-                alog(room, "协同", "同轮默认单抽: 对方已认领/华为优先, 本台不返房去巡未覆盖房")
-                return "skip_claimed"
-        except Exception:
-            pass
-        alog(room, "协同", "认领本轮返房, 对方撞时间选别的轮")
+    if COORD is not None and hasattr(COORD, "try_join_claim"):
+        _ok, _cd = COORD.try_join_claim(COORD_ID, room_key, room, q["draw"],
+                                        prefer_peer=(COORD_ID == "xiaomi"), account=COORD_ID)
+        alog(room, "协同", f"claim_attempt return_to result={_ok} reason={_cd.get('reason')} owner={_cd.get('owner')} peer_age={_cd.get('peer_age')}")
+        if not _ok:
+            return "skip_claimed"
+        coord_publish("返房认领", force=True)
     write_status(room, "返房参加", "队列到时")
     while q["draw"] - time.time() > CFG["return_lead_s"]:
         time.sleep(3)
@@ -1854,7 +1883,7 @@ def return_to(q):
     if q["draw"] - time.time() < 35:
         alog(room, "返房", f"剩余{int(q['draw']-time.time())}秒太紧，仍尝试进房")
     for attempt in range(2):
-        r = check_room(room, coords[0], coords[1])
+        r = check_room(room, coords[0], coords[1], claimed=True)
         remaining = q["draw"] - time.time()
         if r not in ("nobag", "ui_unresolved", "retry_queue"):
             # 读到别的批次被跳过/面板失败但队列目标轮还远: 保留条目重返一次, 不许吃掉
@@ -2134,7 +2163,7 @@ def main():
                 if (any(s in name for s in skip_set) and not is_focus(name)) or "正在" in name: continue
                 if not is_followed(name): continue  # 只抽已关注名单(2026-12-17用户)
                 if room_next_scan(name) > time.time(): continue  # 双轨退避/非目标冷却, 重点房不绕过
-                if COORD is not None and not is_redpacket(name) and COORD.peer_recently_checked(room_key, name, COORD_PEER[0], time.time(), within=120 if is_focus(name) else 300):
+                if COORD is not None and COORD.peer_recently_checked(room_key, name, COORD_PEER[0], time.time(), within=120 if is_focus(name) else 300):
                     continue  # 协同查房去重: 对方120秒内刚查过, 我去别的房
                 if any(room_key(q["room"]) == room_key(name) and q["draw"] - time.time() > CFG["return_lead_s"] for q in queue): continue
                 cd = 120 if is_focus(name) else (240 if (focus_window() and is_redpacket(name)) else (420 if any(a in name for a in A) else 600))

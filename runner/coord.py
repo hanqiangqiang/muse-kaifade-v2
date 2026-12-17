@@ -28,11 +28,13 @@ def _lock():
                 msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1); return f
             except OSError:
                 time.sleep(0.1)
+        f.close(); return None  # 锁超时明确失败, 不许无锁继续写(2026-12-17四家P0-2)
     except ImportError:
-        pass
-    return f
+        return f  # 非Windows单测环境无msvcrt, 单进程测试可用
 
 def _unlock(f):
+    if f is None:
+        return
     try:
         import msvcrt; msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
     except Exception:
@@ -47,8 +49,16 @@ def read_state():
     except Exception:
         return {}
 
+def _write_state(st):
+    tmp = STATE_PATH + f".tmp{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(st, fh, ensure_ascii=False)
+    os.replace(tmp, STATE_PATH)
+
 def publish(device_id, queue, guard, recent_checks, browse_due_at, doing=""):
     f = _lock()
+    if f is None:
+        return False
     try:
         st = read_state()
         claims = [c for c in (st.get(device_id) or {}).get("claims", [])
@@ -57,17 +67,15 @@ def publish(device_id, queue, guard, recent_checks, browse_due_at, doing=""):
                          "guard": guard, "recent_checks": dict(recent_checks or {}),
                          "browse_due_at": browse_due_at, "doing": doing,
                          "claims": claims}
-        tmp = STATE_PATH + f".tmp{os.getpid()}"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(st, fh, ensure_ascii=False)
-        os.replace(tmp, STATE_PATH)
+        _write_state(st); return True
     except Exception:
-        pass
+        return False
     finally:
         _unlock(f)
 
 def peer_of(state, device_id):
-    for k, v in (state or {}).items():
+    for k in ("huawei", "xiaomi"):
+        v = (state or {}).get(k)
         if k != device_id and isinstance(v, dict):
             return k, v
     return None, None
@@ -97,16 +105,14 @@ def decide(room_key, room, prize, draw, my_queue, peer, now):
                 return "yield_peer_iphone", f"对方有撞时间iPhone/MacBook轮{q.get('room')}, 本轮让位", q
     # 1 同批次对方已守
     if guard and _same_batch(room_key, room, draw, guard.get("room"), guard.get("draw_epoch")):
+        if draw - now > 180:
+            return "skip_other", "对方已守同批次且开奖>180秒, 等待窗口去巡未覆盖房", None
         others = [q for q in list(my_queue or []) + peer_queue
                   if not _same_batch(room_key, room, draw, q.get("room"), q.get("draw"))
                   and q.get("draw", 0) - now <= 900]
         if others:
             return "skip_other", f"对方已守同批次, 另有{len(others)}轮已知, 我去别的轮", \
                    min(others, key=lambda q: (_prio(q.get("prize")), q["draw"]))
-        if draw - now > 180:
-            # 等待窗口巡房(2026-12-17用户): 一台参加守房, 另一台不提前同等,
-            # 利用等待窗口巡未覆盖房发现近轮, 临近参加窗口再返房
-            return "skip_other", "对方已守同批次且开奖>180秒, 等待窗口去巡未覆盖房", None
         return "join", "对方已守同批次且无其他已知轮, 双账号同守", None
     # 2 对方更近的高优先轮: 两台都去近的
     if _prio(prize) == 0:
@@ -119,11 +125,15 @@ def decide(room_key, room, prize, draw, my_queue, peer, now):
             return "redirect_near", f"对方发现更近iPhone/MacBook轮{q.get('room')}早{int(draw-q['draw'])}秒, 两台都去近的, 本轮记队列", q
     return "join", "无协同冲突", None
 
-def import_peer_queue(room_key, my_queue, peer, now, takeover=False, seen=None, followed_rooms=None):
-    """共享发现/离线接管: 返回应导入的对方队列条目(去重)。"""
+def shadow_peer_queue(peer, now):
+    """对方队列只读影子(2026-12-17四家P0-1): 看得见不进可执行队列。"""
     if not peer:
         return []
-    if not takeover and not peer_alive(peer, now):
+    return [dict(q, shadow=True) for q in peer.get("queue", []) if q.get("draw", 0) > now + 20]
+
+def import_peer_queue(room_key, my_queue, peer, now, takeover=False, seen=None, followed_rooms=None):
+    """仅离线接管才把对方队列变可执行; 在线共享只进影子, 不复制执行权。"""
+    if not peer or not takeover:
         return []
     out = []
     for q in peer.get("queue", []):
@@ -176,60 +186,81 @@ def followed_known(room_key, room, followed_rooms):
     return False
 
 def publish_claim(device_id, room, draw, now=None):
-    """认领一轮(返房/守房前写共享状态), 对方撞时间时选别的轮。"""
-    now = now or time.time()
+    ok, _detail = try_join_claim(device_id, lambda r: r, room, draw, now=now)
+    return ok
+
+def try_scan_claim(device_id, room_key, room, within, now=None):
+    """扫描认领按房原子认领(P0-3/P0-4): within秒内同房只许一台查。
+    返回(ok, detail dict含owner/peer_age/within_used/reason)。锁失败明确拒绝。"""
+    now = now or time.time(); rk = room_key(room or "")
     f = _lock()
+    if f is None:
+        return False, {"reason": "lock_timeout", "owner": None, "peer_age": None, "within_used": within}
     try:
         st = read_state()
-        me = st.get(device_id) or {}
-        claims = [c for c in me.get("claims", []) if c.get("draw", 0) > now - 600]
-        if not any(c.get("room") == room and abs(c.get("draw", 0) - draw) < 90 for c in claims):
-            claims.append({"room": room, "draw": draw, "ts": now})
-        me["claims"] = claims
-        st[device_id] = me
-        tmp = STATE_PATH + f".tmp{os.getpid()}"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(st, fh, ensure_ascii=False)
-        os.replace(tmp, STATE_PATH)
-    except Exception:
-        pass
+        scans = {k: v for k, v in (st.get("scan_claims") or {}).items()
+                 if v.get("expires", 0) > now}
+        cur = scans.get(rk)
+        if cur and cur.get("owner") != device_id:
+            return False, {"reason": "peer_scan_claim", "owner": cur.get("owner"),
+                           "peer_age": round(now - cur.get("ts", now), 1), "within_used": within}
+        # 对方recent_checks也在within内同样拒绝(兼容旧发布)
+        peer_id, peer = peer_of(st, device_id)
+        if peer_alive(peer, now):
+            for name, ts in (peer.get("recent_checks") or {}).items():
+                if room_key(name) == rk and now - ts < within:
+                    return False, {"reason": "peer_recent_check", "owner": peer_id,
+                                   "peer_age": round(now - ts, 1), "within_used": within}
+        scans[rk] = {"owner": device_id, "room": room, "ts": now, "expires": now + within}
+        st["scan_claims"] = scans
+        me = st.get(device_id) or {}; me["ts"] = now; st[device_id] = me
+        _write_state(st)
+        return True, {"reason": "claimed", "owner": device_id, "peer_age": None, "within_used": within}
+    except Exception as e:
+        return False, {"reason": f"claim_error:{e}", "owner": None, "peer_age": None, "within_used": within}
     finally:
         _unlock(f)
 
-
-def try_claim(device_id, room_key, room, draw, now=None, prefer_peer=False):
-    """Atomically claim one batch before joining (2026-12-17 early-entry stage1).
-    Default single-draw: peer claim/guard wins. Xiaomi prefer_peer lets Huawei
-    take a round already in Huawei queue while >90s remain; Xiaomi patrols.
-    At <=90s Xiaomi may rescue if Huawei has not claimed/guarded."""
-    now = now or time.time()
+def try_join_claim(device_id, room_key, room, draw, now=None, prefer_peer=False, account=None, allow_double=False):
+    """参加认领按(轮次,账号)原子认领(P0-3): 同账号同轮唯一; 默认单抽
+    对方已认领/已守则拒绝, 双守由decide无其他轮时放行后以allow_double调用。
+    返回(ok, detail)。锁/读/写失败一律不算认领成功。"""
+    now = now or time.time(); account = account or device_id
     f = _lock()
+    if f is None:
+        return False, {"reason": "lock_timeout", "owner": None, "peer_age": None}
     try:
         st = read_state()
         peer_id, peer = peer_of(st, device_id)
-        if peer_alive(peer, now):
+        peer_age = round(now - peer.get("ts", now), 1) if peer else None
+        if peer_alive(peer, now) and not allow_double:
             if peer_claimed(room_key, room, draw, peer, now):
-                return False
+                return False, {"reason": "peer_join_claim_or_guard", "owner": peer_id, "peer_age": peer_age}
             if prefer_peer and draw - now > 90 and not (peer.get("guard") or {}):
                 if any(_same_batch(room_key, room, draw, q.get("room"), q.get("draw"))
                        for q in peer.get("queue", [])):
-                    return False
+                    return False, {"reason": "huawei_first_queue", "owner": peer_id, "peer_age": peer_age}
+        joins = {k: v for k, v in (st.get("join_claims") or {}).items()
+                 if v.get("draw", 0) > now - 600}
+        key = f"{room_key(room or '')}|{int(draw)}|{account}"
+        joins[key] = {"owner": device_id, "account": account, "room": room,
+                      "draw": draw, "ts": now}
+        st["join_claims"] = joins
         me = st.get(device_id) or {}
-        claims = [c for c in me.get("claims", []) if c.get("draw", 0) > now - 600]
-        if not any(_same_batch(room_key, room, draw, c.get("room"), c.get("draw")) for c in claims):
-            claims.append({"room": room, "draw": draw, "ts": now})
-        me["claims"] = claims
-        me["ts"] = now
-        st[device_id] = me
-        tmp = STATE_PATH + f".tmp{os.getpid()}"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(st, fh, ensure_ascii=False)
-        os.replace(tmp, STATE_PATH)
-        return True
-    except Exception:
-        return True  # coordination failure must not block a valid join
+        claims = [x for x in me.get("claims", []) if x.get("draw", 0) > now - 600]
+        if not any(_same_batch(room_key, room, draw, x.get("room"), x.get("draw")) for x in claims):
+            claims.append({"room": room, "draw": draw, "ts": now, "account": account})
+        me["claims"] = claims; me["ts"] = now; st[device_id] = me
+        _write_state(st)
+        return True, {"reason": "claimed", "owner": device_id, "peer_age": peer_age}
+    except Exception as e:
+        return False, {"reason": f"claim_error:{e}", "owner": None, "peer_age": None}
     finally:
         _unlock(f)
+
+def try_claim(device_id, room_key, room, draw, now=None, prefer_peer=False):
+    ok, _d = try_join_claim(device_id, room_key, room, draw, now=now, prefer_peer=prefer_peer)
+    return ok
 
 def peer_claimed(room_key, room, draw, peer, now):
     """对方已认领/已守同批次(开奖差<90秒同房)。"""
