@@ -1973,13 +1973,14 @@ def is_douyin_page(d):
     # 2026-12-17小米实测: 推荐页顶部 热点/直播/团购/关注/商城/推荐 齐全,
     # 但底部首页/朋友未被识图读到, 只认底部会连续误判未刷成(12:15后逾期3小时)。
     # 顶部页签组合桌面页没有, 可作抖音页特征; 仍要求推荐+商城+关注/团购齐全。
-    return "推荐" in tx and "商城" in tx and ("关注" in tx or "团购" in tx)
+    return ("推荐" in tx or "热点" in tx) and "商城" in tx and ("关注" in tx or "团购" in tx)
 
 def is_douyin_recommend_page(d):
     """抖音主页推荐页: 抖音页面特征+推荐字样, 且不在直播列表。"""
     if not is_douyin_page(d): return False
     tx = " ".join(texts(d))
-    return "推荐" in tx and "正在直播" not in tx
+    # 2026-12-17 15:32小米实测: 顶部 热点/直播/团购/关注/商城 齐全但"推荐"二字漏读
+    return ("推荐" in tx or "热点" in tx) and "正在直播" not in tx
 
 def browse_one():
     """抽满1小时刷1个主页推荐短视频(2026-12-13 18:15用户定): 只看不点赞不评论, 偶尔看评论区; 守房中不调用, 开奖后由主循环执行"""
@@ -1989,6 +1990,8 @@ def browse_one():
             d = ocr(); tx = texts(d); alltxt = " ".join(tx)
             if any(k in alltxt for k in PAY_KEYS):
                 key(4); time.sleep(1); continue
+            if is_douyin_recommend_page(d):
+                break
             hit = [l for l in d["lines"] if l["text"].strip() == "推荐" and l["y"] < 250]
             if hit and "编辑主页" not in alltxt:
                 tap(hit[0]["x"], hit[0]["y"]); time.sleep(2); break
