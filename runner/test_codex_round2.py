@@ -115,4 +115,10 @@ try:
 finally:
     time.sleep = orig_sleep
 shutil.rmtree(_tmp, ignore_errors=True)
+# 先到先认领: 华为队列有同轮但未认领, 小米在房内可认领(删huawei_first_queue)
+coord.publish('huawei', [{"room": "陈三废", "prize": "iPhone17", "draw": now + 200}], None, {}, 0)
+coord.publish('xiaomi', [], None, {}, 0)
+ok, d = coord.try_join_claim('xiaomi', R.room_key, '陈三废', now + 200, prefer_peer=True, account='xiaomi')
+assert ok, d
+coord.release_join_claim('xiaomi', R.room_key, '陈三废', now + 200)
 print("codex round2 tests all pass")
