@@ -43,11 +43,19 @@ def _unlock(f):
     except Exception: pass
 
 def read_state():
+    # 文件不存在=首次运行空状态; 文件存在但损坏/读失败绝不当空状态(Codex三轮:
+    # 旧版return{}后认领把损坏文件覆盖成空, 对方认领/守房全丢可重复认领)。
+    # 抛错由调用方拒绝认领/发布并保留原文件证据, 不覆盖。
+    if not os.path.exists(STATE_PATH):
+        return {}
     try:
         with open(STATE_PATH, encoding="utf-8") as fh:
-            return json.load(fh)
-    except Exception:
-        return {}
+            st = json.load(fh)
+    except Exception as e:
+        raise ValueError(f"state_corrupt:{e}")
+    if not isinstance(st, dict):
+        raise ValueError("state_corrupt:not_a_dict")
+    return st
 
 def _write_state(st):
     tmp = STATE_PATH + f".tmp{os.getpid()}"
@@ -84,25 +92,31 @@ def peer_alive(peer, now):
     return bool(peer) and now - peer.get("ts", 0) <= PEER_OFFLINE_S
 
 def _prio(prize):
-    return 0 if re.search(r"iPhone|MacBook|苹果\s*(?:1[678]|Duo)", prize or "", re.I) else 1
+    # 配件段不算iPhone级(Codex四轮: iPhone17手机壳曾按iPhone优先挡别的轮)
+    p = re.sub(r"(?:iPhone\s*\d*\s*(?:Pro|Max)?|华为|小米|苹果|红米|Redmi)\s*(?:手机壳|保护壳|耳机|充电器|数据线|钢化膜|支架)", "", prize or "", flags=re.I)
+    return 0 if re.search(r"iPhone|MacBook|苹果\s*(?:1[678]|Duo)", p, re.I) else 1
 
 def _same_batch(room_key, room, draw, other_room, other_draw):
     return room_key(room) == room_key(other_room or "") and abs(draw - (other_draw or 0)) < 90
 
-def decide(room_key, room, prize, draw, my_queue, peer, now):
+def decide(room_key, room, prize, draw, my_queue, peer, now, can_join=None):
     """参加前协同判定。返回(action, detail, target_queue_entry或None)
     action: join / skip_other / redirect_near / yield_peer_iphone"""
     if not peer_alive(peer, now):
         return "join", "对方离线/无状态, 独立参加", None
     guard = peer.get("guard") or {}
     peer_queue = [q for q in peer.get("queue", []) if q.get("draw", 0) > now + 20]
-    # 3 跨台撞时间让位
+    # 3 跨台撞时间让位(Codex四轮: 对方已守/已认领的不同轮是对方在处理,
+    # 不是本机取舍, 不得挡本机可参加轮; 16:28华为刘媛媛红米剩123秒被
+    # 小米已守陈三废iPhone挡退房, 59秒后重找只剩64秒。本机未关注接不了的
+    # 轮同样不挡。只剩对方队列里未认领且本机能接的iPhone轮才让位去接)
     if _prio(prize) == 1:
-        for q in peer_queue + ([{"room": guard.get("room"), "prize": guard.get("prize"),
-                                  "draw": guard.get("draw_epoch", 0)}] if guard else []):
+        for q in peer_queue:
             if _prio(q.get("prize")) == 0 and abs(q.get("draw", 0) - draw) < 180 \
-               and not _same_batch(room_key, room, draw, q.get("room"), q.get("draw")):
-                return "yield_peer_iphone", f"对方有撞时间iPhone/MacBook轮{q.get('room')}, 本轮让位", q
+               and not _same_batch(room_key, room, draw, q.get("room"), q.get("draw")) \
+               and not peer_claimed(room_key, q.get("room"), q.get("draw"), peer, now) \
+               and (can_join is None or can_join(q.get("room"))):
+                return "yield_peer_iphone", f"对方队列有未认领撞时间iPhone/MacBook轮{q.get('room')}且本机可接, 本轮让位", q
     # 1 同批次对方已守
     if guard and _same_batch(room_key, room, draw, guard.get("room"), guard.get("draw_epoch")):
         if draw - now > 180:
@@ -119,7 +133,9 @@ def decide(room_key, room, prize, draw, my_queue, peer, now):
         near = [q for q in peer_queue
                 if _prio(q.get("prize")) == 0 and draw - q["draw"] >= 60
                 and q["draw"] - now <= 360 and q["draw"] - now > 45
-                and not _same_batch(room_key, room, draw, q.get("room"), q.get("draw"))]
+                and not _same_batch(room_key, room, draw, q.get("room"), q["draw"])
+                and not peer_claimed(room_key, q.get("room"), q["draw"], peer, now)
+                and (can_join is None or can_join(q.get("room")))]
         if near:
             q = min(near, key=lambda x: x["draw"])
             return "redirect_near", f"对方发现更近iPhone/MacBook轮{q.get('room')}早{int(draw-q['draw'])}秒, 两台都去近的, 本轮记队列", q
@@ -173,17 +189,58 @@ def browse_stagger(peer, now, my_due_at):
         return max(my_due_at, pd) + 300
     return None
 
+# 参加资格严格键(Codex二轮): room_key前缀归一只做巡房去重/冷却, 不能做关注判定
+# (国岳同款店曾被room_key归一成国岳误放行)。这里只剥日期/标点/人数/号数尾巴,
+# 别名只认实测账号名全称, 仿冒汉字后缀一律不放行。
+_FOLLOW_ALIAS = {"宜婴红山茶花": "孙铱", "陈三废": "陈三废姐弟", "高眭眭": "高芋芋",
+                 "白鸽搬新家了": "张白鸽", "巴图博谷": "巴图", "刘媛媛媛之有物": "刘媛媛"}
+_FOLLOW_PREFIX_ALIAS = (("宜婴红山茶花", "孙铱"), ("遥发服装降温", "遥发服装"))
+def strict_room_key(name):
+    k = re.sub(r"^\d{1,2}月\d{1,2}日?", "", str(name or "").strip())
+    k = re.sub(r"\d{1,2}月\d{1,2}.*$", "", k)
+    k = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", k).lower()
+    k = re.sub(r"\d+(?:\.\d+)?万$", "", k)
+    k = re.sub(r"\d{1,2}号(?:数字|数码|数)?$", "", k)  # 国岳17号数字...截断后缀
+    k = re.sub(r"(?<=[\u4e00-\u9fff])\d+$", "", k)
+    k = re.sub(r"(?<=[\u4e00-\u9fff])[a-z]{1,2}$", "", k)
+    if k in _FOLLOW_ALIAS:
+        return _FOLLOW_ALIAS[k]
+    for prefix, canon in _FOLLOW_PREFIX_ALIAS:
+        if k.startswith(prefix) and re.fullmatch(r"[0-9号月日来]*", k[len(prefix):]):
+            return canon
+    return k
 def followed_known(room_key, room, followed_rooms):
-    """本账号是否已知关注该主播。followed_rooms为空=名单未知(华为长名单),
-    返回None不拦截; 非空(小米短名单)按规范化房名前缀匹配。"""
+    """本账号是否已知关注该主播。followed_rooms为空=名单未知, fail-closed
+    返回False不放行(Codex四轮: 空名单曾当不限制); 非空按严格键精确匹配
+    (截断名: 读到的名字是关注全称的前缀且>=4字才放行)。"""
     if not followed_rooms:
-        return None
-    rk = room_key(room or "")
+        return False
+    rk = strict_room_key(room)
     for name in followed_rooms:
-        nk = room_key(name or "")
-        if nk and (rk == nk or rk.startswith(nk) or nk.startswith(rk)):
+        nk = strict_room_key(name)
+        if nk and (rk == nk or (len(rk) >= 4 and nk.startswith(rk))):
+            return True
+        # 队列截断名带号数尾巴(国岳17号数字...): 关注名后只跟数字/号/数字二字才放行,
+        # 仿冒汉字后缀(国岳同款店)余下含汉字不放行
+        if nk and rk.startswith(nk) and re.fullmatch(r"[0-9号数字码月日]*", rk[len(nk):]):
+            return True
+        # 截断的账号全称(实测队列房名"刘媛媛·媛"): 是已知别名全称的前缀
+        if len(rk) >= 4 and any(canon == nk and full.startswith(rk) for full, canon in _FOLLOW_ALIAS.items()):
             return True
     return False
+
+def same_room_strict(candidate, target):
+    """列表实际候选与队列目标是否同房(Codex三轮): 点击前那一行严格匹配,
+    国岳同款店排在国岳前也不能点。候选截断(候选是目标前缀>=4字)放行;
+    候选多汉字后缀不放行; 别名全称/截断按严格键归一后相等放行。"""
+    ck, tk = strict_room_key(candidate), strict_room_key(target)
+    if ck and ck == tk:
+        return True
+    if len(ck) >= 4 and tk.startswith(ck):
+        return True
+    # 目标是别名全称截断(刘媛媛·媛), 候选是全称(刘媛媛·媛之有物->刘媛媛)
+    return any(canon == ck and full.startswith(tk) and len(tk) >= 4
+               for full, canon in _FOLLOW_ALIAS.items())
 
 def publish_claim(device_id, room, draw, now=None):
     ok, _detail = try_join_claim(device_id, lambda r: r, room, draw, now=now)
@@ -241,15 +298,22 @@ def try_join_claim(device_id, room_key, room, draw, now=None, prefer_peer=False,
         st = read_state()
         peer_id, peer = peer_of(st, device_id)
         peer_age = round(now - peer.get("ts", now), 1) if peer else None
-        if peer_alive(peer, now) and not allow_double:
-            if peer_claimed(room_key, room, draw, peer, now):
-                return False, {"reason": "peer_join_claim_or_guard", "owner": peer_id, "peer_age": peer_age}
-            if prefer_peer and draw - now > 90 and not (peer.get("guard") or {}):
-                if any(_same_batch(room_key, room, draw, q.get("room"), q.get("draw"))
-                       for q in peer.get("queue", [])):
-                    return False, {"reason": "huawei_first_queue", "owner": peer_id, "peer_age": peer_age}
         joins = {k: v for k, v in (st.get("join_claims") or {}).items()
                  if v.get("draw", 0) > now - 600}
+        # 同一任务同一账号重复认领=持有者复用(Codex二轮: return_to认领后
+        # handle_panel再认领曾被already_claimed拒绝, 正常参加被自己拦住)
+        if any(v.get("account") == account and _same_batch(room_key, room, draw, v.get("room"), v.get("draw")) for v in joins.values()):
+            return True, {"reason": "already_claimed_same_account_reuse", "owner": device_id, "peer_age": peer_age}
+        if peer_alive(peer, now) and not allow_double:
+            # 对方刚进同房巡查(<60秒, 还没来得及参加认领): 我不重复返房, 保留队列稍后重试
+            _sc = (st.get("scan_claims") or {}).get(room_key(room or ""))
+            if _sc and _sc.get("owner") not in (None, device_id) and _sc.get("expires", 0) > now and now - _sc.get("ts", now) < 60:
+                return False, {"reason": "peer_scan_claim", "owner": _sc.get("owner"), "peer_age": peer_age}
+            if peer_claimed(room_key, room, draw, peer, now):
+                return False, {"reason": "peer_join_claim_or_guard", "owner": peer_id, "peer_age": peer_age}
+            # prefer_peer/huawei_first_queue已删(Codex二轮真机12:03: 小米已在房内
+            # 读到面板被华为队列同轮挡住, 华为随后无图标双漏): 先到先认领,
+            # 对方已认领/已守由peer_claimed拦, 不再按设备优先级空等
         key = f"{room_key(room or '')}|{int(draw)}|{account}"
         joins[key] = {"owner": device_id, "account": account, "room": room,
                       "draw": draw, "ts": now}
@@ -263,6 +327,32 @@ def try_join_claim(device_id, room_key, room, draw, now=None, prefer_peer=False,
         return True, {"reason": "claimed", "owner": device_id, "peer_age": peer_age}
     except Exception as e:
         return False, {"reason": f"claim_error:{e}", "owner": None, "peer_age": None}
+    finally:
+        _unlock(f)
+
+def release_join_claim(device_id, room_key, room, draw, now=None):
+    """明确没点参加(找房失败/主动放弃)立即释放认领, 对方才能接管(Codex二轮:
+    原版无释放, 无效认领占任务到过期致双漏)。已守房同批次绝不释放。"""
+    now = now or time.time()
+    f = _lock()
+    if f is None:
+        return False
+    try:
+        st = read_state()
+        me = st.get(device_id) or {}
+        guard = me.get("guard") or {}
+        if guard and _same_batch(room_key, room, draw, guard.get("room"), guard.get("draw_epoch")) and guard.get("draw_epoch", 0) > now:
+            return False
+        joins = {k: v for k, v in (st.get("join_claims") or {}).items()
+                 if not (v.get("owner") == device_id and _same_batch(room_key, room, draw, v.get("room"), v.get("draw")))}
+        st["join_claims"] = joins
+        me["claims"] = [x for x in me.get("claims", [])
+                        if not _same_batch(room_key, room, draw, x.get("room"), x.get("draw"))]
+        me["ts"] = now; st[device_id] = me
+        _write_state(st)
+        return True
+    except Exception:
+        return False
     finally:
         _unlock(f)
 
@@ -285,14 +375,34 @@ def pick_divided(room_key, qs, peer, now, lead=300, prio=None):
     我选差<180秒的未认领轮; 无替代轮才双守。未关注的共享轮
     (followed_known=False)不选(列表找不到, 2026-12-17孙铱/宜婴实测)。"""
     prio = prio or (lambda q: _prio(q.get("prize")))
+    # 只选已到返房时间的轮(Codex二轮: 175秒普通轮 vs 345秒iPhone轮曾选345
+    # 再在return_to空等/认领自拦丢轮); 认领被拒的轮20秒内不重选, 先巡别的房
     due = [q for q in qs if q["draw"] - now <= lead
-           and q.get("followed_known") is not False]
+           and q.get("followed_known") is not False
+           and q.get("_claim_retry_at", 0) <= now]
+    if not due:
+        return None
+    # 重启续守轮优先于一切(Codex三轮: 已参加剩85秒被另一轮iPhone抢走):
+    rec = [q for q in due if q.get("_recover_guard")]
+    if rec:
+        return min(rec, key=lambda q: q["draw"])
+    # 出发前一次决定撞时间(Codex三轮: 175秒红米先选、进房后conflict_top才拦白跑):
+    # 队列里有差<180秒iPhone/MacBook轮(哪怕还没到返房时间)就不出发去非优先轮,
+    # 等优先轮到期直接去它; 期间主循环巡别的房, 不房外干等
+    # 挡路的优先轮必须本机真能接(Codex四轮): 对方已守/已认领或本机未关注
+    # 的iPhone轮不算本机取舍, 不挡本机可参加轮
+    due = [q for q in due if prio(q) == 0 or not any(
+        o is not q and prio(o) == 0 and abs(o["draw"] - q["draw"]) < 180
+        and o.get("followed_known") is not False
+        and not peer_claimed(room_key, o.get("room"), o["draw"], peer, now)
+        and not _same_batch(room_key, q.get("room"), q["draw"], o.get("room"), o["draw"])
+        for o in qs)]
     if not due:
         return None
     earliest = min(due, key=lambda q: q["draw"])
-    cands = [q for q in qs if abs(q["draw"] - earliest["draw"]) < 180
-             and q.get("followed_known") is not False]
+    cands = [q for q in due if abs(q["draw"] - earliest["draw"]) < 180]
     free = [q for q in cands
             if not peer_claimed(room_key, q.get("room"), q["draw"], peer, now)]
-    pool = free if free else cands
-    return min(pool, key=lambda q: (prio(q), q["draw"]))
+    if not free:
+        return None  # 对方已认领/已守全部到期轮: 不重复返房, 巡未覆盖房, 条目保留待释放接管
+    return min(free, key=lambda q: (prio(q), q["draw"]))

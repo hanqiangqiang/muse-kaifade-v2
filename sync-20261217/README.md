@@ -15,3 +15,8 @@
 4. code 双台对照，ledger 查轮次
 
 材料完整度降权在各 session 文件内明说，未读完不凑结论。
+
+## 正式项目与讨论材料（分清，勿混）
+
+- **正式项目**：`project/`（正式代码/规则，当前 V7，华为 git `88a2d81`/code `5cccda43`，小米 git `9ea9d12`/code `35acdb47`）+ `VERSIONS-20261217.md`（正式版本记录）。以 Windows 双台运行版为准。
+- **讨论材料包**（给 GPT/Codex/四家审查用，不是正式项目、不能直接部署）：`codex-round2/`~`codex-round5/`、`codex-final/`、`cooldown-restart/`、`sessions/`、`transcripts/`。材料里的代码是审查时快照，与正式项目不一致时以正式项目为准。
