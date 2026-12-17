@@ -2057,6 +2057,7 @@ def main():
                     elif queue_return_done(q, time.time(), _return_ok):
                         if q in queue:
                             queue.remove(q)
+                            COORD_SEEN.add((room_key(q.get("room", "")), int(q.get("draw", 0))))  # 本轮已处理完, 影子轮不重复生成同批次
                     else:
                         q["_return_retries"] = q.get("_return_retries", 0) + 1
                         alog(q["room"], "返房", "返房异常保留队列条目, 下一轮重返一次不丢轮")

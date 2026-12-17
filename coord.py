@@ -277,13 +277,9 @@ def try_join_claim(device_id, room_key, room, draw, now=None, prefer_peer=False,
                 return False, {"reason": "peer_scan_claim", "owner": _sc.get("owner"), "peer_age": peer_age}
             if peer_claimed(room_key, room, draw, peer, now):
                 return False, {"reason": "peer_join_claim_or_guard", "owner": peer_id, "peer_age": peer_age}
-            if prefer_peer and draw - now > 90 and not (peer.get("guard") or {}):
-                _peer_busy_earlier = any(not _same_batch(room_key, room, draw, q.get("room"), q.get("draw"))
-                                         and 0 < draw - q.get("draw", 0) < 180
-                                         for q in peer.get("queue", []))
-                if not _peer_busy_earlier and any(_same_batch(room_key, room, draw, q.get("room"), q.get("draw"))
-                       for q in peer.get("queue", [])):
-                    return False, {"reason": "huawei_first_queue", "owner": peer_id, "peer_age": peer_age}
+            # prefer_peer/huawei_first_queue已删(Codex二轮真机12:03: 小米已在房内
+            # 读到面板被华为队列同轮挡住, 华为随后无图标双漏): 先到先认领,
+            # 对方已认领/已守由peer_claimed拦, 不再按设备优先级空等
         key = f"{room_key(room or '')}|{int(draw)}|{account}"
         joins[key] = {"owner": device_id, "account": account, "room": room,
                       "draw": draw, "ts": now}
