@@ -8,6 +8,7 @@ _tmp = tempfile.mkdtemp(prefix='coord-r2-')
 coord.SHARED_DIR = _tmp; coord.STATE_PATH = os.path.join(_tmp, 'state.json'); coord.LOCK_PATH = os.path.join(_tmp, 'state.lock')
 import runner as R
 R.STATE_DIR=_tmp  # 隔离真实status-now(Codex五轮Windows复跑)
+R.ROOM_STATE_PATH=os.path.join(_tmp,'room_state.json')  # V7隔离正式冷却状态, 防测试覆盖
 R.COORD = coord
 now = time.time()
 # --- 严格关注: 仿冒汉字后缀不放行, 实测别名/截断放行 ---

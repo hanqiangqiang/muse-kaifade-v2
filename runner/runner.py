@@ -322,9 +322,10 @@ def record_no_icon(room, complete=True):
     rk, st = _rstate(room); now = time.time()
     st["last_visit"] = now
     if not complete:
-        st["next_scan_at"] = now + 120
+        # list_page/加载未完成只2分钟后复查, 但不得缩短已有更长冷却(V7: 取较大值)
+        st["next_scan_at"] = max(st.get("next_scan_at", 0) or 0, now + 120)
         nobag_until[rk] = st["next_scan_at"]; save_room_state()
-        return 120, st.get("consecutive_no_icon", 0)
+        return int(st["next_scan_at"] - now), st.get("consecutive_no_icon", 0)
     st["consecutive_no_icon"] = st.get("consecutive_no_icon", 0) + 1
     nobag_count[rk] = st["consecutive_no_icon"]
     if is_focus(room):

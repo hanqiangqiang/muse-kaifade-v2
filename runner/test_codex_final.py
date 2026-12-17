@@ -14,6 +14,7 @@ R.CFG.update({"mode":"live","join_at_s":180,"return_lead_s":180,"all_prizes":Fal
               "icon_wait_ordinary_s":30,"icon_wait_focus_s":32,"icon_wait_trio_s":42,
               "icon_wait_extend_s":0})
 R.STATE_DIR=_tmp; R.LOG_DIR=_tmp; R.SHOT_DIR=_tmp
+R.ROOM_STATE_PATH=os.path.join(_tmp,'room_state.json')  # V7隔离正式冷却状态, 防测试覆盖
 R.POSSIBLY_JOINED_PATH=os.path.join(_tmp,'pj.json')
 R.time.sleep=lambda s: None
 R.DEVICE_LOCK=None
