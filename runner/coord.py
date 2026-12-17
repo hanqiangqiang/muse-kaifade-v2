@@ -182,6 +182,7 @@ def publish_claim(device_id, room, draw, now=None):
         if not any(c.get("room") == room and abs(c.get("draw", 0) - draw) < 90 for c in claims):
             claims.append({"room": room, "draw": draw, "ts": now})
         me["claims"] = claims
+        me["ts"] = now  # 认领即心跳, 否则对方peer_alive判离线忽略认领(2026-12-17国岳双认领)
         st[device_id] = me
         tmp = STATE_PATH + f".tmp{os.getpid()}"
         with open(tmp, "w", encoding="utf-8") as fh:
@@ -194,7 +195,7 @@ def publish_claim(device_id, room, draw, now=None):
 
 def peer_claimed(room_key, room, draw, peer, now):
     """对方已认领/已守同批次(开奖差<90秒同房)。"""
-    if not peer_alive(peer, now):
+    if not peer:
         return False
     guard = peer.get("guard") or {}
     if guard and _same_batch(room_key, room, draw, guard.get("room"), guard.get("draw_epoch")):
