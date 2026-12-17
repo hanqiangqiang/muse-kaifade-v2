@@ -173,15 +173,38 @@ def browse_stagger(peer, now, my_due_at):
         return max(my_due_at, pd) + 300
     return None
 
+# 参加资格严格键(Codex二轮): room_key前缀归一只做巡房去重/冷却, 不能做关注判定
+# (国岳同款店曾被room_key归一成国岳误放行)。这里只剥日期/标点/人数/号数尾巴,
+# 别名只认实测账号名全称, 仿冒汉字后缀一律不放行。
+_FOLLOW_ALIAS = {"宜婴红山茶花": "孙铱", "陈三废": "陈三废姐弟", "高眭眭": "高芋芋",
+                 "白鸽搬新家了": "张白鸽", "巴图博谷": "巴图", "刘媛媛媛之有物": "刘媛媛"}
+_FOLLOW_PREFIX_ALIAS = (("宜婴红山茶花", "孙铱"), ("遥发服装降温", "遥发服装"))
+def strict_room_key(name):
+    k = re.sub(r"^\d{1,2}月\d{1,2}日?", "", str(name or "").strip())
+    k = re.sub(r"\d{1,2}月\d{1,2}.*$", "", k)
+    k = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", k).lower()
+    k = re.sub(r"\d+(?:\.\d+)?万$", "", k)
+    k = re.sub(r"\d{1,2}号数?码?$", "", k)
+    k = re.sub(r"(?<=[\u4e00-\u9fff])\d+$", "", k)
+    k = re.sub(r"(?<=[\u4e00-\u9fff])[a-z]{1,2}$", "", k)
+    if k in _FOLLOW_ALIAS:
+        return _FOLLOW_ALIAS[k]
+    for prefix, canon in _FOLLOW_PREFIX_ALIAS:
+        if k.startswith(prefix) and re.fullmatch(r"[0-9号月日来]*", k[len(prefix):]):
+            return canon
+    return k
 def followed_known(room_key, room, followed_rooms):
-    """本账号是否已知关注该主播。followed_rooms为空=名单未知(华为长名单),
-    返回None不拦截; 非空(小米短名单)按规范化房名前缀匹配。"""
+    """本账号是否已知关注该主播。followed_rooms为空=名单未知, 返回None不拦截;
+    非空按严格键精确匹配(截断名: 读到的名字是关注全称的前缀且>=4字才放行)。"""
     if not followed_rooms:
         return None
-    rk = room_key(room or "")
+    rk = strict_room_key(room)
     for name in followed_rooms:
-        nk = room_key(name or "")
-        if nk and (rk == nk or (rk.startswith(nk) and (re.fullmatch(r'[0-9号月日.·…\s-]*', rk[len(nk):]) or re.fullmatch(r'[0-9].*(\.\.\.|…+)|[0-9]+号[数码]?', rk[len(nk):])))):  # 精确/截断后缀, 仿冒汉字后缀不放行
+        nk = strict_room_key(name)
+        if nk and (rk == nk or (len(rk) >= 4 and nk.startswith(rk))):
+            return True
+        # 截断的账号全称(实测队列房名"刘媛媛·媛"): 是已知别名全称的前缀
+        if len(rk) >= 4 and any(canon == nk and full.startswith(rk) for full, canon in _FOLLOW_ALIAS.items()):
             return True
     return False
 
@@ -241,7 +264,17 @@ def try_join_claim(device_id, room_key, room, draw, now=None, prefer_peer=False,
         st = read_state()
         peer_id, peer = peer_of(st, device_id)
         peer_age = round(now - peer.get("ts", now), 1) if peer else None
+        joins = {k: v for k, v in (st.get("join_claims") or {}).items()
+                 if v.get("draw", 0) > now - 600}
+        # 同一任务同一账号重复认领=持有者复用(Codex二轮: return_to认领后
+        # handle_panel再认领曾被already_claimed拒绝, 正常参加被自己拦住)
+        if any(v.get("account") == account and _same_batch(room_key, room, draw, v.get("room"), v.get("draw")) for v in joins.values()):
+            return True, {"reason": "already_claimed_same_account_reuse", "owner": device_id, "peer_age": peer_age}
         if peer_alive(peer, now) and not allow_double:
+            # 对方刚进同房巡查(<60秒, 还没来得及参加认领): 我不重复返房, 保留队列稍后重试
+            _sc = (st.get("scan_claims") or {}).get(room_key(room or ""))
+            if _sc and _sc.get("owner") not in (None, device_id) and _sc.get("expires", 0) > now and now - _sc.get("ts", now) < 60:
+                return False, {"reason": "peer_scan_claim", "owner": _sc.get("owner"), "peer_age": peer_age}
             if peer_claimed(room_key, room, draw, peer, now):
                 return False, {"reason": "peer_join_claim_or_guard", "owner": peer_id, "peer_age": peer_age}
             if prefer_peer and draw - now > 90 and not (peer.get("guard") or {}):
@@ -251,11 +284,7 @@ def try_join_claim(device_id, room_key, room, draw, now=None, prefer_peer=False,
                 if not _peer_busy_earlier and any(_same_batch(room_key, room, draw, q.get("room"), q.get("draw"))
                        for q in peer.get("queue", [])):
                     return False, {"reason": "huawei_first_queue", "owner": peer_id, "peer_age": peer_age}
-        joins = {k: v for k, v in (st.get("join_claims") or {}).items()
-                 if v.get("draw", 0) > now - 600}
         key = f"{room_key(room or '')}|{int(draw)}|{account}"
-        if key in joins or any(v.get("account")==account and _same_batch(room_key, room, draw, v.get("room"), v.get("draw")) for v in joins.values()):
-            return False, {"reason": "already_claimed_same_account", "owner": device_id, "peer_age": peer_age}
         joins[key] = {"owner": device_id, "account": account, "room": room,
                       "draw": draw, "ts": now}
         st["join_claims"] = joins
@@ -268,6 +297,32 @@ def try_join_claim(device_id, room_key, room, draw, now=None, prefer_peer=False,
         return True, {"reason": "claimed", "owner": device_id, "peer_age": peer_age}
     except Exception as e:
         return False, {"reason": f"claim_error:{e}", "owner": None, "peer_age": None}
+    finally:
+        _unlock(f)
+
+def release_join_claim(device_id, room_key, room, draw, now=None):
+    """明确没点参加(找房失败/主动放弃)立即释放认领, 对方才能接管(Codex二轮:
+    原版无释放, 无效认领占任务到过期致双漏)。已守房同批次绝不释放。"""
+    now = now or time.time()
+    f = _lock()
+    if f is None:
+        return False
+    try:
+        st = read_state()
+        me = st.get(device_id) or {}
+        guard = me.get("guard") or {}
+        if guard and _same_batch(room_key, room, draw, guard.get("room"), guard.get("draw_epoch")) and guard.get("draw_epoch", 0) > now:
+            return False
+        joins = {k: v for k, v in (st.get("join_claims") or {}).items()
+                 if not (v.get("owner") == device_id and _same_batch(room_key, room, draw, v.get("room"), v.get("draw")))}
+        st["join_claims"] = joins
+        me["claims"] = [x for x in me.get("claims", [])
+                        if not _same_batch(room_key, room, draw, x.get("room"), x.get("draw"))]
+        me["ts"] = now; st[device_id] = me
+        _write_state(st)
+        return True
+    except Exception:
+        return False
     finally:
         _unlock(f)
 
@@ -290,14 +345,17 @@ def pick_divided(room_key, qs, peer, now, lead=300, prio=None):
     我选差<180秒的未认领轮; 无替代轮才双守。未关注的共享轮
     (followed_known=False)不选(列表找不到, 2026-12-17孙铱/宜婴实测)。"""
     prio = prio or (lambda q: _prio(q.get("prize")))
+    # 只选已到返房时间的轮(Codex二轮: 175秒普通轮 vs 345秒iPhone轮曾选345
+    # 再在return_to空等/认领自拦丢轮); 认领被拒的轮20秒内不重选, 先巡别的房
     due = [q for q in qs if q["draw"] - now <= lead
-           and q.get("followed_known") is not False]
+           and q.get("followed_known") is not False
+           and q.get("_claim_retry_at", 0) <= now]
     if not due:
         return None
     earliest = min(due, key=lambda q: q["draw"])
-    cands = [q for q in qs if abs(q["draw"] - earliest["draw"]) < 180
-             and q.get("followed_known") is not False]
+    cands = [q for q in due if abs(q["draw"] - earliest["draw"]) < 180]
     free = [q for q in cands
             if not peer_claimed(room_key, q.get("room"), q["draw"], peer, now)]
-    pool = free if free else cands
-    return min(pool, key=lambda q: (prio(q), q["draw"]))
+    if not free:
+        return None  # 对方已认领/已守全部到期轮: 不重复返房, 巡未覆盖房, 条目保留待释放接管
+    return min(free, key=lambda q: (prio(q), q["draw"]))

@@ -152,7 +152,7 @@ assert f(301) == "queue" and f(300) == "wait" and f(181) == "wait"  # 队列提�
 assert "7200" not in src, "非目标2小时冷却必须改掉"
 assert "状态不明守房40分钟仍无" not in src and "绝不自动退房" in src
 assert "10分钟告警" in src and "25分钟升级告警" in src and "40分钟重大异常告警" in src
-assert "save_possibly_joined(room, prize, clicked_draw)  # 点击前先落盘" in src
+assert "if not clicked_kinds and not save_possibly_joined(room, prize, clicked_draw)" in src  # 点击前先落盘, 失败不点
 _jp = src[src.index("def join_panel"):src.index("def prize_segment")]
 assert _jp.index("save_possibly_joined(room, prize, clicked_draw)") < _jp.index('tap(btn[0]["x"], btn[0]["y"])')
 assert "room_next_scan(name) > time.time()" in src  # 重点房不绕过冷却
@@ -417,7 +417,7 @@ assert _qt(_qs3, "陈三废姐弟", _n3, 46) is None           # 他房队列不
 assert _qt([{"room": "彩虹夫妇", "prize": "红米", "draw": _n3 + 100}], "彩虹夫妇", _n3, 46) is None  # 差<=90同批
 assert _qt([{"room": "彩虹夫妇", "prize": "红米", "draw": _n3 + 900}], "彩虹夫妇", _n3, 46) is None  # 不在返房窗口
 assert "queued_target_after(queue, room, time.time(), secs" in src and "不上冷却, 等本批开奖后重读面板" in src
-assert 'return "retry_queue"' in src and 'return_to(q) != "retain"' in src
+assert 'return "retry_queue"' in src and '_ret = return_to(q); _return_ok = _ret != "retain"' in src
 print("queued target after earlier non-target batch ok (2026-12-15 16:32 sample)")
 
 
@@ -436,7 +436,7 @@ print("diamond fee pool exclusion + fen-miao countdown ok (2026-12-15 21:10 samp
 
 # --- 刷视频回列表异常不崩溃 + 高芋芋别名(2026-12-15 21:57手机掉线502崩溃/21:36别名缺口) ---
 assert ns["room_key"]("高眭眭·...") == "高芋芋"
-assert "f in room_key(name)" in src
+assert "rk == room_key(f) for f in CFG.get(\"focus_rooms\"" in src  # 重点房精确归一匹配
 assert "刷完回列表异常" in src and "_browsed = browse_one()" in src
 assert "time.sleep(dwell)" in src and "save_last_browse_at()" in src
 print("browse crash guard + gaoyuyu alias ok (2026-12-15 21:57 sample)")

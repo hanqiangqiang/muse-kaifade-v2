@@ -172,8 +172,8 @@ def coord_sync():
         now = time.time()
         COORD_SHADOW[:] = COORD.shadow_peer_queue(peer, now) if hasattr(COORD, "shadow_peer_queue") else []
         takeover = not COORD.peer_alive(peer, now)
-        for _q in queue:
-            COORD_SEEN.add((room_key(_q.get("room", "")), int(_q.get("draw", 0))))
+        # 不把本机队列塞进COORD_SEEN(Codex二轮: 条目被删后影子轮永不重生成,
+        # 对方释放认领也无法合法接管); 去重靠下面queue同批次检查
         COORD_SEEN.difference_update({b for b in COORD_SEEN if b[1] < now - 3600})
         imp = COORD.import_peer_queue(room_key, queue, peer, now, takeover=takeover, seen=COORD_SEEN, followed_rooms=CFG.get("followed_rooms"))
         for q in imp:
@@ -450,7 +450,9 @@ def is_followed(name):
     followed = CFG.get("followed_rooms")
     if not followed:
         return True
-    rk=room_key(name); return any(rk == room_key(f) for f in followed)  # 精确匹配, 防仿冒子串误放行(Codex P0)
+    if COORD is not None and hasattr(COORD, "followed_known"):
+        return COORD.followed_known(room_key, name, followed) is True  # 严格键, room_key前缀归一不做资格判定(Codex二轮)
+    rk=room_key(name); return any(rk == room_key(f) for f in followed)
 def is_focus(name):
     # 重点房(2026-12-14 11:03用户定: 彩虹/琦儿/陈三废/高芋芋都有iPhone): 查房优先, 不吃无袋冷却
     rk=room_key(name); return any(rk == room_key(f) for f in CFG.get("focus_rooms", []))  # 精确归一匹配
@@ -505,11 +507,11 @@ def queued_target_after(qs, room, now, secs, lead=300):
     return min(cands, key=lambda q: q["draw"]) if cands else None
 def pick_queue(qs, now, lead=300):
     """队列取舍纯函数: 到返房时间的轮次里, 与最早轮开奖差<180秒的iPhone/MacBook优先"""
-    due = [q for q in qs if q["draw"] - now <= lead]
+    due = [q for q in qs if q["draw"] - now <= lead and q.get("_claim_retry_at", 0) <= now]
     if not due: return None
     earliest = min(due, key=lambda q: q["draw"])
-    # 撞时间的iPhone可能还没到返房线(11:29实测差29秒), 候选看全部队列
-    cands = [q for q in qs if abs(q["draw"] - earliest["draw"]) < 180]
+    # 只在已到期轮里撞时间取舍(Codex二轮: 未到期iPhone轮不抢175秒普通轮)
+    cands = [q for q in due if abs(q["draw"] - earliest["draw"]) < 180]
     return min(cands, key=lambda q: (prize_priority(q.get("prize"), q.get("room")), q["draw"]))
 def conflict_top(qs, draw_epoch, prize, room=None):
     """当前轮非iPhone/MacBook且队列有开奖差<180秒的iPhone/MacBook轮 -> 返回该轮, 当前轮让位"""
@@ -1376,10 +1378,19 @@ def anchored_secs(secs2, anchor_draw, now, tol=45):
         return max(1, round(anchor_draw - now)), True
     return secs2, False
 
-JOIN_CLAIMED = set()  # return_to已认领轮次, handle_panel不重复认领
+def _release_claim(room, draw):
+    """明确没点参加才释放认领让对方接管; 可能已参加(pj未开奖同批次)绝不释放。"""
+    if COORD is None or not hasattr(COORD, "release_join_claim"):
+        return
+    pj = load_possibly_joined()
+    if pj and pj.get("draw_epoch", 0) > time.time() and room_key(pj.get("room", "")) == room_key(room) and abs(pj["draw_epoch"] - draw) < 90:
+        return
+    if COORD.release_join_claim(COORD_ID, room_key, room, draw):
+        alog(room, "协同", f"claim_release {iso(draw)}开奖轮明确未点参加, 释放认领待对方接管")
 def join_panel(room, d, secs, prize):
     clicked_draw = None
     clicked_kinds = set()
+    paid_total = 0  # 同账号同轮累计付费<=1钻(Codex二轮: 多任务不各扣1钻)
     for attempt in range(3):  # 点参加->再点开核验->有待办补点->再核验; 状态不明冻结不盲重
         alog(room, "参加决策", f"第{attempt+1}次 剩余{secs}秒 决策={join_decision(secs, CFG['join_at_s'], CFG['return_lead_s'])} join_at={CFG['join_at_s']} return_lead={CFG['return_lead_s']}", countdown_s=secs, prize=prize)
         if attempt > 0 and secs and secs > CFG["join_at_s"]:
@@ -1430,7 +1441,7 @@ def join_panel(room, d, secs, prize):
         # payment guard: diamond amount >1 -> stop
         txt, _ = panel(d)
         dm = diamond_fee(txt)
-        if dm is not None and dm > 1 and "任务已完成" not in txt:
+        if dm is not None and dm + paid_total > 1 and "任务已完成" not in txt:
             alog(room, "参加", f"付费{dm}钻石超过1钻石，停下不付：{txt[:150]}")
             if clicked_draw:  # 已点参加补任务超1钻绝不退房(Codex P0)
                 res = stay(room, clicked_draw, prize)
@@ -1457,8 +1468,8 @@ def join_panel(room, d, secs, prize):
         # diamond confirm dialog: <=1 pay, >1 stop
         dm = diamond_fee(txt2)
         if dm is not None and "任务已完成" not in txt2:
-            if dm > 1:
-                alog(room, "参加", f"付费确认{dm}钻石超过1，停下不付；已点参加可能已参加，留房守到开奖")
+            if dm + paid_total > 1:
+                alog(room, "参加", f"付费确认{dm}钻石累计{dm + paid_total}超过1，停下不付；已点参加可能已参加，留房守到开奖")
                 res = stay(room, clicked_draw, prize)
                 stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
                                          "join_remaining": None, "result": res, "confirmed": False})
@@ -1466,7 +1477,8 @@ def join_panel(room, d, secs, prize):
             cbtn = find(d, ["确认", "支付", "点亮"])
             if cbtn:
                 tap(cbtn[0]["x"], cbtn[0]["y"]); time.sleep(3); d = ocr(); txt2, _ = panel(d)
-                alog(room, "参加", f"付费{dm}钻石已确认")
+                paid_total += dm
+                alog(room, "参加", f"付费{dm}钻石已确认, 本轮累计{paid_total}钻")
         # 每次点参加后必须再点开福袋核验(2026-12-17用户重申), 面板开着也要关掉重开
         d = reopen_panel_verify(room, d)
         if d is None:
@@ -1671,7 +1683,7 @@ def handle_panel(room, d, _retry=0):
                 alog(room, "协同", _detail, countdown_s=secs, prize=prize)
         except Exception as _e:
             alog(room, "协同", f"协同判定异常不阻断参加: {_e}")
-    if COORD is not None and hasattr(COORD, "try_join_claim") and not any(room_key(room)==r and abs(time.time()+secs-dr)<90 for r,dr in JOIN_CLAIMED):
+    if COORD is not None and hasattr(COORD, "try_join_claim"):  # 同任务重复认领由coord复用, 不自拦(Codex二轮)
         _ok, _cd = COORD.try_join_claim(COORD_ID, room_key, room, time.time() + secs,
                                         prefer_peer=(COORD_ID == "xiaomi"), account=COORD_ID, allow_double=_allow_double[0])
         alog(room, "协同", f"claim_attempt join result={_ok} reason={_cd.get('reason')} owner={_cd.get('owner')} peer_age={_cd.get('peer_age')}",
@@ -1683,6 +1695,7 @@ def handle_panel(room, d, _retry=0):
     if cq:
         alog(room, "跳过", f"撞时间让位: 本轮{prize}开奖{drawt}与队列{cq['room']} {cq.get('prize')}开奖差<180秒, 优先iPhone/MacBook不参加本轮",
              countdown_s=secs, prize=prize, draw_at=drawt)
+        _release_claim(room, time.time() + secs)
         return "skip"
     if secs > CFG["join_at_s"]:
         # 未参加不房内干等(Codex P1 165秒空等): 记队列离开巡未覆盖, 临近返房
@@ -1691,8 +1704,12 @@ def handle_panel(room, d, _retry=0):
             queue.append({"room": room, "prize": prize, "draw": _draw, "found_at": iso()})
             queue.sort(key=lambda q: q["draw"]); save_queue()
         alog(room, "查房发现", f"剩余{secs}秒>{CFG['join_at_s']}记队列离开巡房, 不房内干等")
+        _release_claim(room, _draw)
         return "queued"
-    return "joined" if join_panel(room, d, secs, prize) else "fail"
+    _joined = join_panel(room, d, secs, prize)
+    if not _joined:
+        _release_claim(room, time.time() + secs)  # 已点参加时pj守卫会拦住释放
+    return "joined" if _joined else "fail"
 
 def icon_wait_for(room):
     # 2026-12-15四家汇总: 普通30/重点32/三人42秒(图标20.5-25.3秒才可见, 不许8-12秒判无)
@@ -1809,17 +1826,16 @@ def return_to(q):
     if q.get("followed_known") is False:
         alog(room, "协同", "共享轮本账号未关注该主播, 列表找不到不返房找, 交已关注的对方守(2026-12-17孙铱/宜婴实测)")
         return
+    if q["draw"] - time.time() > CFG["return_lead_s"]:
+        return "retain"  # 未到返房时间不认领不空等, 主循环巡房(Codex二轮: 原先认领后retain, 重选时自拦丢轮)
     if COORD is not None and hasattr(COORD, "try_join_claim"):
         _ok, _cd = COORD.try_join_claim(COORD_ID, room_key, room, q["draw"],
                                         prefer_peer=(COORD_ID == "xiaomi"), account=COORD_ID)
         alog(room, "协同", f"claim_attempt return_to result={_ok} reason={_cd.get('reason')} owner={_cd.get('owner')} peer_age={_cd.get('peer_age')}")
         if not _ok:
             return "skip_claimed"
-        JOIN_CLAIMED.add((room_key(room), q["draw"]))
         coord_publish("返房认领", force=True)
     write_status(room, "返房参加", "队列到时")
-    if q["draw"] - time.time() > CFG["return_lead_s"]:
-        return "retain"  # 未到返房时间不空等, 主循环巡房(Codex P1)
     alog(room, "返房", f"开始找房，剩余{int(q['draw'] - time.time())}秒")
     # 找房总时限: 开奖前40秒还没找到就放弃本轮, 主循环立刻取队列下一轮,
     # 不许一轮找房拖死后面撞时间的轮次(2026-12-14 12:29两轮一起过期)
@@ -1831,8 +1847,9 @@ def return_to(q):
         remaining = q["draw"] - time.time()
         if remaining > 140 and q.get("_return_retries", 0) < 1:
             alog(room, "返房", f"列表4屏未找到房间但剩余{int(remaining)}秒, 保留队列再找一次")
-            return "retain"
-        alog(room, "返房", "列表未找到房间或找房超时，记错过继续队列"); stats["missed"].append(room); return
+            _release_claim(room, q["draw"]); return "retain"
+        alog(room, "返房", "列表未找到房间或找房超时，记错过继续队列"); stats["missed"].append(room)
+        _release_claim(room, q["draw"]); return
     if q["draw"] - time.time() < 35:
         alog(room, "返房", f"剩余{int(q['draw']-time.time())}秒太紧，仍尝试进房")
     for attempt in range(2):
@@ -1842,7 +1859,9 @@ def return_to(q):
             # 读到别的批次被跳过/面板失败但队列目标轮还远: 保留条目重返一次, 不许吃掉
             if r in ("skip", "fail", "panelfail") and remaining > 120:
                 alog(room, "返房", f"本趟结果{r}但队列目标轮还剩{int(remaining)}秒, 保留队列重返一次")
-                return "retain"
+                _release_claim(room, q["draw"]); return "retain"
+            if r != "joined":
+                _release_claim(room, q["draw"])
             return
         # 页面稳定没图标不盲目重进; 页面异常/等更早批次后没读到面板/剩余很足才重进一次
         if attempt == 0 and (r in ("ui_unresolved", "retry_queue") and remaining > 60 or remaining > CFG["join_at_s"] + 60):
@@ -1852,8 +1871,10 @@ def return_to(q):
             continue
         break
     if q["draw"] - time.time() > 120:
-        alog(room, "返房", "本趟未参加但队列目标轮还远, 保留队列重返一次"); return "retain"
+        alog(room, "返房", "本趟未参加但队列目标轮还远, 保留队列重返一次")
+        _release_claim(room, q["draw"]); return "retain"
     alog(room, "返房", "图标未出现且不满足重进条件，记错过去下一间"); stats["missed"].append(room)
+    _release_claim(room, q["draw"])
 
 PAY_KEYS = ["立即支付", "放弃支付", "继续支付", "实付", "收银台", "确认付款", "立即抢购"]
 DESKTOP_KEYS = ("小艺建议", "VMALL", "华为商城", "华为视频", "应用市场", "畅连")
@@ -1930,6 +1951,28 @@ def browse_one():
     alog("主页推荐", "刷视频", f"刷完回直播列表{'成功' if d is not None else '未确认，主循环继续恢复'}", t0)
     return watched
 
+def recover_possibly_joined():
+    """重启恢复可能已参加(可单测): >25秒记队列返房续守; 1-25秒原地守到开奖
+    不清除不提前退出(Codex二轮); 已过开奖记待查清除。"""
+    # 崩溃重启恢复可能已参加: 开奖未到就优先返房续守, 已过记待查清除
+    pj = load_possibly_joined()
+    if pj and pj.get("draw_epoch", 0) > time.time() + 25:
+        alog(pj.get("room", "?"), "守房", f"重启读回可能已参加({pj.get('state')}), 优先返房续守到开奖")
+        if not any(room_key(q.get("room", "")) == room_key(pj["room"]) and abs(q["draw"] - pj["draw_epoch"]) < 90 for q in queue):
+            queue.append({"room": pj["room"], "prize": pj.get("prize", ""), "draw": pj["draw_epoch"], "found_at": iso()})
+            queue.sort(key=lambda q: q["draw"]); save_queue()
+    elif pj and pj.get("draw_epoch", 0) > time.time():
+        # 剩余1-25秒已参加轮(Codex二轮: 原版直接清除状态提前退出): 不导航不退房,
+        # 原地守到开奖读结果; 手机大概率还在房内, 不在也只等这几十秒
+        alog(pj.get("room", "?"), "守房", f"重启读回可能已参加且开奖还剩{int(pj['draw_epoch'] - time.time())}秒, 原地守到开奖不清除")
+        try:
+            stay(pj.get("room", "?"), pj["draw_epoch"], pj.get("prize", ""), confirmed=pj.get("state") == "joined")
+        except Exception as e:
+            alog(pj.get("room", "?"), "守房", f"原地守房异常 {e}, 状态保留记待查")
+    elif pj:
+        alog(pj.get("room", "?"), "守房", "重启读回可能已参加但开奖已过, 记待查查通知, 清除状态")
+        clear_possibly_joined()
+
 def main():
     global CFG
     lock = os.path.join(STATE_DIR, "runner.lock")
@@ -1969,16 +2012,7 @@ def main():
         try: os.remove(lock)
         except Exception: pass
         return
-    # 崩溃重启恢复可能已参加: 开奖未到就优先返房续守, 已过记待查清除
-    pj = load_possibly_joined()
-    if pj and pj.get("draw_epoch", 0) > time.time() + 25:
-        alog(pj.get("room", "?"), "守房", f"重启读回可能已参加({pj.get('state')}), 优先返房续守到开奖")
-        if not any(room_key(q.get("room", "")) == room_key(pj["room"]) and abs(q["draw"] - pj["draw_epoch"]) < 90 for q in queue):
-            queue.append({"room": pj["room"], "prize": pj.get("prize", ""), "draw": pj["draw_epoch"], "found_at": iso()})
-            queue.sort(key=lambda q: q["draw"]); save_queue()
-    elif pj:
-        alog(pj.get("room", "?"), "守房", "重启读回可能已参加但开奖已过, 记待查查通知, 清除状态")
-        clear_possibly_joined()
+    recover_possibly_joined()
     deadline = time.time() + CFG.get("run_minutes", 10) * 60
     # 2026-12-14用户: 全天持续抽, 不再按黄金时段段尾停机
     stop_file = os.path.join(STATE_DIR, "stop")
@@ -2008,13 +2042,19 @@ def main():
                 # 2026-12-15 13:23/13:25实测: 先remove落盘再返房, 进程死在返房途中
                 # 陈三废13:24:52与植然iPad13:27:01两轮从队列消失再也回不来。
                 # 返房完成前保留队列条目(崩溃重启load_queue能读回重返), 完成后才删。
-                _return_ok = True
-                try: _return_ok = return_to(q) != "retain"
+                _return_ok = True; _ret = None
+                try:
+                    _ret = return_to(q); _return_ok = _ret != "retain"
                 except Exception as e:
                     _return_ok = False
                     alog(q["room"], "执行异常", f"{e}\n{traceback.format_exc()[-500:]}")
                 finally:
-                    if queue_return_done(q, time.time(), _return_ok):
+                    if _ret == "skip_claimed" and q["draw"] - time.time() > 60:
+                        # 认领被拒不是任务完成(Codex二轮: 原版删条目丢轮): 保留条目,
+                        # 20秒后重试, 对方释放/失败后可合法接管; 期间先巡别的房
+                        q["_claim_retry_at"] = time.time() + 20
+                        alog(q["room"], "协同", "认领被拒保留队列条目, 20秒后重试接管, 先巡别的房")
+                    elif queue_return_done(q, time.time(), _return_ok):
                         if q in queue:
                             queue.remove(q)
                     else:
@@ -2022,7 +2062,7 @@ def main():
                         alog(q["room"], "返房", "返房异常保留队列条目, 下一轮重返一次不丢轮")
                     save_queue()
                 continue
-            if time.time() >= next_browse_at and not GUARD and (not queue or min(x["draw"] for x in queue) - time.time() > 480):
+            if time.time() >= next_browse_at and not GUARD and (not queue or min(x["draw"] for x in queue) - time.time() > 300):
                 if COORD is not None:
                     _stag = COORD.browse_stagger(COORD_PEER[0], time.time(), next_browse_at)
                     if _stag:
@@ -2086,7 +2126,7 @@ def main():
                     try: navigate_to_list()
                     except Exception: pass
                 continue
-            FOCUS_ORDER = ["陈泽", "陈伯", "旭旭宝宝", "彩虹夫妇", "琦儿", "陈三废", "高芋芋", "秦磊", "国岳", "潮爸老刘", "刘媛媛", "孙铱"]
+            FOCUS_ORDER = ["陈泽", "陈伯", "旭旭宝宝", "彩虹夫妇", "琦儿", "陈三废", "高芋芋", "秦磊", "国岳", "潮爸老刘", "刘媛媛", "孙铱", "孙坚", "巴图"]
             def _ord(name):
                 fi = next((i for i, a in enumerate(FOCUS_ORDER) if a in name), 50)
                 ai = next((i for i, a in enumerate(A) if a in name), 99)
@@ -2148,6 +2188,8 @@ def main():
             try:
                 r = check_room(name, ax, ay)
                 alog(name, "查房结果", r)
+                if r == "skip_claimed":
+                    visited_at.pop(room_key(name), None)  # 对方在查, 我没进房不占查房间隔
                 if r == "panelfail" and is_focus(name):
                     # 重点房福袋页没打开不是查完了: 清120秒查房间隔立刻重进,
                     # 否则图标倒计时<2分钟时整轮被间隔挡掉(2026-12-17 01:07陈伯实测)
