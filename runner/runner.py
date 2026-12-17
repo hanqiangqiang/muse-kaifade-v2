@@ -1969,7 +1969,11 @@ def is_douyin_page(d):
     tx = " ".join(texts(d))
     if any(k in tx for k in DESKTOP_KEYS): return False
     if is_login_page(d): return False
-    return "首页" in tx and ("朋友" in tx or "消息" in tx)
+    if "首页" in tx and ("朋友" in tx or "消息" in tx): return True
+    # 2026-12-17小米实测: 推荐页顶部 热点/直播/团购/关注/商城/推荐 齐全,
+    # 但底部首页/朋友未被识图读到, 只认底部会连续误判未刷成(12:15后逾期3小时)。
+    # 顶部页签组合桌面页没有, 可作抖音页特征; 仍要求推荐+商城+关注/团购齐全。
+    return "推荐" in tx and "商城" in tx and ("关注" in tx or "团购" in tx)
 
 def is_douyin_recommend_page(d):
     """抖音主页推荐页: 抖音页面特征+推荐字样, 且不在直播列表。"""
