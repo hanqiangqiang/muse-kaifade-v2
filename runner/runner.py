@@ -38,7 +38,7 @@ def load_config():
            "focus_rooms": ["彩虹夫妇", "琦儿", "陈三废", "高芋芋"],
            "skip_rooms": ["森觅美学"]}
     try:
-        with open(os.path.join(RUNNER_DIR, "config.json"), encoding="utf-8") as f:
+        with open(os.path.join(RUNNER_DIR, "config.json"), encoding="utf-8-sig") as f:
             cfg.update(json.load(f))
     except Exception:
         pass
