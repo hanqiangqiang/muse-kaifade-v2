@@ -1,0 +1,520 @@
+# huawei-runner.py part 1/5 - read in order
+# -*- coding: utf-8 -*-
+"""FudaiRunner v1 (2026-12-13): Windows-local execution loop.
+Windows=server/executor, Muse=brain. All actions JSONL-logged on disk.
+Modes: readonly (check rooms, never join) / live (join+stay). Config re-read each loop.
+"""
+import json, time, re, random, datetime, os, sys, hashlib, subprocess, urllib.request, traceback
+
+ROOT = r"C:\fudai"
+RUNNER_DIR = os.path.join(ROOT, "runner")
+LOG_DIR = os.path.join(ROOT, "logs")
+STATE_DIR = os.path.join(ROOT, "state")
+SHOT_DIR = os.path.join(ROOT, "shots")
+for d in (RUNNER_DIR, LOG_DIR, STATE_DIR, SHOT_DIR):
+    os.makedirs(d, exist_ok=True)
+
+def code_ver():
+    try:
+        return hashlib.sha256(open(os.path.abspath(__file__), "rb").read()).hexdigest()[:8]
+    except Exception:
+        return "unknown"
+CODE_VER = code_ver()
+
+def now_dt():
+    return datetime.datetime.now().astimezone()
+def iso(t=None):
+    return datetime.datetime.fromtimestamp(t).astimezone().isoformat(timespec="seconds") if t else now_dt().isoformat(timespec="seconds")
+def day():
+    return now_dt().strftime("%Y%m%d")
+
+def load_config():
+    cfg = {"mode": "readonly", "run_minutes": 10, "max_joins": 3,
+           "device": "192.168.31.219:5555", "bridge": "http://127.0.0.1:8765",
+           "return_lead_s": 300, "join_at_s": 180, "icon_wait_s": 30, "all_prizes": False,
+           "a_rooms": ["刘媛�?, "遥发服装", "国岳", "潮爸老刘", "马帅归来", "野区灌注�?, "Gik",
+                       "陈伯", "旭旭宝宝", "陈泽", "四火姐姐", "孙坚", "富牛�?, "董先�?,
+                       "小小101", "贾乃�?, "巴图", "彩虹夫妇", "郭小�?, "陈三�?, "朱瓜�?,
+                       "琦儿", "王一�?, "广东夫妇", "骆王�?, "罗拉", "秦磊", "张白�?, "绽家囤货", "高芋�?],
+           "focus_rooms": ["彩虹夫妇", "琦儿", "陈三�?, "高芋�?],
+           "skip_rooms": ["森觅美学"]}
+    try:
+        with open(os.path.join(RUNNER_DIR, "config.json"), encoding="utf-8") as f:
+            cfg.update(json.load(f))
+    except Exception:
+        pass
+    return cfg
+CFG = load_config()
+
+def load_token():
+    t = os.environ.get("BRIDGE_TOKEN")
+    if t: return t
+    p = os.path.join(RUNNER_DIR, "token.txt")
+    if os.path.exists(p):
+        return open(p, encoding="utf-8").read().strip()
+    # parse from bridge start script (never logged)
+    try:
+        s = open(r"C:\fudai-bridge\start-bridge.ps1", encoding="utf-8", errors="ignore").read()
+        m = re.search(r"BRIDGE_TOKEN\s*=\s*'([^']+)'", s) or re.search(r'BRIDGE_TOKEN\s*=\s*"([^"]+)"', s)
+        if m: return m.group(1)
+    except Exception:
+        pass
+    return ""
+TOKEN = load_token()
+BASE = CFG["bridge"]
+
+_ocr_seq = [0]
+def _append(name, obj):
+    # 写日志绝不许崩掉抽奖: 2026-12-15 15:13 actions文件被占用PermissionError,
+    # 异常处理里再写日志又失败, 整进程退出停2分半。重试后仍写不进就落备用文件�?    line = json.dumps(obj, ensure_ascii=False, default=str) + "\n"
+    path = os.path.join(LOG_DIR, f"{name}-{day()}.jsonl")
+    for delay in (0, 0.1, 0.2, 0.4, 0.8, 1.6):
+        if delay:
+            time.sleep(delay)
+        try:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(line)
+            return True
+        except OSError:
+            continue
+    try:
+        with open(os.path.join(LOG_DIR, f"{name}-fallback-{day()}.jsonl"), "a", encoding="utf-8") as f:
+            f.write(line)
+    except OSError:
+        try:
+            print("LOG_WRITE_FAILED", name, line.strip(), flush=True)
+        except Exception:
+            pass
+    return False
+
+def alog(room, action, result, t0=None, **kw):
+    t1 = time.time()
+    if t0 is None: t0 = t1
+    obj = {"ts_start": iso(t0), "ts_end": iso(t1), "dur_ms": int((t1 - t0) * 1000),
+           "room": room, "action": action, "result": result, "code_ver": CODE_VER,
+           "mode": CFG.get("mode")}
+    obj.update(kw)
+    _append("actions", obj)
+    print(obj["ts_start"], room, action, result, flush=True)
+    write_status(room, action, result)
+    return obj
+
+def clog(event, detail):
+    _append("channel", {"ts": iso(), "event": event, "detail": detail, "code_ver": CODE_VER})
+
+def elog():
+    env = {"ts": iso(), "code_ver": CODE_VER, "python": sys.version.split()[0],
+           "device": CFG.get("device"), "mode": CFG.get("mode")}
+    try:
+        r = subprocess.run(["adb", "-s", CFG["device"], "shell", "getprop", "ro.product.model"],
+                           capture_output=True, timeout=10)
+        env["phone_model"] = r.stdout.decode(errors="ignore").strip()
+        r = subprocess.run(["adb", "-s", CFG["device"], "shell", "dumpsys", "battery"],
+                           capture_output=True, timeout=10)
+        m = re.search(rb"level:\s*(\d+)", r.stdout)
+        env["battery"] = int(m.group(1)) if m else None
+        r = subprocess.run(["adb", "-s", CFG["device"], "shell", "date", "+%Y-%m-%d_%H:%M:%S"],
+                           capture_output=True, timeout=10)
+        env["phone_time"] = r.stdout.decode(errors="ignore").strip()
+    except Exception as e:
+        env["err"] = str(e)
+    _append("env", env)
+    return env
+
+queue = []
+GUARD = None  # {room, draw_epoch, prize, state}
+LAST_PANEL_SLOT = None  # 最近打开福袋面板的图标槽�?x,y), 核验�?重开点同一槽位
+stats = {"discovered": 0, "joined": 0, "join_remaining": [], "stay_secs": [], "missed": [], "rounds": []}
+visited_at = {}
+_last_focus_scroll = {}  # 底行重点房上滑限�? 同房10分钟最多滑一次防打转
+panelfail_streak = [0]
+nobag_count = {}
+nobag_until = {}
+# --- 2026-12-15四家审查汇总落�?---
+# 设备唯一操作�? 同一时间只许一个程序操作手�?device_lock.py协议)
+sys.path.insert(0, RUNNER_DIR)
+try:
+    from device_lock import DeviceLock
+except Exception:
+    DeviceLock = None
+DEVICE_LOCK = DeviceLock("runner") if DeviceLock else None
+# 双台协同(2026-12-16用户: 小米华为数据利用起来分工, 不各抽各�?
+try:
+    import coord as COORD
+except Exception:
+    COORD = None
+COORD_ID = "huawei"
+COORD_PEER = [None]
+COORD_SEEN = set()  # peer batches already imported/handled this process; never re-import
+COORD_RECENT = {}
+COORD_BROWSE_DUE = [0]
+_coord_pub_at = [0]
+def coord_publish(doing=""):
+    if COORD is None or time.time() - _coord_pub_at[0] < 10:
+        return
+    _coord_pub_at[0] = time.time()
+    try:
+        COORD.publish(COORD_ID, queue, GUARD, COORD_RECENT, COORD_BROWSE_DUE[0], doing)
+    except Exception:
+        pass
+def coord_sync():
+    """共享发现+离线接管: 对方队列导入我队�?去重); 对方离线>180秒接管其未来轮�?""
+    if COORD is None:
+        return
+    try:
+        _pid, peer = COORD.peer_of(COORD.read_state(), COORD_ID)
+        COORD_PEER[0] = peer
+        if not peer:
+            return
+        takeover = not COORD.peer_alive(peer, time.time())
+        for _q in queue:
+            COORD_SEEN.add((room_key(_q.get("room", "")), int(_q.get("draw", 0))))
+        COORD_SEEN.difference_update({b for b in COORD_SEEN if b[1] < time.time() - 3600})
+        imp = COORD.import_peer_queue(room_key, queue, peer, time.time(), takeover=takeover, seen=COORD_SEEN)
+        for q in imp:
+            queue.append(q)
+            alog(q["room"], "协同", f"{'对方离线接管' if takeover else '共享对方发现'} {q.get('prize')} {iso(q['draw'])}开奖记队列")
+        if imp:
+            queue.sort(key=lambda x: x["draw"]); save_queue()
+    except Exception:
+        pass
+# 重点房双轨退�?非目标冷却状态跨重启持久�?原子�?备份恢复)
+ROOM_STATE_PATH = os.path.join(STATE_DIR, "room_state.json")
+PRODUCTIVE_FOCUS = {"陈泽", "陈伯", "旭旭宝宝", "彩虹夫妇", "陈三�?, "高芋�?}  # 有目标产出记�?ZERO_FOCUS = {"琦儿"}  # 零产�?入口未验�? 78次进�?参加, 直接每小时最多查1�?FOCUS_BACKOFF_PRODUCTIVE = [300, 600, 1200, 1800]   # 有产�? 5/10/20/30分钟
+FOCUS_BACKOFF_ZERO = [600, 1800, 3600]               # 零产�? 10/30/60分钟
+NON_TARGET_COOLDOWN = [900, 1800, 2700]              # 非目标统一: 15/30/45分钟
+room_state = {}
+def _atomic_json(path, obj):
+    # 写状态文件绝不许崩掉抽奖: 2026-12-15 15:29 save_queue的os.replace被占�?    # PermissionError整进程退�? 队列轮次险丢(同日15:13日志写占用已�? 此处漏修)�?    # replace重试仍失败就直写目标文件兜底, 最后失败只返回False不抛异常�?    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(obj, f, ensure_ascii=False, indent=1); f.flush(); os.fsync(f.fileno())
+    except OSError:
+        tmp = None
+    if tmp:
+        if os.path.exists(path):
+            try: os.replace(path, path + ".bak")
+            except Exception: pass
+        for delay in (0, 0.1, 0.2, 0.4, 0.8, 1.6):
+            if delay: time.sleep(delay)
+            try:
+                os.replace(tmp, path); return True
+            except OSError:
+                continue
+    for delay in (0, 0.1, 0.2, 0.4, 0.8):
+        if delay: time.sleep(delay)
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(obj, f, ensure_ascii=False, indent=1); f.flush(); os.fsync(f.fileno())
+            return True
+        except OSError:
+            continue
+    print("STATE_WRITE_FAILED", path, flush=True)
+    return False
+def save_room_state():
+    try: _atomic_json(ROOM_STATE_PATH, room_state)
+    except Exception: pass
+def _merge_room_state(raw):
+    """旧状态按规范化房名重新归键合�? 同房OCR变体(1215潮爸老刘/潮爸老刘�?    遥发服装降温�?�?遥发服装�? 2026-12-15实测拆成多个冷却�?合并�?    共用一份冷�? 取最晚next_scan_at/最大连败数, 不因改键丢冷却�?    伪房�?12�?5�?直插时间等标题碎�?的状态直接丢弃不再污染冷却表�?""
+    merged = {}
+    if not isinstance(raw, dict):
+        return merged
+    for key, st in raw.items():
+        if not isinstance(st, dict):
+            continue
+        name = st.get("name") or key
+        if is_pseudo_room(str(name)):
+            continue
+        rk = room_key(name)
+        cur = merged.get(rk)
+        if cur is None:
+            merged[rk] = dict(st)
+            continue
+        for f in ("next_scan_at", "consecutive_no_icon", "non_target_streak",
+                  "last_visit", "last_target_at"):
+            try:
+                cur[f] = max(cur.get(f) or 0, st.get(f) or 0)
+            except Exception:
+                pass
+        if st.get("zero_output"):
+            cur["zero_output"] = True
+    return merged
+def load_room_state():
+    global room_state
+    for path in (ROOM_STATE_PATH, ROOM_STATE_PATH + ".bak"):
+        try:
+            room_state = _merge_room_state(json.load(open(path, encoding="utf-8"))); break
+        except Exception:
+            room_state = {}
+    # 琦儿直接60分钟隔离不重新计�? 无历史状态时首次检查也排在1小时�?    for name in ZERO_FOCUS:
+        rk = room_key(name)
+        if rk not in room_state:
+            room_state[rk] = {"name": name, "consecutive_no_icon": 3,
+                              "next_scan_at": time.time() + 3600, "zero_output": True,
+                              "seeded": "qier-78entries-0joined-direct-60min"}
+    save_room_state()
+    _sync_nobag_until()
+def _sync_nobag_until():
+    for rk, st in room_state.items():
+        if st.get("next_scan_at"):
+            nobag_until[rk] = max(nobag_until.get(rk, 0), st["next_scan_at"])
+def _rstate(room):
+    rk = room_key(room)
+    st = room_state.setdefault(rk, {"name": room, "consecutive_no_icon": 0,
+                                    "non_target_streak": 0, "next_scan_at": 0})
+    st["name"] = room
+    return rk, st
+def is_productive_focus(room, st=None):
+    if any(a in room for a in ZERO_FOCUS): return False
+    if any(a in room for a in PRODUCTIVE_FOCUS): return True
+    st = st or room_state.get(room_key(room), {})
+    return bool(st.get("last_target_at") and time.time() - st["last_target_at"] < 7 * 86400)
+def focus_backoff_s(room, consecutive, st=None):
+    """重点房无图标退避纯函数: 有产�?/10/20/30分钟, 零产�?0/30/60分钟�?""
+    ladder = FOCUS_BACKOFF_PRODUCTIVE if is_productive_focus(room, st) else FOCUS_BACKOFF_ZERO
+    return ladder[min(max(consecutive, 1), len(ladder)) - 1]
+def non_target_cooldown_s(streak):
+    return NON_TARGET_COOLDOWN[min(max(streak, 1), len(NON_TARGET_COOLDOWN)) - 1]
+def room_next_scan(room):
+    return room_state.get(room_key(room), {}).get("next_scan_at", 0)
+def record_no_icon(room, complete=True):
+    """完整观察无图标才计数退�? 页面未加载完�?ui_unresolved)不计�? �?分钟后复查�?""
+    rk, st = _rstate(room); now = time.time()
+    st["last_visit"] = now
+    if not complete:
+        st["next_scan_at"] = now + 120
+        nobag_until[rk] = st["next_scan_at"]; save_room_state()
+        return 120, st.get("consecutive_no_icon", 0)
+    st["consecutive_no_icon"] = st.get("consecutive_no_icon", 0) + 1
+    nobag_count[rk] = st["consecutive_no_icon"]
+    if is_focus(room):
+        wait_s = focus_backoff_s(room, st["consecutive_no_icon"], st)
+    elif st["consecutive_no_icon"] >= 2:
+        wait_s = 900
+    else:
+        wait_s = 480
+    st["next_scan_at"] = now + wait_s
+    nobag_until[rk] = st["next_scan_at"]; save_room_state()
+    return wait_s, st["consecutive_no_icon"]
+def record_icon_found(room):
+    rk, st = _rstate(room)
+    st["consecutive_no_icon"] = 0; nobag_count[rk] = 0
+    st["last_visit"] = time.time(); save_room_state()
+def record_target_prize(room, prize):
+    """读到目标奖品: 清无图标/非目标计�? 记有产出�?""
+    rk, st = _rstate(room)
+    st["consecutive_no_icon"] = 0; st["non_target_streak"] = 0
+    st["last_target_at"] = time.time(); st["last_prize_type"] = prize
+    if st.get("next_scan_at", 0) <= time.time():
+        st["next_scan_at"] = 0; nobag_until.pop(rk, None)
+    save_room_state()
+def record_non_target(room, prize):
+    """明确读到非目标奖�? 普�?重点共用15/30/45分钟冷却, 重点房不得绕过�?""
+    rk, st = _rstate(room); now = time.time()
+    st["non_target_streak"] = st.get("non_target_streak", 0) + 1
+    wait_s = non_target_cooldown_s(st["non_target_streak"])
+    st["next_scan_at"] = now + wait_s; st["last_prize_type"] = prize
+    nobag_until[rk] = st["next_scan_at"]; save_room_state()
+    return wait_s, st["non_target_streak"]
+# 可能已参加状态持久化: 点击参加前先落盘, 崩溃重启不丢, 绝不因状态不明自动退�?POSSIBLY_JOINED_PATH = os.path.join(STATE_DIR, "possibly_joined.json")
+def save_possibly_joined(room, prize, draw_epoch, state="possibly_joined"):
+    try:
+        _atomic_json(POSSIBLY_JOINED_PATH,
+                     {"room": room, "prize": prize, "draw_epoch": draw_epoch,
+                      "state": state, "saved_at": time.time()})
+    except Exception: pass
+def clear_possibly_joined():
+    for path in (POSSIBLY_JOINED_PATH, POSSIBLY_JOINED_PATH + ".bak"):
+        try: os.remove(path)
+        except Exception: pass
+def load_possibly_joined():
+    for path in (POSSIBLY_JOINED_PATH, POSSIBLY_JOINED_PATH + ".bak"):
+        try: return json.load(open(path, encoding="utf-8"))
+        except Exception: continue
+    return None
+# 刷视频计时落�?2026-12-15�?: 重启不清�? 逾期安全空档补刷, 刷成功才更新
+BROWSE_STATE_PATH = os.path.join(STATE_DIR, "browse_state.json")
+def load_last_browse_at():
+    for path in (BROWSE_STATE_PATH, BROWSE_STATE_PATH + ".bak"):
+        try:
+            v=float(json.load(open(path, encoding="utf-8")).get("last_browse_at") or 0) or None
+            if v: return v
+        except Exception: continue
+    # 状态文件缺�?首次部署落盘�?时从动作记录找回上次刷视�? 防重启把逾期推后1小时(2026-12-15心跳实测: 上次07:06, 09:51部署后无状态文�?
+    latest=None
+    for back in (0,1):
+        day=(datetime.datetime.now()-datetime.timedelta(days=back)).strftime("%Y%m%d")
+        try: lines=open(os.path.join(LOG_DIR,f"actions-{day}.jsonl"),encoding="utf-8")
+        except Exception: continue
+        for line in lines:
+            try: r=json.loads(line)
+            except Exception: continue
+            if r.get("action")=="刷视�? and str(r.get("result","")).startswith("�?个推�?):
+                try: ts=datetime.datetime.fromisoformat(r["ts_end"]).timestamp()
+                except Exception: continue
+                if latest is None or ts>latest: latest=ts
+    return latest
+def save_last_browse_at(ts=None):
+    try: _atomic_json(BROWSE_STATE_PATH, {"last_browse_at": ts or time.time()})
+    except Exception: pass
+def browse_due(last_browse_at, now, interval_s=3600):
+    """纯函�? 无记录不算逾期(首次启动1小时后刷); 有记录且满间隔才逾期补刷�?""
+    if not last_browse_at: return False
+    return now - last_browse_at >= interval_s
+def next_browse_time(last_browse_at, now, interval_s=3600):
+    if not last_browse_at: return now + interval_s
+    return last_browse_at + interval_s
+skip_set = set(CFG.get("skip_rooms", []))
+def ocr_fix(txt):
+    # 识图纠错(2026-12-15用户批准, 16:30部署): 只纠正判定关键词的常见误�? 不改原始记录文本�?    # 实测样本: 苹果18Pr0(o读成0, 12-15出现7�?、全角数�?字母混排�?    t = str(txt)
+    t = t.translate(str.maketrans("０１２３４５６７８９ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚ",
+                                  "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"))
+    t = re.sub(r"Pr[0O](?![0-9A-Za-z])", "Pro", t)
+    t = re.sub(r"iPh[0O]ne", "iPhone", t, flags=re.I)
+    t = re.sub(r"(?<![0-9A-Za-z])1Phone", "iPhone", t)
+    t = re.sub(r"(?<![0-9A-Za-z])1Pad", "iPad", t)
+    t = re.sub(r"MacB[0O][0O]k", "MacBook", t, flags=re.I)
+    t = re.sub(r"Redm1(?![0-9])", "Redmi", t, flags=re.I)
+    return t
+# 同房误读/截断变体(2026-12-15实测room_state拆键样本), 归一后共用冷�?去重�?# 键为规范化中间形�?小写拉丁、去标点/日期/人数尾巴之后)�?ROOM_ALIAS = {"澳门cocc": "澳门coco", "王都�?: "王都归来",
+              "elixi": "elixir", "elixil": "elixir",
+              "百澳朗德儿童": "佰澳朗德儿童",
+              "白鸽搬新家了": "张白�?, "陈三�?: "陈三废姐�?}
+# 标题后缀截断变体: 前缀命中即归到同一�?遥发服装降温�?../怡丽丝尔面霜�?.�?
+ROOM_PREFIX_ALIAS = (("高眭�?, "高芋�?), ("遥发服装", "遥发服装"), ("怡丽丝尔", "怡丽丝尔"),
+                     ("佰澳朗德", "佰澳朗德儿童"), ("百澳朗德", "佰澳朗德儿童"),
+                     ("植然方�?, "植然方�?), ("宜婴红山茶花", "宜婴红山茶花"))
+def room_key(name):
+    # OCR房名变体归一做冷�?去重�? 同房不同读法必须同键, 否则别名绕冷却重复进房�?    # 2026-12-15实测拆键: 1215潮爸老刘/潮爸老刘、遥发服装降温来2�?4�?遥发服装�?    # ELIXI/ELIXIL/ELIXIR、佰澳朗德儿童D/百澳朗德儿童DH、植然方适霸气回�?万�?    k = ocr_fix(str(name)).strip()
+    k = re.sub(r"^\d{1,2}月\d{1,2}�?", "", k)          # 日期前缀 12�?5日潮爸老刘
+    k = re.sub(r"\d{1,2}月\d{1,2}.*$", "", k)           # 日期后缀 琦儿12�?5.
+    k = re.sub(r"^(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?=[\u4e00-\u9fff])", "", k)  # 1215潮爸老刘
+    k = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", k)     # 去标�?省略�?括号
+    k = k.lower()                                          # 拉丁大小写变体同�?    k = re.sub(r"\d+(?:\.\d+)?�?", "", k)              # 观看人数尾巴 ..2�?4�?1�?    k = re.sub(r"\d{1,2}�?", "", k)                      # 孙铱15�?-> 孙铱
+    k = re.sub(r"(?<=[\u4e00-\u9fff])\d+$", "", k)      # 宜婴红山茶花1512/高矮胖瘦1 数字尾巴
+    k = re.sub(r"(?<=[\u4e00-\u9fff])[a-z]{1,2}$", "", k)  # 佰澳朗德儿童D/DH 截断拉丁尾巴
+    if k in ROOM_ALIAS:
+        return ROOM_ALIAS[k]
+    for prefix, canon in ROOM_PREFIX_ALIAS:
+        if k.startswith(prefix):
+            return canon
+    return k or str(name)
+def is_focus(name):
+    # 重点�?2026-12-14 11:03用户�? 彩虹/琦儿/陈三�?高芋芋都有iPhone): 查房优先, 不吃无袋冷却
+    return any(f in str(name) or f in room_key(name) for f in CFG.get("focus_rooms", []))  # 2026-12-15 高芋芋OCR读成高眭�?走room_key归一
+def is_pseudo_room(name):
+    # 观看人数/标题碎片被误读成房名, 点进去其实是旁边真房间且绕过真房冷却重复进房�?    # 2026-12-15实测伪房�? 4�?4048/12�?5�?12�?51/直插时间�?直损时间�?�?�?阔蓄；双12.年终
+    n = str(name).strip()
+    return bool(re.fullmatch(r"\d+(\.\d+)?�?", n) or re.fullmatch(r"[xX][cC]\.*", n)
+                or re.fullmatch(r"\d{1,2}月\d{1,2}�?\d*", n)
+                or re.fullmatch(r"直[播插损]时间[:：]?", n)
+                or re.fullmatch(r"(?:早|晚|明早|今晚)?\d{1,2}�??:开�??", n)
+                or re.search(r"�?[12]|年终大促|年终收官", n))
+
+def save_queue():
+    # 与room_state/browse_state共用_atomic_json(重试+直写兜底+不抛异常),
+    # 不再自带一份无保护replace(2026-12-15 15:29崩溃根因)
+    _atomic_json(os.path.join(STATE_DIR, "queue.json"), queue)
+def load_queue():
+    global queue
+    try:
+        q = json.load(open(os.path.join(STATE_DIR, "queue.json"), encoding="utf-8"))
+        queue = [x for x in q if x.get("draw", 0) > time.time() + 20]
+    except Exception:
+        try:
+            q = json.load(open(os.path.join(STATE_DIR, "queue.json.bak"), encoding="utf-8"))
+            queue = [x for x in q if x.get("draw", 0) > time.time() + 20]
+        except Exception:
+            queue = []
+def prize_priority(prize, room=None):
+    # 撞时间优�?iPhone/MacBook(用户规则; 2026-12-14 11:29守红米撞掉彩虹iPhone17)
+    # 2026-12-16 23:36实测: 陈伯会员红包队列prize被截断成"�?0钻石..."无iPhone字样,
+    # 只看奖品文字与琦儿红米同�? 按最早选了琦儿丢陈伯iPhone�? 红包房按房名判iPhone级�?    if room and any(r in str(room) for r in ("陈伯", "陈泽", "旭旭宝宝")): return 0
+    return 0 if re.search(r"iPhone|MacBook|苹果\s*(?:1[678]|Duo)", ocr_fix(prize), re.I) else 1
+def queue_return_done(q, now, ok):
+    """返房条目何时可删(纯函数可单测): 正常结束(参加/错过已记�?�?
+    异常中断且开奖还�?>120�?且没重试过则保留, 下一�?重启重返一�?
+    不许异常把队列轮次吃�? 重试过或临开奖异常才�?防死循环拖死队列)�?""
+    if ok:
+        return True
+    if q.get("_return_retries", 0) >= 1:
+        return True
+    return q["draw"] - now <= 120
+def queued_target_after(qs, room, now, secs, lead=300):
+    """当前面板是更早的非目标批次时, 同房队列里是否还有稍后开奖的目标�?    (2026-12-15 16:32实测: 彩虹夫妇队列红米16:36:00返房, 面板先读到HW
+    16:32:49非目标批�? 旧代码跳�?15分钟冷却+删队�? 目标轮被吃掉)�?    仅当当前批次<=120秒内开奖、目标轮在返房窗口内且比本批�?90秒才等�?""
+    if secs is None or secs > 120: return None
+    cands = [q for q in qs if room_key(q.get("room", "")) == room_key(room)
+             and 0 < q["draw"] - now <= lead and q["draw"] - (now + secs) > 90]
+    return min(cands, key=lambda q: q["draw"]) if cands else None
+def pick_queue(qs, now, lead=300):
+    """队列取舍纯函�? 到返房时间的轮次�? 与最早轮开奖差<180秒的iPhone/MacBook优先"""
+    due = [q for q in qs if q["draw"] - now <= lead]
+    if not due: return None
+    earliest = min(due, key=lambda q: q["draw"])
+    # 撞时间的iPhone可能还没到返房线(11:29实测�?9�?, 候选看全部队列
+    cands = [q for q in qs if abs(q["draw"] - earliest["draw"]) < 180]
+    return min(cands, key=lambda q: (prize_priority(q.get("prize"), q.get("room")), q["draw"]))
+def conflict_top(qs, draw_epoch, prize, room=None):
+    """当前轮非iPhone/MacBook且队列有开奖差<180秒的iPhone/MacBook�?-> 返回该轮, 当前轮让�?""
+    if prize_priority(prize, room) == 0: return None
+    for q in qs:
+        if prize_priority(q.get("prize"), q.get("room")) == 0 and abs(q["draw"] - draw_epoch) < 180:
+            return q
+    return None
+def queue_str():
+    if not queue: return "队列无已知真实开�?
+    q = queue[0]
+    return f"{q['room']} {datetime.datetime.fromtimestamp(q['draw']).strftime('%H:%M:%S')}开�?
+def write_status(room, doing, last):
+    coord_publish(doing)
+    if DEVICE_LOCK is not None and DEVICE_LOCK.held:
+        DEVICE_LOCK.heartbeat(guard_state=GUARD)
+    try:
+        with open(os.path.join(STATE_DIR, "status-now.json"), "w", encoding="utf-8") as f:
+            json.dump({"ts": iso(), "room": room, "doing": doing, "last": last, "guard": GUARD,
+                       "queue_next": queue_str(), "queue": queue, "stats": stats,
+                       "mode": CFG.get("mode"), "code_ver": CODE_VER}, f, ensure_ascii=False, indent=1)
+    except Exception:
+        pass
+
+def _req(path, data=None, timeout=15):
+    # 单步超时上限15�?2026-12-14 12:25停更): 读屏正常3-8�? 点按/滑动<2�?
+    # �?0秒让单步卡住最长拖40秒、读屏重试拖124�? 队列轮次直接过期
+    r = urllib.request.Request(BASE + path,
+        data=json.dumps(data).encode() if data else None,
+        headers={"X-Token": TOKEN, "Content-Type": "application/json"})
+    with urllib.request.urlopen(r, timeout=timeout) as f:
+        b = f.read()
+        return json.loads(b) if b[:1] == b"{" else b
+
+def ocr():
+    t0 = time.time(); last = None
+    for i in range(3):
+        try:
+            d = _req("/ocr")
+            _ocr_seq[0] += 1
+            _append("ocr-raw", {"seq": _ocr_seq[0], "ts": iso(), "dur_ms": int((time.time()-t0)*1000),
+                                "lines": d.get("lines", []),
+                                "shot_ms": d.get("shot_ms"), "ocr_ms": d.get("ocr_ms")})
+            return d
+        except Exception as e:
+            last = e; time.sleep(2)
+    clog("ocr_fail", str(last))
+    raise last
+def ocr_safe():
+    try: return ocr()
+    except Exception: return None
+def tap(x, y): return _req("/tap", {"x": int(x), "y": int(y)})
+def key(c): return _req("/key", {"code": c})
+def swipe(x1, y1, x2, y2): return _req("/swipe", {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "ms": 400})
+def texts(d): return [l["text"] for l in d.get("lines", [])]
+def find(d, keys): return [l for l in d.get("lines", []) if any(k in l["text"] for k in keys)]
+def panel(d):
+    lines = [l for l in d.get("lines", []) if l["y"] > 350]
+    return " ".join(l["text"] for l in lines), lines
+
+# 弹窗清单(实测, 2026-12-14罗列): 一般按X取消, 绝不点领�?支付/开心收�?立即使用/�?抢�?# 福袋面板、粉丝团任务、会员红�?三人�?是参加入�? 不在此关。更�?权限弹窗未实�? 不编造关键词�?POPUPS = [
+    # 隐私指引(2026-12-15 11:39实测): 强停重开后弹"个人信息保护指引",
+    # 不同�?361,1015)/同意(360,1104); 不处理则回列表全被挡、反复强停打转�?    # 必须精确匹配"同意"整行, 子串匹配会误�?不同�?�?    ("隐私指引", ("个人信息保护指引",), (360, 1104)),
+    # 系统无响�?2026-12-14 13:49实测): "抖音无响应。是否将其关�?" 关闭应用(247,1288)/等待(216,1383)
