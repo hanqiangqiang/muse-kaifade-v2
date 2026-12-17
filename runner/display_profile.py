@@ -264,7 +264,7 @@ def apply_display_profile(device, profile, reason, state_dir, log=None,
 def foreground_pkg(device, adb_path=None, run=None):
     try:
         rc, out, _err = _shell(
-            device, "dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'",
+            device, "dumpsys window displays | grep -E 'mCurrentFocus|mFocusedApp'",  # Codex四轮实测: windows段无mCurrentFocus致前台恒None, displays段才有
             adb_path, run, timeout=12)
         m = re.search(r"mCurrentFocus=Window\{[^}]*\s([\w.]+)/", out or "")
         if m:
