@@ -1980,6 +1980,8 @@ def is_douyin_recommend_page(d):
     if not is_douyin_page(d): return False
     tx = " ".join(texts(d))
     # 2026-12-17 15:32小米实测: 顶部 热点/直播/团购/关注/商城 齐全但"推荐"二字漏读
+    # 15:37实测: 个人主页(编辑主页)也含关注等字样被误判推荐页, 必须排除
+    if "编辑主页" in tx: return False
     return ("推荐" in tx or "热点" in tx) and "正在直播" not in tx
 
 def browse_one():
