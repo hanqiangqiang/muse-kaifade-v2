@@ -1281,7 +1281,8 @@ def stay(room, draw_epoch, prize="", confirmed=False):
         time.sleep(5); d = ocr_safe(); txt = " ".join(texts(d)) if d else ""
     if "未中奖" in txt:
         res = "未中奖（弹窗读到）"
-        close_popup(room, d)  # 结果弹窗点X, 不点我知道了(会开商品页)
+        try: close_popup(room, d)  # 结果弹窗点X, 不点我知道了(会开商品页)
+        except Exception as e: alog(room, "守房/开奖", f"开奖后关结果弹窗异常{e}, 已开奖记未中奖不退房重进")
     elif "中奖" in txt:
         res = f"弹窗含中奖字样需核实：{txt[:160]}"
     else:
@@ -1450,7 +1451,7 @@ def _release_claim(room, draw):
         return
     if COORD.release_join_claim(COORD_ID, room_key, room, draw):
         alog(room, "协同", f"claim_release {iso(draw)}开奖轮明确未点参加, 释放认领待对方接管")
-def join_panel(room, d, secs, prize):
+def _join_panel_inner(room, d, secs, prize):
     clicked_draw = None
     clicked_kinds = set()
     _pj = load_possibly_joined() or {}
@@ -1622,6 +1623,26 @@ def join_panel(room, d, secs, prize):
     stats["missed"].append(room)
     return False
 
+def join_panel(room, d, secs, prize):
+    """统一异常出口(2026-12-17收尾): 已点参加/可能已参加(点击前已落盘
+    possibly_joined)之后任何通信异常(点参加/发送/付费确认tap抛错、核验关/重开
+    tap抛错、读屏/ocr超时502、bridge/adb断、stay内异常)一律接到核验未知/
+    状态不明守房: 守到开奖、零回列表、零退房、不补记成功、不重复点参加。
+    未点参加(无未过期pj)异常保持原样上抛, 不误守。"""
+    try:
+        return _join_panel_inner(room, d, secs, prize)
+    except Exception as e:
+        pj = load_possibly_joined() or {}
+        draw = pj.get("draw_epoch") or 0
+        if not draw or draw <= time.time() or room_key(pj.get("room", "")) != room_key(room):
+            raise
+        alog(room, "参加", f"已点参加后通信异常{e}, 统一出口状态不明守房到开奖不退房不回列表不重复点")
+        res = stay(room, draw, pj.get("prize", prize), confirmed=pj.get("state") == "joined")
+        stats["rounds"].append({"room": room, "prize": pj.get("prize", prize),
+                                 "draw_at": iso(draw), "join_remaining": None,
+                                 "result": res, "confirmed": pj.get("state") == "joined"})
+        return pj.get("state") == "joined"
+
 def prize_segment(txt):
     """只看福袋奖品段，避免直播间 overlay 的 iPhone 字样误判（如拍立得轮）"""
     i = txt.find("福袋奖品")
@@ -1659,7 +1680,8 @@ def stay_unknown(room, prize, max_s=1800):
             return stay(room, time.time() + secs, prize)
         txt = " ".join(texts(d))
         if "未中奖" in txt:
-            close_popup(room, d)
+            try: close_popup(room, d)
+            except Exception as e: alog(room, "守房/开奖", f"开奖后关结果弹窗异常{e}, 已开奖记未中奖")
             GUARD = None; clear_possibly_joined()
             alog(room, "守房/开奖", "未中奖（弹窗读到）", t0, prize=prize)
             return "未中奖（弹窗读到）"
