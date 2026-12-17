@@ -1,0 +1,169 @@
+
+== 2026-12-17 双台 按开奖小时 (独立轮) ==
+hour known confirmed unknown_attempt missed_known live_target_rooms
+12-17 00 6 3 2 1 2 董先生,陈伯
+12-17 01 1 1 0 0 1 陈伯
+12-17 08 14 9 1 4 6 刘媛媛,国岳,孙坚,孙铱,琦儿,陈三废
+12-17 09 17 14 0 3 7 刘媛媛,国岳,孙坚,孙铱,巴图,琦儿,陈三废
+12-17 10 22 13 1 8 6 刘媛媛,国岳,孙坚,孙铱,琦儿,陈三废
+12-17 11 18 6 1 11 5 刘媛媛,国岳,孙坚,琦儿,陈三废
+12-17 12 10 6 0 4 4 刘媛媛,国岳,琦儿,陈三废
+12-17 13 8 4 2 2 5 刘媛媛,国岳,孙坚,琦儿,陈三废
+12-17 14 20 12 2 6 5 刘媛媛,国岳,孙坚,琦儿,陈三废
+12-17 15 15 11 0 4 5 刘媛媛,国岳,孙坚,琦儿,陈三废
+12-17 16 11 10 1 0 3 刘媛媛,国岳,陈三废
+12-17 17 7 7 0 0 3 刘媛媛,国岳,陈三废
+
+== 主播贡献 全天开奖00:00-17:00 ==
+国岳 known 37 confirmed 28 unknown 0
+刘媛媛 known 31 confirmed 22 unknown 2
+陈三废 known 26 confirmed 18 unknown 4
+琦儿 known 21 confirmed 7 unknown 0
+孙坚 known 14 confirmed 6 unknown 2
+陈伯 known 6 confirmed 3 unknown 2
+孙铱 known 5 confirmed 4 unknown 0
+董先生 known 1 confirmed 1 unknown 0
+巴图 known 1 confirmed 0 unknown 0
+
+== 主播贡献 16点 ==
+国岳 known 4 confirmed 4 unknown 0
+陈三废 known 4 confirmed 3 unknown 1
+刘媛媛 known 3 confirmed 3 unknown 0
+
+== 16点逐轮 ==
+16:01:28 国岳 红米 found ['huawei'] 15:50:23 conf ['huawei'] unk [] {'read': 2, 'guard': 1, 'summary': 1}
+16:08:23 陈三废 iPhone found ['huawei', 'xiaomi'] 15:48:56 conf ['xiaomi'] unk [] {'read': 3, 'guard': 1, 'summary': 1}
+16:15:03 刘媛媛 红米 found ['huawei', 'xiaomi'] 16:00:49 conf ['xiaomi'] unk [] {'read': 3, 'guard': 1, 'summary': 1}
+16:16:55 国岳 红米 found ['huawei'] 16:03:28 conf ['huawei'] unk [] {'read': 2, 'guard': 1, 'summary': 1}
+16:28:31 陈三废 iPhone found ['huawei', 'xiaomi'] 16:09:16 conf ['xiaomi'] unk [] {'guard': 1, 'summary': 1, 'read': 3}
+16:30:13 刘媛媛 红米 found ['huawei', 'xiaomi'] 16:15:57 conf ['huawei'] unk [] {'read': 4, 'guard': 1, 'summary': 1}
+16:32:26 国岳 红米 found ['huawei', 'xiaomi'] 16:19:04 conf ['xiaomi'] unk [] {'read': 2, 'guard': 1, 'summary': 1}
+16:43:41 陈三废 红米 found ['huawei', 'xiaomi'] 16:29:12 conf ['huawei'] unk [] {'read': 3, 'guard': 1, 'summary': 1}
+16:45:22 刘媛媛 红米 found ['huawei', 'xiaomi'] 16:31:33 conf ['xiaomi'] unk [] {'read': 3, 'guard': 1, 'summary': 1}
+16:47:39 国岳 红米 found ['huawei', 'xiaomi'] 16:37:32 conf ['huawei'] unk [] {'read': 3, 'guard': 1, 'summary': 1}
+16:58:50 陈三废 红米 found ['huawei', 'xiaomi'] 16:44:48 conf [] unk ['huawei'] {'read': 3, 'guard': 1}
+
+== 同房已知轮间隔分钟 (白天08-17) ==
+国岳 n 37 median_gap 10.7 min 10.1 max 86.4
+刘媛媛 n 31 median_gap 15.2 min 3.0 max 30.2
+陈三废 n 26 median_gap 20.1 min 15.2 max 41.2
+琦儿 n 21 median_gap 20.1 min 10.1 max 73.9
+孙坚 n 14 median_gap 15.3 min 15.1 max 127.6
+孙铱 n 5 median_gap 30.2 min 15.1 max 45.4
+
+== 守房时长(确认成功->开奖, 秒) ==
+huawei n 54 median 78.0 mean 73.2 p25 54.0 p75 92.0
+xiaomi n 44 median 132.0 mean 119.6 p25 116.0 p75 136.0
+
+== 时间利用 dur_ms 分段 ==
+16点 huawei sum_dur_min 33.9 {'等图标': 9.9, '守房等开奖': 9.2, '点图标读面板': 7.2, '进退房': 3.9, '确认核验': 2.4, '弹窗/通道恢复': 0.6, '参加点击': 0.3, '其他/零时长记录': 0.2}
+16点 xiaomi sum_dur_min 26.9 {'守房等开奖': 14.7, '等图标': 3.2, '点图标读面板': 2.3, '进退房': 2.2, '刷视频': 2.1, '确认核验': 1.5, '弹窗/通道恢复': 0.5, '参加点击': 0.3, '其他/零时长记录': 0.1}
+白天08-17 huawei sum_dur_min 379.6 {'等图标': 120.6, '守房等开奖': 88.2, '点图标读面板': 58.5, '进退房': 55.3, '确认核验': 28.2, '刷视频': 16.2, '弹窗/通道恢复': 6.0, '参加点击': 4.3, '其他/零时长记录': 2.3}
+白天08-17 xiaomi sum_dur_min 217.2 {'守房等开奖': 90.4, '等图标': 43.9, '进退房': 28.3, '刷视频': 18.6, '点图标读面板': 18.3, '确认核验': 10.0, '弹窗/通道恢复': 4.9, '参加点击': 2.1, '其他/零时长记录': 0.8}
+
+== 16点列表页出现(规范名匹配) ==
+huawei 刘媛媛 100
+huawei 国岳 96
+huawei 孙铱 144
+huawei 琦儿 121
+huawei 陈三废 96
+xiaomi 刘媛媛 94
+xiaomi 国岳 94
+xiaomi 琦儿 71
+xiaomi 陈三废 94
+
+== 昨晚黄金 12-16 20:00-24:00 (仅华为本地日志, 22:00前云端应急不在actions) ==
+
+== 12-16晚 按开奖小时 (独立轮) ==
+hour known confirmed unknown_attempt missed_known live_target_rooms
+12-16 22 6 3 2 1 6 四火姐姐,旭旭宝宝,穿上一秒进“,董先生,陈伯,陈泽
+12-16 23 8 1 5 2 4 小小101,旭旭宝宝,琦儿,陈伯
+== 12-17 00:00-01:30 ==
+
+== 凌晨 按开奖小时 (独立轮) ==
+hour known confirmed unknown_attempt missed_known live_target_rooms
+12-17 00 6 3 2 1 2 董先生,陈伯
+12-17 01 1 1 0 0 1 陈伯
+
+== 日志间隔>4分钟 (白天06-18) 与停抽事件 ==
+huawei gap 07:59:36 -> 08:04:07 4.5 min
+huawei 01:00:15 runner结束 mode=live 参加成功0轮 发现0 参加时剩余[] 守房[] 错过[] 轮次[]
+huawei 02:38:32 runner结束 mode=live 参加成功0轮 发现0 参加时剩余[] 守房[] 错过[] 轮次[]
+huawei 03:10:29 runner结束 mode=live 参加成功0轮 发现0 参加时剩余[] 守房[] 错过[] 轮次[]
+huawei 03:42:30 runner结束 mode=live 参加成功0轮 发现0 参加时剩余[] 守房[] 错过[] 轮次[]
+huawei 04:46:31 runner结束 mode=live 参加成功0轮 发现0 参加时剩余[] 守房[] 错过[] 轮次[]
+huawei 05:00:40 runner结束 mode=live 参加成功0轮 发现0 参加时剩余[] 守房[] 错过[] 轮次[]
+huawei 07:59:36 runner结束 mode=live 参加成功0轮 发现0 参加时剩余[] 守房[] 错过[] 轮次[]
+huawei 08:45:44 runner结束 mode=live 参加成功0轮 发现3 参加时剩余[] 守房[165] 错过['国岳17号数...', '国岳17号数字...'] 轮次[{'room': '陈三废姐弟17..', 'prize': 'iPhone17
+huawei 09:16:29 runner结束 mode=live 参加成功3轮 发现7 参加时剩余[130, 89, 106] 守房[151, 100, 118] 错过[] 轮次[{'room': '孙铱', 'prize': 'iPhone17', 'draw_a
+xiaomi gap 13:09:31 -> 14:11:32 62.0 min
+xiaomi 06:22:17 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=None adb=device
+xiaomi 06:22:19 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+xiaomi 06:35:18 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=None adb=device
+xiaomi 06:35:19 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+xiaomi 07:44:37 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=None adb=device
+xiaomi 07:44:37 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+xiaomi 08:05:05 runner结束 mode=live 参加成功0轮 发现0 参加时剩余[] 守房[] 错过[] 轮次[]
+xiaomi 08:08:50 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=None adb=device
+xiaomi 08:08:53 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+xiaomi 08:26:28 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=None adb=device
+xiaomi 08:26:30 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+xiaomi 08:28:52 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=None adb=device
+xiaomi 08:28:52 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+xiaomi 08:39:15 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=None adb=device
+xiaomi 08:39:17 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+xiaomi 08:46:20 runner结束 mode=live 参加成功1轮 发现5 参加时剩余[111] 守房[126] 错过[] 轮次[{'room': '国岳17号数字...', 'prize': 'iPhone18Pro', 'draw_at': '202
+xiaomi 08:46:25 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=None adb=device
+xiaomi 08:46:27 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+xiaomi 08:48:48 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=None adb=device
+xiaomi 08:48:49 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+xiaomi 08:55:31 runner结束 mode=live 参加成功2轮 发现2 参加时剩余[80, 139] 守房[96, 154] 错过['孙坚'] 轮次[{'room': '刘媛媛·媛之有物', 'prize': 'iPhone17', 'draw_at
+xiaomi 08:58:05 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=None adb=device
+xiaomi 08:58:07 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+xiaomi 09:16:43 runner结束 mode=live 参加成功2轮 发现5 参加时剩余[147, 130] 守房[157, 146] 错过['孙铱'] 轮次[{'room': '陈三废姐弟17...', 'prize': 'iPhone17', 'dra
+xiaomi 09:17:13 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=None adb=device
+xiaomi 09:17:15 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+xiaomi 09:20:14 停抽归还 触发条件失效立刻停抽: 未充电(拔电)
+xiaomi 09:20:17 显示配置 已切到original reason=runner结束 gate_fail: 未充电(拔电) 读回 size=1080x2400 density=440 peak_refresh_rate=120.0 animation
+xiaomi 09:20:17 runner结束 mode=live 参加成功0轮 发现1 参加时剩余[] 守房[] 错过[] 轮次[]
+xiaomi 09:22:51 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=None adb=device
+xiaomi 09:22:53 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+xiaomi 09:40:32 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=None adb=device
+xiaomi 09:40:32 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+xiaomi 09:45:47 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=None adb=device
+xiaomi 09:45:47 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+xiaomi 09:53:52 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=None adb=device
+xiaomi 09:53:52 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+xiaomi 11:30:58 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=None adb=device
+xiaomi 11:30:59 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+xiaomi 11:40:04 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=None adb=device
+xiaomi 11:40:05 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+xiaomi 11:58:01 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=None adb=device
+xiaomi 11:58:01 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+xiaomi 12:09:50 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=None adb=device
+xiaomi 12:09:51 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+xiaomi 12:19:18 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=None adb=device
+xiaomi 12:19:18 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+xiaomi 12:19:58 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=None adb=device
+xiaomi 12:19:58 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+xiaomi 13:09:29 停抽归还 触发条件失效立刻停抽: 未充电(拔电)
+xiaomi 13:09:31 显示配置 已切到original reason=runner结束 gate_fail: 未充电(拔电) 读回 size=1080x2400 density=440 peak_refresh_rate=120.0 animation
+xiaomi 13:09:31 runner结束 mode=live 参加成功7轮 发现16 参加时剩余[126, 63, 59, 156, 135, 104, 159] 守房[117, 55, 50, 148, 128, 92, 152] 错过['国岳17号数字...
+xiaomi 14:11:32 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=None adb=device
+xiaomi 14:11:34 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+xiaomi 15:21:26 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=None adb=device
+xiaomi 15:21:26 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+xiaomi 15:37:00 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=None adb=device
+xiaomi 15:37:00 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+xiaomi 16:21:38 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=None adb=device
+xiaomi 16:21:38 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+xiaomi 16:48:26 停抽 四条件不满足不启动: 前台未知, 不开抽等下一次检查
+xiaomi 16:48:28 显示配置 已切到original reason=四条件不满足: 前台未知, 不开抽等下一次检查 读回 size=1080x2400 density=440 peak_refresh_rate=120.0 animations={'
+xiaomi 16:50:42 停抽 四条件不满足不启动: 前台未知, 不开抽等下一次检查
+xiaomi 16:50:42 显示配置 已切到original reason=四条件不满足: 前台未知, 不开抽等下一次检查 读回 size=1080x2400 density=440 peak_refresh_rate=120.0 animations={'
+xiaomi 16:51:41 小米触发检查 四条件满足 wifi=Younger的wifi_5G 充电中 前台=com.ss.android.ugc.aweme adb=device
+xiaomi 16:51:44 显示配置 已切到draw reason=四条件满足开抽前切抽奖配置 读回 size=720x1600 density=293 peak_refresh_rate=60.0 animations={'window_animation
+
+== 16点 dur覆盖并集(分钟) ==
+huawei covered 31.1 unrecorded/list-wait 28.9
+xiaomi covered 24.2 unrecorded/list-wait 35.8
