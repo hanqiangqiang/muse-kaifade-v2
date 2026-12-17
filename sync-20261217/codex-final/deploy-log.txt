@@ -1,0 +1,40 @@
+huawei safe-check guard False pj False queue_min_s 9999 doing 关弹窗 ts 2026-12-17T18:07:44+08:00
+copy C:\fudai deploy_final.py
+copy C:\fudai runner.py
+copy C:\fudai test_codex_final.py
+test_codex_final PASS
+test_codex_round5 PASS
+test_codex_round4 ALL PASS
+test_codex_round3 ALL PASS
+test_coord_patrol PASS
+[main a2e6b56] codex final: unified post-click exception stay exit, deploy process match slash/case
+a2e6b56 codex final: unified post-click exception stay exit, deploy process match slash/case
+copy C:\fudai-xiaomi deploy_final.py
+copy C:\fudai-xiaomi runner.py
+copy C:\fudai-xiaomi test_codex_final.py
+test_codex_final PASS
+test_codex_round5 PASS
+test_codex_round4 ALL PASS
+test_codex_round3 ALL PASS
+test_coord_patrol PASS
+PASS gate fails when unplugged
+PASS restore original ok
+PASS readback original values
+PASS state file verified original
+PASS gate passes when home+charging+idle
+PASS apply draw ok
+PASS idempotent no re-apply
+PASS gate adb unreachable
+PASS unreachable restore pending
+PASS pending restore completes on return
+PASS gate fails when in use
+PASS gate fails off home wifi
+PASS parse draw
+PASS parse original
+ALL PASS
+ERR warning: in the working copy of 'runner/runner.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'runner/deploy_final.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'runner/test_codex_final.py', LF will be replaced by CRLF the next time Git touches it
+[master 2d334ba] codex final: unified post-click exception stay exit, deploy process match slash/case
+2d334ba codex final: unified post-click exception stay exit, deploy process match slash/case
+deploy done (xiaomi files only, not started) 2026-12-17 18:08:18
