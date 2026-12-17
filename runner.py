@@ -149,8 +149,8 @@ COORD_SEEN = set()  # peer batches already imported/handled this process; never 
 COORD_RECENT = {}
 COORD_BROWSE_DUE = [0]
 _coord_pub_at = [0]
-def coord_publish(doing=""):
-    if COORD is None or time.time() - _coord_pub_at[0] < 10:
+def coord_publish(doing="", force=False):
+    if COORD is None or (not force and time.time() - _coord_pub_at[0] < 10):
         return
     _coord_pub_at[0] = time.time()
     try:
@@ -418,6 +418,13 @@ def room_key(name):
         if k.startswith(prefix):
             return canon
     return k or str(name)
+def is_followed(name):
+    """只抽用户已关注主播(2026-12-17 08:28用户: 没给你关注别去抽)。
+    followed_rooms未配置时不限制(旧行为); 配置后名单外房不进不参加。"""
+    followed = CFG.get("followed_rooms")
+    if not followed:
+        return True
+    return any(f in str(name) or f in room_key(name) for f in followed) or is_focus(name)
 def is_focus(name):
     # 重点房(2026-12-14 11:03用户定: 彩虹/琦儿/陈三废/高芋芋都有iPhone): 查房优先, 不吃无袋冷却
     return any(f in str(name) or f in room_key(name) for f in CFG.get("focus_rooms", []))  # 2026-12-15 高芋芋OCR读成高眭眭,走room_key归一
@@ -1640,7 +1647,7 @@ def icon_wait_for(room):
     return 30
 
 def check_room(room, ax, ay):
-    COORD_RECENT[room] = time.time()
+    COORD_RECENT[room] = time.time(); coord_publish("查房认领", force=True)
     write_status(room, "进房查福袋", "见记录")
     t0 = time.time(); tap(ax, ay); time.sleep(3)
     alog(room, "进房", f"点头像圈({ax},{ay})", t0, tap={"x": ax, "y": ay})
@@ -1667,7 +1674,24 @@ def check_room(room, ax, ay):
     panelfail_streak[0] = 0
     r = handle_panel(room, d)
     if r == "joined":
-        # 开奖后下一轮倒计时通常>10分钟, 不再等25秒图标(每轮省约40秒), 直接退房查下一间
+        # 开奖后退房前读下一轮真实倒计时记队列(2026-12-17孙铱下一轮没记录教训):
+        # 不推算, 读到才记; 队列有240秒内轮次则不耽误返房。最多连读2轮。
+        for _next in range(2):
+            if any(q["draw"] - time.time() < 240 for q in queue):
+                break
+            visited_at.pop(room_key(room), None)
+            time.sleep(3)
+            hit2, _d2, _wm2 = wait_icon(room, 25)
+            if not hit2:
+                alog(room, "查房发现", "开奖后等25秒未见下一轮图标, 不推算, 退房巡房")
+                break
+            d2 = open_panel(room, hit2)
+            if d2 is None:
+                break
+            r2 = handle_panel(room, d2)
+            alog(room, "查房发现", f"开奖后下一轮读取结果{r2}")
+            if r2 != "joined":
+                break
         exit_room(room); return "joined"
     key(4); time.sleep(1); exit_room(room); return r
 
@@ -1717,6 +1741,9 @@ def scan_for_trio():
 
 def return_to(q):
     room = q["room"]
+    if not is_followed(room):
+        alog(room, "协同", "队列房本账号未关注, 不返房参加(只抽已关注名单, 2026-12-17用户)")
+        stats["missed"].append(room); return
     if q.get("followed_known") is False:
         alog(room, "协同", "共享轮本账号未关注该主播, 列表找不到不返房找, 交已关注的对方守(2026-12-17孙铱/宜婴实测)")
         return
@@ -2005,8 +2032,9 @@ def main():
             cand = None; bottom_focus = None
             for name, ax, ay in rooms:
                 if (any(s in name for s in skip_set) and not is_focus(name)) or "正在" in name: continue
+                if not is_followed(name): continue  # 只抽已关注名单(2026-12-17用户)
                 if room_next_scan(name) > time.time(): continue  # 双轨退避/非目标冷却, 重点房不绕过
-                if COORD is not None and not is_redpacket(name) and COORD.peer_recently_checked(room_key, name, COORD_PEER[0], time.time()):
+                if COORD is not None and not is_redpacket(name) and COORD.peer_recently_checked(room_key, name, COORD_PEER[0], time.time(), within=120 if is_focus(name) else 300):
                     continue  # 协同查房去重: 对方120秒内刚查过, 我去别的房
                 if any(room_key(q["room"]) == room_key(name) and q["draw"] - time.time() > CFG["return_lead_s"] for q in queue): continue
                 cd = 120 if is_focus(name) else (240 if (focus_window() and is_redpacket(name)) else (420 if any(a in name for a in A) else 600))
