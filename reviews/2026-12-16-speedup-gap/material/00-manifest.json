@@ -1,0 +1,326 @@
+{
+  "snapshot_note": "Windows代码与日志于2026-12-16 11:17-11:20 CST只读拉取；actions-20261216最后一行以文件内时间为准。",
+  "redaction": "非回环IP地址共3352处替换为[IP已隐去]；未发现硬编码口令/密钥，源码口令为运行时读文件。截图为同尺寸JPEG转码，原图名、大小、SHA256在screenshots/00-screenshot-manifest.json。",
+  "files": [
+    {
+      "path": "01-session-and-main-reports.md",
+      "bytes": 8058,
+      "sha256": "31be8b7c83fa2fc37edbccb58f37723cf2dfe7edcd6db9b4884a9e268f5ff9e2"
+    },
+    {
+      "path": "02-speedup-gap-analysis-original.md",
+      "bytes": 2828,
+      "sha256": "9cc30b4562d05fda6cb481cf0f2ec7a7fc688c7425d286f30cac6f35aa046252"
+    },
+    {
+      "path": "03-speedup-test-result-original.md",
+      "bytes": 6214,
+      "sha256": "ca0446263ffbb1c8decb01d4ae7db1ddb50490679cc68a13d6349d6049d642b8"
+    },
+    {
+      "path": "04-speedup_test.py",
+      "bytes": 11300,
+      "sha256": "8fd2791d1b2eb8f8d1d4ac029cf243bb521917323450e497e8731a382ca50b08"
+    },
+    {
+      "path": "05-ledger-2026-12-15.md",
+      "bytes": 88884,
+      "sha256": "029c995090acd969d52166f0762d92b29c2e58f1bebbf220a4f45796705bd00d"
+    },
+    {
+      "path": "06-ledger-2026-12-16-to-1036.md",
+      "bytes": 35888,
+      "sha256": "480adfa371b5be9f6d7ee224f064b4600148cb90cd950a5d6f943f5e71169938"
+    },
+    {
+      "path": "07-recomputed-stats.json",
+      "bytes": 13584,
+      "sha256": "332c60c448c3219d0e06fb056a67dcd47c8cb260a44b15c7f9f4663a7f616549"
+    },
+    {
+      "path": "code/browse.py",
+      "bytes": 6388,
+      "sha256": "d34c51b09085c1fd79d064031e4039bbadf43de529b4adb79f27f622e4bebf19"
+    },
+    {
+      "path": "code/config.json",
+      "bytes": 368,
+      "sha256": "589233c941194a902fea36701424549e75240028c416e25c3a618f318e24ac12"
+    },
+    {
+      "path": "code/device_lock.py",
+      "bytes": 7027,
+      "sha256": "9d3cc85e4114a64ee96ba0a07ed3fd2692a2971209650d6cf087092f43320b2b"
+    },
+    {
+      "path": "code/runner.py",
+      "bytes": 105817,
+      "sha256": "be3ed77a345803a156d84918c6a8e6328f6229adb418277498659ab52b21ac73"
+    },
+    {
+      "path": "code/stats_coverage.py",
+      "bytes": 43403,
+      "sha256": "c7567b8b383af93950fc49f1fb90da1c43e80cb80f0524718a03792cf8652588"
+    },
+    {
+      "path": "code/test_join_decision.py",
+      "bytes": 764,
+      "sha256": "0f622d9d073c5da2f405a8eaeb8eb1524de7df9679ce6bf413473708fcc50e03"
+    },
+    {
+      "path": "code/test_rules.py",
+      "bytes": 31679,
+      "sha256": "bc5b9323aef960cb7fc0994b6882a03edec6497ad31e5c031ce8b488e0956e2b"
+    },
+    {
+      "path": "code/test_screen_wake.py",
+      "bytes": 4696,
+      "sha256": "f146e434880629e462d880401518b22cc5068cf86812edd5c92b2a638ca50aff"
+    },
+    {
+      "path": "code/watchdog.py",
+      "bytes": 22634,
+      "sha256": "927d52a7f8e221034153fe846f82317ac2b5f73ceda43e9f6ae65a70fbdffe8b"
+    },
+    {
+      "path": "logs/actions-20261215.jsonl",
+      "bytes": 2138629,
+      "sha256": "1981ca7d1926f23708b3eb4ea8c30a5614e0a55b006a5e4955ba575492ed6190"
+    },
+    {
+      "path": "logs/actions-20261216.jsonl",
+      "bytes": 400842,
+      "sha256": "00c6ecc206fc4134d913b5b2888302a683dd1d544beb76bfb16f4b734c74107c"
+    },
+    {
+      "path": "logs/alerts-20261215.jsonl",
+      "bytes": 50496,
+      "sha256": "364c879dabcb9d2b53cb5536e6f8be13f08cae4f0c7c340eb536e94ef67784aa"
+    },
+    {
+      "path": "logs/alerts-20261216.jsonl",
+      "bytes": 69609,
+      "sha256": "0d4d4166635fb547d88851001f965dd709a9c644248967da208cfaf48ccd151c"
+    },
+    {
+      "path": "logs/channel-20261215.jsonl",
+      "bytes": 142388,
+      "sha256": "872a4d3d342d0e41dccaeb8f2095ede1b4682194c590fc107ca282958152da9c"
+    },
+    {
+      "path": "logs/channel-20261216.jsonl",
+      "bytes": 381968,
+      "sha256": "6b27ba5ed75e04d12ffc7e8f2a61f9932001c60cdc979ca6f6b7597d3e6c78a8"
+    },
+    {
+      "path": "logs/env-20261215.jsonl",
+      "bytes": 16345,
+      "sha256": "007865dbdd761ccd1cfa08fbd539c48ca88a75c5184a993c1e3ab85db6954581"
+    },
+    {
+      "path": "logs/env-20261216.jsonl",
+      "bytes": 32007,
+      "sha256": "fc84542485593b69d66dd56aef177bb0e2e8119b7616193cd6514acd48a96c9f"
+    },
+    {
+      "path": "logs/ocr-raw-20261214.jsonl",
+      "bytes": 2303271,
+      "sha256": "cd4af073c4fff07e201c9c8e669f25eebb6637057a96d78a21a8d5b4549ff95c"
+    },
+    {
+      "path": "logs/ocr-raw-20261215.jsonl",
+      "bytes": 14777276,
+      "sha256": "29b6940d82fef21aecb75a0e3daf5404457057534c9d34f01ad94660f00f42a1"
+    },
+    {
+      "path": "logs/ocr-raw-20261216.jsonl",
+      "bytes": 1316989,
+      "sha256": "2ce756210a2c7e2fd52652c57ed1e0c058ddbaa1c93796fb223dcecfcf9bc971"
+    },
+    {
+      "path": "logs/runner-stdout-20261215.log",
+      "bytes": 478285,
+      "sha256": "436548937000905c5610c93f5ba912a240465c11adf483ecd75cb000f20e4f9f"
+    },
+    {
+      "path": "logs/runner-stdout-20261216.log",
+      "bytes": 260993,
+      "sha256": "e3dcb0531a7ce64b0bba5e86e10691c81c04bc01aaf44aa7b2d6dba99af470e0"
+    },
+    {
+      "path": "rules/RULES-20261215-copy.md",
+      "bytes": 13680,
+      "sha256": "b9ef76e87c6303035a1ff0723f4c2118568509ab6d52b05441137cedb3cf0c8c"
+    },
+    {
+      "path": "rules/directives-20261215-copy.md",
+      "bytes": 3511,
+      "sha256": "919612b28213368eda6489ba19f9e2ce98df40583520e477ecd99cedc3e7bd76"
+    },
+    {
+      "path": "rules/runner-rules-spec-20261215-copy.md",
+      "bytes": 15326,
+      "sha256": "726e6f142727d5fd8b46e799514c557f590ff8e6a110e77b6d9f63a90f83a86b"
+    },
+    {
+      "path": "screenshots/00-current.jpg",
+      "bytes": 6899,
+      "sha256": "14715bf851f542492986b7eaf8ea02e352ef92104207ec868d8d1e09803863aa"
+    },
+    {
+      "path": "screenshots/00-screenshot-manifest.json",
+      "bytes": 8795,
+      "sha256": "9c238ede254a84635c24ccea085a7cec6daee545af2ff5a4c5b32b02c988183d"
+    },
+    {
+      "path": "screenshots/00b-wake.jpg",
+      "bytes": 149136,
+      "sha256": "82841fca5f171e6cdc82f917c3070407df26bc7491f4a2e9ab0bfc131b82f7fd"
+    },
+    {
+      "path": "screenshots/01-list.jpg",
+      "bytes": 116317,
+      "sha256": "1d36d7212c02c96f87bf81e134ba938b8a17488e019f735690f06534ab6594e8"
+    },
+    {
+      "path": "screenshots/burst-sihuo-02-t12s.jpg",
+      "bytes": 23161,
+      "sha256": "61259b5c455bc60dca7727b4c9c672ba12ed31da3ca8c88f526c466d71ec0ed8"
+    },
+    {
+      "path": "screenshots/burst-sihuo-03-t20s.jpg",
+      "bytes": 173366,
+      "sha256": "623a46221ac80cadffd0ae8458e5bfa9b754da0799d53549bad486bd3298066d"
+    },
+    {
+      "path": "screenshots/burst-sihuo-04-t24s.jpg",
+      "bytes": 177615,
+      "sha256": "d23318350bc6336861be87c21924f369c33382eadf96dc68f0c63486948c509a"
+    },
+    {
+      "path": "screenshots/burst-sihuo-05-t28s.jpg",
+      "bytes": 178348,
+      "sha256": "1d7e317f39d0366962edf91a6b040746721fe1245c13a6733a8902130c7635aa"
+    },
+    {
+      "path": "screenshots/burst-sihuo-06-t32s.jpg",
+      "bytes": 177194,
+      "sha256": "3504ed3cbcd2a41c4f03baee417f155312af4fb37a56c1193577796d4dad90af"
+    },
+    {
+      "path": "screenshots/burst-sihuo-07-t36s.jpg",
+      "bytes": 178268,
+      "sha256": "5471e884e8c7c19c5fe0225eecbfaf5da47449d57d6fb0f645e68fb1e48cc185"
+    },
+    {
+      "path": "screenshots/burst-sihuo-08-t38s.jpg",
+      "bytes": 161714,
+      "sha256": "d87a70670953687035eb654f3f71adfe68747797ae20658b0fe09a7f40f792b5"
+    },
+    {
+      "path": "screenshots/r1-chensanfei-01-t3s.jpg",
+      "bytes": 11943,
+      "sha256": "5ccdefb42e3788440095806778eb35eebfd2f35b8931fffb8b35583a4a383a60"
+    },
+    {
+      "path": "screenshots/r1-chensanfei-02-t11s.jpg",
+      "bytes": 192067,
+      "sha256": "a5930093ee971adfaafab5f5ce250fd29bfa0b7cd88bc972293622435539fb89"
+    },
+    {
+      "path": "screenshots/r1-chensanfei-03-t30s.jpg",
+      "bytes": 200515,
+      "sha256": "588bc1a9054da5909a14e55ce10928cc7e5a63b81b36a56fddaed6aa08ac0740"
+    },
+    {
+      "path": "screenshots/r1-chensanfei-04-t38s.jpg",
+      "bytes": 195233,
+      "sha256": "7712a7d72dc1f3529e170999426daf17fdeec7592a51a0f0f0e87c32b8170e91"
+    },
+    {
+      "path": "screenshots/r1-chensanfei-05-t44s.jpg",
+      "bytes": 228241,
+      "sha256": "0414543100aecaac439ddbd7edcf8a88ee04d0dc9255f2682ad7374144803fb9"
+    },
+    {
+      "path": "screenshots/r2-qinlei-01-t3s.jpg",
+      "bytes": 118502,
+      "sha256": "ea9863f04688ab5a4d85ad9e67a467c13d2f8a9ceb2797a31c33d7d6076240af"
+    },
+    {
+      "path": "screenshots/r3-sihuo-01-t3s.jpg",
+      "bytes": 183642,
+      "sha256": "3b6a413963e9eb9cbf148f99997990a72cb77a04db540db238a76452ec0cf436"
+    },
+    {
+      "path": "screenshots/r3-sihuo-03-t20s.jpg",
+      "bytes": 207904,
+      "sha256": "63838f119ffda55699a74be1de30f8499954e853b81876213b0c62972b098fb6"
+    },
+    {
+      "path": "screenshots/r3-sihuo-04-t36s.jpg",
+      "bytes": 214643,
+      "sha256": "debbdc55097a3964ca227d62e12a5ef22d0b4dd68de19584b77a65ced7ef8ea5"
+    },
+    {
+      "path": "screenshots/r3-sihuo-aftertap.jpg",
+      "bytes": 218646,
+      "sha256": "ccdfb52ec533ede9948aaa00e61ee6f3e34ff1dc9f352857bca8cc702fdeb078"
+    },
+    {
+      "path": "screenshots/r4-sihuo-01-t4s.jpg",
+      "bytes": 145297,
+      "sha256": "3e67e58197816ac99be0a2c614609a3c88f7d630d8f6909a8a13215369e83f5d"
+    },
+    {
+      "path": "screenshots/r4-sihuo-04-t22s.jpg",
+      "bytes": 165032,
+      "sha256": "0c02c022efa42c062adbe1e54afc42d310467f77956579e8e02db462f3f1bba5"
+    },
+    {
+      "path": "screenshots/r5-chensanfei-01-t4s.jpg",
+      "bytes": 178422,
+      "sha256": "45fd0407f8c8219e510e4dc036c6295f1b798c2393c95a4f104998348fdee734"
+    },
+    {
+      "path": "screenshots/r5-chensanfei-04-t35s.jpg",
+      "bytes": 204092,
+      "sha256": "cd1cc61eee96d25c1c2a81a3ac01f0bd1e34862867967be55d0a94f9b92e1aac"
+    },
+    {
+      "path": "screenshots/r5-chensanfei-aftertap.jpg",
+      "bytes": 192646,
+      "sha256": "56ab81c813457b9ade59d89492c768088b6acc8be46fd0f54dd410c46758f226"
+    },
+    {
+      "path": "screenshots/r6-sihuo-center-01-t3s.jpg",
+      "bytes": 167126,
+      "sha256": "af49893c0a6f2bdc8e76a62cd1c9c768d57f09d2d2a2b1e3a6e71b4ab577fc6f"
+    },
+    {
+      "path": "screenshots/r6-sihuo-center-04-t36s.jpg",
+      "bytes": 216823,
+      "sha256": "7adf13d76bd593e1bcf03bfa49c4b4905df175e7f2f1a432c3b5fba0b39ea135"
+    },
+    {
+      "path": "screenshots/r6-sihuo-center-aftertap.jpg",
+      "bytes": 223213,
+      "sha256": "4c0bdca43fdd6b83fe2658b46d04cb5a4e8af71cdfffbc16e34f30e043d3ba84"
+    },
+    {
+      "path": "screenshots/r7-chensanfei-center-01-t3s.jpg",
+      "bytes": 179180,
+      "sha256": "53fa65bfae85480edab784389118ea03ca6ca345a72d5189cc5f55030766c34e"
+    },
+    {
+      "path": "screenshots/r7-chensanfei-center-06-t44s.jpg",
+      "bytes": 162515,
+      "sha256": "4d56bc9d2c939546da2a72e2c223c8631c51b6bad8b11839b4dfa25b417c3cef"
+    },
+    {
+      "path": "screenshots/r7-chensanfei-center-aftertap.jpg",
+      "bytes": 159289,
+      "sha256": "9b9be4aac0bd9ef098a44cf5722bd4868c7f997c661ccd51f740843ce9afe797"
+    }
+  ]
+}

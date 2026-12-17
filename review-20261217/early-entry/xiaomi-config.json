@@ -1,0 +1,25 @@
+{
+  "mode": "live",
+  "run_minutes": 10080,
+  "max_joins": 9999,
+  "all_prizes": false,
+  "return_lead_s": 300,
+  "join_at_s": 180,
+  "icon_wait_s": 30,
+  "skip_rooms": [
+    "森觅美学"
+  ],
+  "browse_interval_s": 3600,
+  "focus_rooms": [
+    "彩虹夫妇",
+    "琦儿",
+    "陈三废姐弟",
+    "高芋芋",
+    "四火姐姐",
+    "秦磊",
+    "国岳",
+    "潮爸老刘",
+    "刘媛媛"
+  ],
+  "note": "focus_rooms为2026-12-17 08:24读回的9人；device/bridge已去除"
+}

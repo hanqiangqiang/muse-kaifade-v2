@@ -1,0 +1,44 @@
+==1 double claim same account==
+(True, {'reason': 'claimed', 'owner': 'huawei', 'peer_age': None})
+(False, {'reason': 'already_claimed_same_account', 'owner': 'huawei', 'peer_age': None})
+peer xiaomi same batch: (False, {'reason': 'peer_join_claim_or_guard', 'owner': 'huawei', 'peer_age': 0.0})
+has release fn: False
+==2 followed exact==
+国岳 room_key= 国岳 is_followed= True followed_known= True
+国岳同款店 room_key= 国岳 is_followed= True followed_known= True
+孙铱 room_key= 孙铱 is_followed= True followed_known= True
+孙铱同款 room_key= 孙铱 is_followed= True followed_known= True
+宜婴红山茶花 room_key= 孙铱 is_followed= True followed_known= True
+宜婴红山茶花1512 room_key= 孙铱 is_followed= True followed_known= True
+巴图 room_key= 巴图 is_followed= True followed_known= True
+巴图&博谷 room_key= 巴图 is_followed= True followed_known= True
+巴图同款店 room_key= 巴图 is_followed= True followed_known= True
+孙坚 room_key= 孙坚 is_followed= True followed_known= True
+孙坚同款 room_key= 孙坚 is_followed= True followed_known= True
+琦儿 room_key= 琦儿 is_followed= True followed_known= True
+琦儿同款店 room_key= 琦儿 is_followed= True followed_known= True
+刘媛媛 room_key= 刘媛媛 is_followed= True followed_known= True
+刘媛媛媛之有物 room_key= 刘媛媛 is_followed= True followed_known= True
+陈三废 room_key= 陈三废姐弟 is_followed= True followed_known= True
+陈三废姐弟 room_key= 陈三废姐弟 is_followed= True followed_known= True
+遥发服装 room_key= 遥发服装 is_followed= True followed_known= True
+遥发服装降温来2万 room_key= 遥发服装 is_followed= True followed_known= True
+高芋芋 room_key= 高芋芋 is_followed= True followed_known= True
+高眭眭 room_key= 高芋芋 is_followed= True followed_known= True
+国岳15号 room_key= 国岳 is_followed= True followed_known= True
+国岳... room_key= 国岳 is_followed= True followed_known= True
+==3 pick 175 ordinary vs 345 iphone==
+pick_divided: {'room': '孙坚', 'prize': 'iPhone 17', 'draw': 1797480284.0660942}
+pick_queue: {'room': '孙坚', 'prize': 'iPhone 17', 'draw': 1797480284.0660942}
+==4 queue_return_done skip_claimed path: main _return_ok=(ret!=retain) -> True==
+True
+==5 pj recovery 1-25s: code branch draw>now+25 queue else clear (read source)==
+['if pj and pj.get("draw_epoch", 0) > time.time() + 25:', 'if not any(room_key(q.get("room", "")) == room_key(pj["room"]) and abs(q["draw"] - pj["draw_epoch"]) < 90 for q in queue):', 'queue.append({"room": pj["room"], "prize": pj.get("prize", ""), "draw": pj["draw_epoch"], "found_at": iso()})']
+==6 COORD_SEEN shadow block==
+coord_sync adds own queue to SEEN: True
+==7 browse gate==
+['if time.time() >= next_browse_at and not GUARD and (not queue or min(x["draw"] for x in queue) - time.time() > 480):']
+==8 pay cumulative: join_panel paid var?==
+False
+==9 return_to claim before retain?==
+claim idx 364 retain idx 954

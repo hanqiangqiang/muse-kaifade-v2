@@ -1,0 +1,559 @@
+{
+  "method": "由 actions jsonl 原始行复算；等图标按 result 文本分三类：含“图标首次可见X秒”=有计时找到；含“无福袋图标”=无图标；其余=找到但旧版本未写首次可见秒数。",
+  "important_discrepancy": "02-speedup-gap-analysis-original.md 写“等图标未找到231次共103分钟”；复算为无图标132次67.5分钟，另99次是找到图标但旧版本未写首次可见秒数、耗时35.7分钟，132+99=231、67.5+35.7=103.2分钟。故231/103不能全部称无图标白等。",
+  "periods": [
+    {
+      "label": "2026-12-15全天",
+      "rows": 6167,
+      "range": [
+        "2026-12-14T23:59:59+08:00",
+        "2026-12-15T23:59:32+08:00"
+      ],
+      "actions": {
+        "runner结束": {
+          "count": 10,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "关弹窗": {
+          "count": 74,
+          "sum_min": 7.39,
+          "median_s": 6.84,
+          "p90_s": 8.36
+        },
+        "刷视频": {
+          "count": 48,
+          "sum_min": 37.6,
+          "median_s": 43.42,
+          "p90_s": 100.74
+        },
+        "参加": {
+          "count": 136,
+          "sum_min": 6.31,
+          "median_s": 3.72,
+          "p90_s": 4.92
+        },
+        "参加决策": {
+          "count": 125,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "参加成功截图": {
+          "count": 85,
+          "sum_min": 3.38,
+          "median_s": 2.31,
+          "p90_s": 2.86
+        },
+        "守房": {
+          "count": 63,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "守房/开奖": {
+          "count": 85,
+          "sum_min": 216.15,
+          "median_s": 174.41,
+          "p90_s": 179.99
+        },
+        "执行异常": {
+          "count": 9,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "查房": {
+          "count": 737,
+          "sum_min": 1.63,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "查房发现": {
+          "count": 1199,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "查房结果": {
+          "count": 414,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "点图标": {
+          "count": 501,
+          "sum_min": 68.4,
+          "median_s": 7.09,
+          "p90_s": 13.72
+        },
+        "确认": {
+          "count": 177,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "等图标": {
+          "count": 512,
+          "sum_min": 221.95,
+          "median_s": 24.95,
+          "p90_s": 33.91
+        },
+        "等待登录": {
+          "count": 5,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "读奖品倒计时": {
+          "count": 399,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "跳过": {
+          "count": 272,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "轮次汇总": {
+          "count": 52,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "返房": {
+          "count": 124,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "进房": {
+          "count": 523,
+          "sum_min": 36.66,
+          "median_s": 4.15,
+          "p90_s": 4.34
+        },
+        "退房": {
+          "count": 502,
+          "sum_min": 66.31,
+          "median_s": 5.2,
+          "p90_s": 14.45
+        },
+        "通道断恢复": {
+          "count": 107,
+          "sum_min": 3.22,
+          "median_s": 0.0,
+          "p90_s": 11.29
+        },
+        "错过": {
+          "count": 2,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "队列取舍": {
+          "count": 6,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        }
+      },
+      "wait_icon": {
+        "total": 512,
+        "timed_found": 281,
+        "untimed_found": 99,
+        "no_icon": 132,
+        "timed_found_first_seen_median_s": 24.0,
+        "timed_found_first_seen_min_s": 7.3,
+        "timed_found_le_10s": 1,
+        "timed_found_le_15s": 8,
+        "timed_found_le_20s": 39,
+        "timed_found_gt_25s": 105,
+        "timed_found_gt_30s": 40,
+        "timed_found_duration_sum_min": 118.73,
+        "untimed_found_duration_sum_min": 35.7,
+        "no_icon_duration_sum_min": 67.52,
+        "untimed_found_code_versions": {
+          "953988ae": 34,
+          "7e0fa290": 65
+        }
+      },
+      "code_versions": {
+        "953988ae": 764,
+        "7e0fa290": 1465,
+        "12c97a6f": 73,
+        "602c9e68": 15,
+        "b70929cb": 172,
+        "5b0bbe06": 243,
+        "9f2522a3": 32,
+        "4314a74c": 387,
+        "70c8f7b5": 197,
+        "477b2126": 176,
+        "fb4b6ced": 130,
+        "12e8c01d": 134,
+        "73b8b668": 53,
+        "d84a5784": 17,
+        "c268c8d4": 213,
+        "b8023e6f": 17,
+        "799711bf": 213,
+        "36fdc65c": 966,
+        "2bafbcda": 651,
+        "58ec895b": 66,
+        "0b7df5fb": 111,
+        "d6800360": 72
+      }
+    },
+    {
+      "label": "2026-12-16 08:53恢复后至快照",
+      "rows": 622,
+      "range": [
+        "2026-12-16T08:53:22+08:00",
+        "2026-12-16T11:18:31+08:00"
+      ],
+      "actions": {
+        "runner结束": {
+          "count": 2,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "关弹窗": {
+          "count": 7,
+          "sum_min": 0.77,
+          "median_s": 6.47,
+          "p90_s": 6.52
+        },
+        "刷视频": {
+          "count": 9,
+          "sum_min": 7.21,
+          "median_s": 41.73,
+          "p90_s": 98.03
+        },
+        "参加": {
+          "count": 14,
+          "sum_min": 0.94,
+          "median_s": 3.86,
+          "p90_s": 4.57
+        },
+        "参加决策": {
+          "count": 14,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "参加成功截图": {
+          "count": 14,
+          "sum_min": 0.49,
+          "median_s": 2.08,
+          "p90_s": 2.23
+        },
+        "守房": {
+          "count": 7,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "守房/开奖": {
+          "count": 14,
+          "sum_min": 34.19,
+          "median_s": 167.12,
+          "p90_s": 175.5
+        },
+        "息屏唤醒": {
+          "count": 2,
+          "sum_min": 0.19,
+          "median_s": 5.82,
+          "p90_s": 0.0
+        },
+        "查房": {
+          "count": 19,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "查房发现": {
+          "count": 98,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "查房结果": {
+          "count": 46,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "点图标": {
+          "count": 56,
+          "sum_min": 7.04,
+          "median_s": 6.95,
+          "p90_s": 8.57
+        },
+        "确认": {
+          "count": 28,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "等图标": {
+          "count": 56,
+          "sum_min": 23.38,
+          "median_s": 21.87,
+          "p90_s": 33.43
+        },
+        "读奖品倒计时": {
+          "count": 40,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "跳过": {
+          "count": 15,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "轮次汇总": {
+          "count": 14,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "返房": {
+          "count": 17,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "进房": {
+          "count": 57,
+          "sum_min": 3.95,
+          "median_s": 4.14,
+          "p90_s": 4.28
+        },
+        "退房": {
+          "count": 58,
+          "sum_min": 14.13,
+          "median_s": 4.95,
+          "p90_s": 33.24
+        },
+        "通道断恢复": {
+          "count": 25,
+          "sum_min": 2.09,
+          "median_s": 0.0,
+          "p90_s": 11.46
+        },
+        "错过": {
+          "count": 6,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "队列取舍": {
+          "count": 4,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        }
+      },
+      "wait_icon": {
+        "total": 56,
+        "timed_found": 41,
+        "untimed_found": 0,
+        "no_icon": 15,
+        "timed_found_first_seen_median_s": 20.8,
+        "timed_found_first_seen_min_s": 16.2,
+        "timed_found_le_10s": 0,
+        "timed_found_le_15s": 0,
+        "timed_found_le_20s": 16,
+        "timed_found_gt_25s": 4,
+        "timed_found_gt_30s": 4,
+        "timed_found_duration_sum_min": 15.29,
+        "untimed_found_duration_sum_min": 0.0,
+        "no_icon_duration_sum_min": 8.08,
+        "untimed_found_code_versions": {}
+      },
+      "code_versions": {
+        "d6800360": 176,
+        "38efa218": 446
+      }
+    },
+    {
+      "label": "2026-12-16 09:49息屏修复版启动后至快照",
+      "rows": 446,
+      "range": [
+        "2026-12-16T09:49:22+08:00",
+        "2026-12-16T11:18:31+08:00"
+      ],
+      "actions": {
+        "runner结束": {
+          "count": 2,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "关弹窗": {
+          "count": 5,
+          "sum_min": 0.55,
+          "median_s": 6.47,
+          "p90_s": 6.49
+        },
+        "刷视频": {
+          "count": 6,
+          "sum_min": 4.94,
+          "median_s": 44.73,
+          "p90_s": 97.5
+        },
+        "参加": {
+          "count": 11,
+          "sum_min": 0.74,
+          "median_s": 3.66,
+          "p90_s": 4.93
+        },
+        "参加决策": {
+          "count": 11,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "参加成功截图": {
+          "count": 11,
+          "sum_min": 0.38,
+          "median_s": 2.08,
+          "p90_s": 2.23
+        },
+        "守房": {
+          "count": 6,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "守房/开奖": {
+          "count": 11,
+          "sum_min": 27.95,
+          "median_s": 166.02,
+          "p90_s": 177.61
+        },
+        "息屏唤醒": {
+          "count": 2,
+          "sum_min": 0.19,
+          "median_s": 5.82,
+          "p90_s": 0.0
+        },
+        "查房": {
+          "count": 10,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "查房发现": {
+          "count": 72,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "查房结果": {
+          "count": 34,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "点图标": {
+          "count": 42,
+          "sum_min": 5.21,
+          "median_s": 6.95,
+          "p90_s": 8.08
+        },
+        "确认": {
+          "count": 22,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "等图标": {
+          "count": 42,
+          "sum_min": 17.22,
+          "median_s": 22.02,
+          "p90_s": 32.84
+        },
+        "读奖品倒计时": {
+          "count": 31,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "跳过": {
+          "count": 11,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "轮次汇总": {
+          "count": 11,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "返房": {
+          "count": 11,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "进房": {
+          "count": 42,
+          "sum_min": 2.93,
+          "median_s": 4.14,
+          "p90_s": 4.28
+        },
+        "退房": {
+          "count": 42,
+          "sum_min": 7.24,
+          "median_s": 4.94,
+          "p90_s": 29.14
+        },
+        "通道断恢复": {
+          "count": 3,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "错过": {
+          "count": 5,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        },
+        "队列取舍": {
+          "count": 3,
+          "sum_min": 0.0,
+          "median_s": 0.0,
+          "p90_s": 0.0
+        }
+      },
+      "wait_icon": {
+        "total": 42,
+        "timed_found": 31,
+        "untimed_found": 0,
+        "no_icon": 11,
+        "timed_found_first_seen_median_s": 20.9,
+        "timed_found_first_seen_min_s": 16.5,
+        "timed_found_le_10s": 0,
+        "timed_found_le_15s": 0,
+        "timed_found_le_20s": 11,
+        "timed_found_gt_25s": 3,
+        "timed_found_gt_30s": 3,
+        "timed_found_duration_sum_min": 11.31,
+        "untimed_found_duration_sum_min": 0.0,
+        "no_icon_duration_sum_min": 5.91,
+        "untimed_found_code_versions": {}
+      },
+      "code_versions": {
+        "38efa218": 446
+      }
+    }
+  ]
+}
