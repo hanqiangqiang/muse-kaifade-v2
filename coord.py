@@ -181,7 +181,7 @@ def followed_known(room_key, room, followed_rooms):
     rk = room_key(room or "")
     for name in followed_rooms:
         nk = room_key(name or "")
-        if nk and (rk == nk or rk.startswith(nk) or nk.startswith(rk)):
+        if nk and rk == nk:  # 精确匹配防仿冒(Codex P0)
             return True
     return False
 
@@ -245,12 +245,17 @@ def try_join_claim(device_id, room_key, room, draw, now=None, prefer_peer=False,
             if peer_claimed(room_key, room, draw, peer, now):
                 return False, {"reason": "peer_join_claim_or_guard", "owner": peer_id, "peer_age": peer_age}
             if prefer_peer and draw - now > 90 and not (peer.get("guard") or {}):
-                if any(_same_batch(room_key, room, draw, q.get("room"), q.get("draw"))
+                _peer_busy_earlier = any(not _same_batch(room_key, room, draw, q.get("room"), q.get("draw"))
+                                         and 0 < draw - q.get("draw", 0) < 180
+                                         for q in peer.get("queue", []))
+                if not _peer_busy_earlier and any(_same_batch(room_key, room, draw, q.get("room"), q.get("draw"))
                        for q in peer.get("queue", [])):
                     return False, {"reason": "huawei_first_queue", "owner": peer_id, "peer_age": peer_age}
         joins = {k: v for k, v in (st.get("join_claims") or {}).items()
                  if v.get("draw", 0) > now - 600}
         key = f"{room_key(room or '')}|{int(draw)}|{account}"
+        if key in joins or any(v.get("account")==account and _same_batch(room_key, room, draw, v.get("room"), v.get("draw")) for v in joins.values()):
+            return False, {"reason": "already_claimed_same_account", "owner": device_id, "peer_age": peer_age}
         joins[key] = {"owner": device_id, "account": account, "room": room,
                       "draw": draw, "ts": now}
         st["join_claims"] = joins
