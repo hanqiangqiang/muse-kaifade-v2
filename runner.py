@@ -2048,6 +2048,10 @@ def main():
                 except Exception as e:
                     _return_ok = False
                     alog(q["room"], "执行异常", f"{e}\n{traceback.format_exc()[-500:]}")
+                    # 2026-12-17 13:08 Liu round: return_to OCR timeout bypassed _release_claim,
+                    # stale claim blocked peer till draw (double miss). Release on exception too;
+                    # possibly-joined/guard same batch is still blocked inside _release_claim/coord.
+                    _release_claim(q["room"], q["draw"])
                 finally:
                     if _ret == "skip_claimed" and q["draw"] - time.time() > 60:
                         # 认领被拒不是任务完成(Codex二轮: 原版删条目丢轮): 保留条目,
