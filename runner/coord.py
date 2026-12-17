@@ -43,11 +43,19 @@ def _unlock(f):
     except Exception: pass
 
 def read_state():
+    # 文件不存在=首次运行空状态; 文件存在但损坏/读失败绝不当空状态(Codex三轮:
+    # 旧版return{}后认领把损坏文件覆盖成空, 对方认领/守房全丢可重复认领)。
+    # 抛错由调用方拒绝认领/发布并保留原文件证据, 不覆盖。
+    if not os.path.exists(STATE_PATH):
+        return {}
     try:
         with open(STATE_PATH, encoding="utf-8") as fh:
-            return json.load(fh)
-    except Exception:
-        return {}
+            st = json.load(fh)
+    except Exception as e:
+        raise ValueError(f"state_corrupt:{e}")
+    if not isinstance(st, dict):
+        raise ValueError("state_corrupt:not_a_dict")
+    return st
 
 def _write_state(st):
     tmp = STATE_PATH + f".tmp{os.getpid()}"
@@ -184,7 +192,7 @@ def strict_room_key(name):
     k = re.sub(r"\d{1,2}月\d{1,2}.*$", "", k)
     k = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", k).lower()
     k = re.sub(r"\d+(?:\.\d+)?万$", "", k)
-    k = re.sub(r"\d{1,2}号数?码?$", "", k)
+    k = re.sub(r"\d{1,2}号(?:数字|数码|数)?$", "", k)  # 国岳17号数字...截断后缀
     k = re.sub(r"(?<=[\u4e00-\u9fff])\d+$", "", k)
     k = re.sub(r"(?<=[\u4e00-\u9fff])[a-z]{1,2}$", "", k)
     if k in _FOLLOW_ALIAS:
@@ -203,10 +211,27 @@ def followed_known(room_key, room, followed_rooms):
         nk = strict_room_key(name)
         if nk and (rk == nk or (len(rk) >= 4 and nk.startswith(rk))):
             return True
+        # 队列截断名带号数尾巴(国岳17号数字...): 关注名后只跟数字/号/数字二字才放行,
+        # 仿冒汉字后缀(国岳同款店)余下含汉字不放行
+        if nk and rk.startswith(nk) and re.fullmatch(r"[0-9号数字码月日]*", rk[len(nk):]):
+            return True
         # 截断的账号全称(实测队列房名"刘媛媛·媛"): 是已知别名全称的前缀
         if len(rk) >= 4 and any(canon == nk and full.startswith(rk) for full, canon in _FOLLOW_ALIAS.items()):
             return True
     return False
+
+def same_room_strict(candidate, target):
+    """列表实际候选与队列目标是否同房(Codex三轮): 点击前那一行严格匹配,
+    国岳同款店排在国岳前也不能点。候选截断(候选是目标前缀>=4字)放行;
+    候选多汉字后缀不放行; 别名全称/截断按严格键归一后相等放行。"""
+    ck, tk = strict_room_key(candidate), strict_room_key(target)
+    if ck and ck == tk:
+        return True
+    if len(ck) >= 4 and tk.startswith(ck):
+        return True
+    # 目标是别名全称截断(刘媛媛·媛), 候选是全称(刘媛媛·媛之有物->刘媛媛)
+    return any(canon == ck and full.startswith(tk) and len(tk) >= 4
+               for full, canon in _FOLLOW_ALIAS.items())
 
 def publish_claim(device_id, room, draw, now=None):
     ok, _detail = try_join_claim(device_id, lambda r: r, room, draw, now=now)
@@ -346,6 +371,19 @@ def pick_divided(room_key, qs, peer, now, lead=300, prio=None):
     due = [q for q in qs if q["draw"] - now <= lead
            and q.get("followed_known") is not False
            and q.get("_claim_retry_at", 0) <= now]
+    if not due:
+        return None
+    # 重启续守轮优先于一切(Codex三轮: 已参加剩85秒被另一轮iPhone抢走):
+    rec = [q for q in due if q.get("_recover_guard")]
+    if rec:
+        return min(rec, key=lambda q: q["draw"])
+    # 出发前一次决定撞时间(Codex三轮: 175秒红米先选、进房后conflict_top才拦白跑):
+    # 队列里有差<180秒iPhone/MacBook轮(哪怕还没到返房时间)就不出发去非优先轮,
+    # 等优先轮到期直接去它; 期间主循环巡别的房, 不房外干等
+    due = [q for q in due if prio(q) == 0 or not any(
+        o is not q and prio(o) == 0 and abs(o["draw"] - q["draw"]) < 180
+        and not _same_batch(room_key, q.get("room"), q["draw"], o.get("room"), o["draw"])
+        for o in qs)]
     if not due:
         return None
     earliest = min(due, key=lambda q: q["draw"])
