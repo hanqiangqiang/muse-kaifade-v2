@@ -31,6 +31,7 @@ def load_config():
     cfg = {"mode": "readonly", "run_minutes": 10, "max_joins": 3,
            "device": "192.168.31.219:5555", "bridge": "http://127.0.0.1:8765",
            "return_lead_s": 300, "join_at_s": 180, "icon_wait_s": 30, "all_prizes": False,
+           "icon_wait_ordinary_s": 30, "icon_wait_focus_s": 32, "icon_wait_trio_s": 42, "icon_wait_extend_s": 65,
            "a_rooms": ["刘媛媛", "遥发服装", "国岳", "潮爸老刘", "马帅归来", "野区灌注上", "Gik",
                        "陈伯", "旭旭宝宝", "陈泽", "四火姐姐", "孙坚", "富牛牛", "董先生",
                        "小小101", "贾乃亮", "巴图", "彩虹夫妇", "郭小胖", "陈三废", "朱瓜瓜",
@@ -966,7 +967,12 @@ def wait_icon(room, wait=30):
     ensure_screen_awake(room)
     t0 = time.time(); last_d = None; stable_reads = 0
     empty_streak = 0; wake_tries = 0; _poll = 0; _poll_ms = []
-    while time.time() - t0 < wait:
+    # 2026-12-17实测: 华为图标首次可见中位08时20.6秒->11时31.7秒, 12时26次等图标只发现1次;
+    # 同房探针区域识图06:20命中、全屏命中, 裁剪没坏, 是图标渲染晚于30/32秒窗口。
+    # 读到福袋卡片(福袋里有/福袋免费抢/左上角福袋)证明本房有福袋、倒计时未渲染时延长到65秒,
+    # 真无福袋房不延长、不拖巡房。
+    deadline = t0 + wait; _extended = False
+    while time.time() < deadline:
         _poll += 1; _pt = time.time(); _full = (_poll == 1 or _poll % 5 == 0)
         d = ocr_safe() if _full else ocr_region_safe((0, 170, 360, 260))
         _poll_ms.append(int((time.time() - _pt) * 1000))
@@ -983,6 +989,11 @@ def wait_icon(room, wait=30):
         empty_streak = 0
         if _full: last_d = d
         if _full and page_stable(d): stable_reads += 1
+        if not _extended and any(re.search(r"福袋.{0,3}有|福袋免费抢|左上角福袋", l["text"]) for l in d.get("lines", [])):
+            _ext = float(CFG.get("icon_wait_extend_s", 65))
+            if t0 + _ext > deadline:
+                deadline = t0 + _ext; _extended = True
+                alog(room, "等图标", f"已读到福袋卡片但倒计时未渲染, 等图标延长到{int(_ext)}秒", t0)
         if _full:
             if popup_kind(" ".join(texts(d))):
                 close_popup(room, d); continue
@@ -1014,8 +1025,9 @@ def wait_icon(room, wait=30):
             return hits, d, {"icon_first_seen_s": first_seen_s, "complete": True, "ui_unresolved": False}
         time.sleep(0.2)
     complete = stable_reads >= 2
-    alog(room, "等图标", f"等{wait}秒无福袋图标({'完整观察页面稳定' if complete else '页面未加载完整不计无图标'})",
-         t0, icon_wait_s=wait, icon_complete=complete)
+    _waited = round(deadline - t0)
+    alog(room, "等图标", f"等{_waited}秒无福袋图标({'完整观察页面稳定' if complete else '页面未加载完整不计无图标'})",
+         t0, icon_wait_s=_waited, icon_complete=complete)
     return None, last_d, {"icon_first_seen_s": None, "complete": complete, "ui_unresolved": not complete}
 
 def icon_candidates(hits):
@@ -1712,10 +1724,11 @@ def handle_panel(room, d, _retry=0):
     return "joined" if _joined else "fail"
 
 def icon_wait_for(room):
-    # 2026-12-15四家汇总: 普通30/重点32/三人42秒(图标20.5-25.3秒才可见, 不许8-12秒判无)
-    if is_redpacket(room): return 42
-    if is_focus(room): return 32
-    return 30
+    # 2026-12-15四家汇总普通30/重点32/三人42; 2026-12-17华为渲染变慢(config改42/42/50),
+    # 小米图标中位约9秒保持30/32/42。读到福袋卡片未渲染倒计时时wait_icon延长到65秒。
+    if is_redpacket(room): return int(CFG.get("icon_wait_trio_s", 42))
+    if is_focus(room): return int(CFG.get("icon_wait_focus_s", 32))
+    return int(CFG.get("icon_wait_ordinary_s", 30))
 
 def check_room(room, ax, ay, claimed=False):
     # 所有进房入口先扫描认领(P0-4); return_to已参加认领时claimed=True不重复拦
@@ -1760,9 +1773,9 @@ def check_room(room, ax, ay, claimed=False):
                 break
             visited_at.pop(room_key(room), None)
             time.sleep(3)
-            hit2, _d2, _wm2 = wait_icon(room, 25)
+            hit2, _d2, _wm2 = wait_icon(room, icon_wait_for(room))
             if not hit2:
-                alog(room, "查房发现", "开奖后等25秒未见下一轮图标, 不推算, 退房巡房")
+                alog(room, "查房发现", f"开奖后等{icon_wait_for(room)}秒未见下一轮图标, 不推算, 退房巡房")
                 break
             d2 = open_panel(room, hit2)
             if d2 is None:
@@ -2002,7 +2015,7 @@ def main():
     elog()
     h = health()
     eff = {k: CFG.get(k) for k in ("mode", "run_minutes", "max_joins", "all_prizes", "join_at_s", "return_lead_s", "icon_wait_s", "skip_rooms", "focus_rooms", "device", "browse_interval_s")}
-    eff["icon_wait"] = {"ordinary": 30, "focus": 32, "trio": 42}
+    eff["icon_wait"] = {"ordinary": CFG.get("icon_wait_ordinary_s", 30), "focus": CFG.get("icon_wait_focus_s", 32), "trio": CFG.get("icon_wait_trio_s", 42), "extend": CFG.get("icon_wait_extend_s", 65)}
     eff["focus_backoff_min"] = {"productive": [5, 10, 20, 30], "zero": [10, 30, 60], "qier_max_per_hour": 1}
     eff["non_target_cooldown_min"] = [15, 30, 45]
     clog("runner_start", f"effective_config={eff} health={h} queue={queue_str()}")

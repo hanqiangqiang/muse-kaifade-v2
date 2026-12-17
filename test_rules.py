@@ -178,8 +178,8 @@ assert ns4["next_browse_time"](100000 - 7200, 100000) <= 100000  # 逾期启动�
 assert "load_last_browse_at()" in src and "save_last_browse_at()" in src
 assert "not GUARD" in src and "失败不更新" in src or "没刷成, 不更新" in src
 assert src.index("_browsed = browse_one()") < src.index("if _browsed:")  # 2026-12-15刷视频异常包裹后结构
-# 等图标窗口30/32/42
-assert "if is_redpacket(room): return 42" in src and "if is_focus(room): return 32" in src
+# 等图标窗口config化(华为42/42/50, 小米30/32/42)+福袋卡片延长65秒(2026-12-17渲染变慢实测)
+assert "icon_wait_trio_s" in src and "icon_wait_focus_s" in src and "icon_wait_extend_s" in src and "福袋免费抢" in src
 # 设备锁纯函数
 import importlib.util, tempfile, os as _os, json as _json, time as _time
 spec = importlib.util.spec_from_file_location("device_lock", pathlib.Path(__file__).with_name("device_lock.py"))
