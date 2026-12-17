@@ -103,6 +103,10 @@ def decide(room_key, room, prize, draw, my_queue, peer, now):
         if others:
             return "skip_other", f"对方已守同批次, 另有{len(others)}轮已知, 我去别的轮", \
                    min(others, key=lambda q: (_prio(q.get("prize")), q["draw"]))
+        if draw - now > 180:
+            # 等待窗口巡房(2026-12-17用户): 一台参加守房, 另一台不提前同等,
+            # 利用等待窗口巡未覆盖房发现近轮, 临近参加窗口再返房
+            return "skip_other", "对方已守同批次且开奖>180秒, 等待窗口去巡未覆盖房", None
         return "join", "对方已守同批次且无其他已知轮, 双账号同守", None
     # 2 对方更近的高优先轮: 两台都去近的
     if _prio(prize) == 0:
@@ -182,7 +186,6 @@ def publish_claim(device_id, room, draw, now=None):
         if not any(c.get("room") == room and abs(c.get("draw", 0) - draw) < 90 for c in claims):
             claims.append({"room": room, "draw": draw, "ts": now})
         me["claims"] = claims
-        me["ts"] = now  # 认领即心跳, 否则对方peer_alive判离线忽略认领(2026-12-17国岳双认领)
         st[device_id] = me
         tmp = STATE_PATH + f".tmp{os.getpid()}"
         with open(tmp, "w", encoding="utf-8") as fh:
@@ -195,7 +198,7 @@ def publish_claim(device_id, room, draw, now=None):
 
 def peer_claimed(room_key, room, draw, peer, now):
     """对方已认领/已守同批次(开奖差<90秒同房)。"""
-    if not peer:
+    if not peer_alive(peer, now):
         return False
     guard = peer.get("guard") or {}
     if guard and _same_batch(room_key, room, draw, guard.get("room"), guard.get("draw_epoch")):
