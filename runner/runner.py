@@ -1670,6 +1670,15 @@ def handle_panel(room, d, _retry=0):
                 alog(room, "协同", _detail, countdown_s=secs, prize=prize)
         except Exception as _e:
             alog(room, "协同", f"协同判定异常不阻断参加: {_e}")
+    if COORD is not None and hasattr(COORD, "try_claim"):
+        try:
+            if not COORD.try_claim(COORD_ID, room_key, room, time.time() + secs,
+                                   prefer_peer=(COORD_ID == "xiaomi")):
+                alog(room, "协同", "同轮默认单抽: 对方已认领/华为优先, 本台去巡未覆盖房",
+                     countdown_s=secs, prize=prize, draw_at=drawt)
+                return "skip"
+        except Exception as _e:
+            alog(room, "协同", f"认领异常不阻断参加: {_e}")
     cq = None if is_redpacket(room) else conflict_top(queue, time.time() + secs, prize)
     if cq:
         alog(room, "跳过", f"撞时间让位: 本轮{prize}开奖{drawt}与队列{cq['room']} {cq.get('prize')}开奖差<180秒, 优先iPhone/MacBook不参加本轮",
@@ -1817,9 +1826,14 @@ def return_to(q):
     if q.get("followed_known") is False:
         alog(room, "协同", "共享轮本账号未关注该主播, 列表找不到不返房找, 交已关注的对方守(2026-12-17孙铱/宜婴实测)")
         return
-    if COORD is not None and hasattr(COORD, "publish_claim"):
-        try: COORD.publish_claim(COORD_ID, room, q["draw"])
-        except Exception: pass
+    if COORD is not None and hasattr(COORD, "try_claim"):
+        try:
+            if not COORD.try_claim(COORD_ID, room_key, room, q["draw"],
+                                   prefer_peer=(COORD_ID == "xiaomi")):
+                alog(room, "协同", "同轮默认单抽: 对方已认领/华为优先, 本台不返房去巡未覆盖房")
+                return "skip_claimed"
+        except Exception:
+            pass
         alog(room, "协同", "认领本轮返房, 对方撞时间选别的轮")
     write_status(room, "返房参加", "队列到时")
     while q["draw"] - time.time() > CFG["return_lead_s"]:

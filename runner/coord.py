@@ -196,6 +196,41 @@ def publish_claim(device_id, room, draw, now=None):
     finally:
         _unlock(f)
 
+
+def try_claim(device_id, room_key, room, draw, now=None, prefer_peer=False):
+    """Atomically claim one batch before joining (2026-12-17 early-entry stage1).
+    Default single-draw: peer claim/guard wins. Xiaomi prefer_peer lets Huawei
+    take a round already in Huawei queue while >90s remain; Xiaomi patrols.
+    At <=90s Xiaomi may rescue if Huawei has not claimed/guarded."""
+    now = now or time.time()
+    f = _lock()
+    try:
+        st = read_state()
+        peer_id, peer = peer_of(st, device_id)
+        if peer_alive(peer, now):
+            if peer_claimed(room_key, room, draw, peer, now):
+                return False
+            if prefer_peer and draw - now > 90 and not (peer.get("guard") or {}):
+                if any(_same_batch(room_key, room, draw, q.get("room"), q.get("draw"))
+                       for q in peer.get("queue", [])):
+                    return False
+        me = st.get(device_id) or {}
+        claims = [c for c in me.get("claims", []) if c.get("draw", 0) > now - 600]
+        if not any(_same_batch(room_key, room, draw, c.get("room"), c.get("draw")) for c in claims):
+            claims.append({"room": room, "draw": draw, "ts": now})
+        me["claims"] = claims
+        me["ts"] = now
+        st[device_id] = me
+        tmp = STATE_PATH + f".tmp{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(st, fh, ensure_ascii=False)
+        os.replace(tmp, STATE_PATH)
+        return True
+    except Exception:
+        return True  # coordination failure must not block a valid join
+    finally:
+        _unlock(f)
+
 def peer_claimed(room_key, room, draw, peer, now):
     """对方已认领/已守同批次(开奖差<90秒同房)。"""
     if not peer_alive(peer, now):
