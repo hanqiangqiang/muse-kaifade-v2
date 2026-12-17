@@ -1,0 +1,64 @@
+== hw
+12:00:53 国岳17号数... 协同 claim_attempt scan result=True reason=claimed owner=huawei peer_age=None within_used=120
+12:02:19 琦儿12月17. 协同 claim_attempt scan result=True reason=claimed owner=huawei peer_age=None within_used=120
+12:03:05 陈三废姐弟. 协同 claim_attempt return_to result=False reason=peer_scan_claim owner=xiaomi peer_age=13.6
+12:03:05 陈三废姐弟. 协同 认领被拒保留队列条目, 20秒后重试接管, 先巡别的房
+12:03:08 刘媛媛·媛 协同 claim_attempt scan result=True reason=claimed owner=huawei peer_age=None within_used=120
+12:03:52 陈三废姐弟. 协同 claim_attempt return_to result=True reason=claimed owner=huawei peer_age=7.7
+12:03:52 陈三废姐弟. 返房 开始找房，剩余112秒
+12:04:49 陈三废姐弟. 返房 图标未出现且不满足重进条件，记错过去下一间
+12:04:49 陈三废姐弟. 协同 claim_release 2026-12-17T12:05:44+08:00开奖轮明确未点参加, 释放认领待对方接管
+12:04:49 陈三废姐弟17. 协同 影子轮到期对方未认领, 生成本机条目待原子认领 iPhone17 2026-12-17T12:05:44+08:00开奖
+12:04:49 陈三废姐弟17. 协同 claim_attempt return_to result=True reason=claimed owner=huawei peer_age=6.7
+12:04:49 陈三废姐弟17. 返房 开始找房，剩余55秒
+12:06:02 陈三废姐弟17. 协同 claim_release 2026-12-17T12:05:44+08:00开奖轮明确未点参加, 释放认领待对方接管
+12:10:43 孙坚 协同 claim_attempt return_to result=True reason=claimed owner=huawei peer_age=5.6
+12:10:43 孙坚 返房 开始找房，剩余163秒
+12:11:38 孙坚 返房 图标未出现且不满足重进条件，记错过去下一间
+12:11:38 孙坚 协同 claim_release 2026-12-17T12:13:26+08:00开奖轮明确未点参加, 释放认领待对方接管
+12:12:15 孙坚 协同 claim_attempt return_to result=True reason=claimed owner=huawei peer_age=18.4
+12:12:15 孙坚 返房 开始找房，剩余143秒
+12:13:11 孙坚 返房 图标未出现且不满足重进条件，记错过去下一间
+12:13:11 孙坚 协同 claim_release 2026-12-17T12:14:39+08:00开奖轮明确未点参加, 释放认领待对方接管
+12:14:18 陈三废姐弟 协同 claim_attempt scan result=True reason=claimed owner=huawei peer_age=None within_used=120
+12:15:01 琦儿12月17号 协同 影子轮到期对方未认领, 生成本机条目待原子认领 iPhone17 2026-12-17T12:16:43+08:00开奖
+12:15:01 琦儿12月17号 协同 claim_attempt return_to result=True reason=claimed owner=huawei peer_age=15.0
+12:15:01 琦儿12月17号 返房 开始找房，剩余101秒
+12:15:57 琦儿12月17号 返房 图标未出现且不满足重进条件，记错过去下一间
+12:15:57 琦儿12月17号 协同 claim_release 2026-12-17T12:16:43+08:00开奖轮明确未点参加, 释放认领待对方接管
+12:16:00 刘媛媛·媛 协同 claim_attempt scan result=True reason=claimed owner=huawei peer_age=None within_used=120
+12:16:46 国岳17号数... 协同 claim_attempt return_to result=True reason=claimed owner=huawei peer_age=33.6
+12:16:46 国岳17号数... 返房 开始找房，剩余170秒
+12:17:42 国岳17号数... 返房 图标未出现且不满足重进条件，记错过去下一间
+12:17:42 国岳17号数... 协同 claim_release 2026-12-17T12:19:36+08:00开奖轮明确未点参加, 释放认领待对方接管
+12:17:59 孙铱（17号... 协同 claim_attempt scan result=True reason=claimed owner=huawei peer_age=None within_used=300
+== mi
+11:58:12 琦儿12月17号 协同 claim_attempt scan result=True reason=claimed owner=xiaomi peer_age=None within_used=120
+12:02:49 陈三废姐弟17. 协同 claim_attempt return_to result=False reason=huawei_first_queue owner=huawei peer_age=29.7
+12:02:49 陈三废姐弟17. 协同 认领被拒保留队列条目, 20秒后重试接管, 先巡别的房
+12:02:51 陈三废姐弟17.. 协同 claim_attempt scan result=True reason=claimed owner=xiaomi peer_age=None within_used=120
+12:03:12 陈三废姐弟17.. 协同 claim_attempt join result=False reason=huawei_first_queue owner=huawei peer_age=4.2
+12:03:17 陈三废姐弟17. 协同 claim_attempt return_to result=False reason=huawei_first_queue owner=huawei peer_age=8.8
+12:03:17 陈三废姐弟17. 协同 认领被拒保留队列条目, 20秒后重试接管, 先巡别的房
+12:03:38 陈三废姐弟17. 协同 claim_attempt return_to result=False reason=huawei_first_queue owner=huawei peer_age=30.5
+12:03:38 陈三废姐弟17. 协同 认领被拒保留队列条目, 20秒后重试接管, 先巡别的房
+12:05:16 刘媛媛·媛之有物 协同 claim_attempt scan result=True reason=claimed owner=xiaomi peer_age=None within_used=120
+12:05:37 刘媛媛·媛之有物 协同 claim_attempt join result=True reason=claimed owner=xiaomi peer_age=2.7
+12:05:37 刘媛媛·媛之有物 参加 第1次延迟2.2秒点一键发表评论(360,1403)参加时剩余约158秒
+12:05:46 刘媛媛·媛之有物 确认 再点开核验读到：iphone17 离开直播问无效 18-60岁都能用 ·使用方法+ 干皮 周2次 油皮 涂抹上脸 混油皮 等待20-30分钟 送运费险 撕下后正常护肤 hn 之 PDRN骨相轮廊水光人皮面膜 1型胶原+179.83%I型胶原+105.94% 74.86 狂欢季超级福袋 完成任务抽取奖品 福袋奖品（免费购） 3.2万人成功参
+12:05:59 刘媛媛·媛之有物 确认 参加成功 iPhone17，参加时剩余约137秒，真实开奖2026-12-17T12:08:16+08:00，守房到开奖
+12:05:59 陈三废姐弟17. 错过 守房撞时间，记错过
+12:05:59 刘媛媛·媛之有物 守房/开奖 未中奖（弹窗读到）
+12:09:00 刘媛媛·媛之有物 协同 claim_attempt scan result=True reason=claimed owner=xiaomi peer_age=None within_used=120
+12:09:28 陈三废姐弟17. 协同 claim_attempt scan result=True reason=claimed owner=xiaomi peer_age=None within_used=120
+12:10:01 陈三废姐弟17. 协同 claim_attempt scan result=True reason=claimed owner=xiaomi peer_age=None within_used=120
+12:13:11 孙坚 协同 影子轮到期对方未认领, 生成本机条目待原子认领 iPhone17 2026-12-17T12:14:39+08:00开奖
+12:13:44 琦儿12月17号 协同 claim_attempt return_to result=True reason=claimed owner=xiaomi peer_age=1.6
+12:13:44 琦儿12月17号 返房 开始找房，剩余178秒
+12:14:13 琦儿12月17号 返房 列表4屏未找到房间但剩余149秒, 保留队列再找一次
+12:14:13 琦儿12月17号 协同 claim_release 2026-12-17T12:16:43+08:00开奖轮明确未点参加, 释放认领待对方接管
+12:14:13 琦儿12月17号 返房 返房异常保留队列条目, 下一轮重返一次不丢轮
+12:14:14 琦儿12月17号 协同 claim_attempt return_to result=True reason=claimed owner=xiaomi peer_age=20.7
+12:14:14 琦儿12月17号 返房 开始找房，剩余148秒
+12:14:46 琦儿12月17号 返房 列表未找到房间或找房超时，记错过继续队列
+12:14:46 琦儿12月17号 协同 claim_release 2026-12-17T12:16:43+08:00开奖轮明确未点参加, 释放认领待对方接管
