@@ -59,8 +59,8 @@
   "张白鸽",
   "绽家囤货"
  ],
- "icon_wait_ordinary_s": 42,
- "icon_wait_focus_s": 42,
- "icon_wait_trio_s": 50,
- "icon_wait_extend_s": 65
+ "icon_wait_ordinary_s": 30,
+ "icon_wait_focus_s": 32,
+ "icon_wait_trio_s": 42,
+ "icon_wait_extend_s": 0
 }

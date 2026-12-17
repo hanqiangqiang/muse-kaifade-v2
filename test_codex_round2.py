@@ -20,8 +20,9 @@ for good in ["国岳", "国岳15号", "国岳17号数...", "孙铱", "宜婴红�
 # --- 选轮: 175普通 vs 345 iPhone 先抽175, 不选未到期 ---
 qs = [{"room": "国岳", "prize": "红米", "draw": now + 175},
       {"room": "孙坚", "prize": "iPhone 17", "draw": now + 345}]
-assert coord.pick_divided(R.room_key, qs, {"ts": now, "queue": [], "claims": []}, now, lead=180)["room"] == "国岳"
-assert R.pick_queue(qs, now, lead=180)["room"] == "国岳"
+# Codex三轮改出发前决定: 175红米撞345 iPhone不出发(原二轮先选175进房后被conflict拦白跑)
+assert coord.pick_divided(R.room_key, qs, {"ts": now, "queue": [], "claims": []}, now, lead=180) is None
+assert R.pick_queue(qs, now, lead=180) is None
 # skip_claimed重试窗内不重选
 qs[0]["_claim_retry_at"] = now + 20
 assert coord.pick_divided(R.room_key, qs, {"ts": now, "queue": [], "claims": []}, now, lead=180) is None

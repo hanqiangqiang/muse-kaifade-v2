@@ -31,7 +31,7 @@ def load_config():
     cfg = {"mode": "readonly", "run_minutes": 10, "max_joins": 3,
            "device": "192.168.31.219:5555", "bridge": "http://127.0.0.1:8765",
            "return_lead_s": 300, "join_at_s": 180, "icon_wait_s": 30, "all_prizes": False,
-           "icon_wait_ordinary_s": 30, "icon_wait_focus_s": 32, "icon_wait_trio_s": 42, "icon_wait_extend_s": 65,
+           "icon_wait_ordinary_s": 30, "icon_wait_focus_s": 32, "icon_wait_trio_s": 42, "icon_wait_extend_s": 0,
            "a_rooms": ["刘媛媛", "遥发服装", "国岳", "潮爸老刘", "马帅归来", "野区灌注上", "Gik",
                        "陈伯", "旭旭宝宝", "陈泽", "四火姐姐", "孙坚", "富牛牛", "董先生",
                        "小小101", "贾乃亮", "巴图", "彩虹夫妇", "郭小胖", "陈三废", "朱瓜瓜",
@@ -186,8 +186,8 @@ def coord_sync():
                 if q["draw"] - now > CFG.get("return_lead_s", 180) or q["draw"] - now <= 20:
                     continue
                 batch = (room_key(q.get("room", "")), int(q["draw"]))
-                if batch in COORD_SEEN:
-                    continue
+                if batch in COORD_SEEN or any(b[0] == batch[0] and abs(b[1] - q["draw"]) < 90 for b in COORD_SEEN):
+                    continue  # 同批次房名变体/开奖秒差不重复生成(陈三废12:04:49释放后立即又返)
                 if COORD.peer_claimed(room_key, q.get("room"), q["draw"], peer, now):
                     continue
                 if any(room_key(m.get("room", "")) == batch[0] and abs(m.get("draw", 0) - q["draw"]) < 90 for m in queue):
@@ -199,8 +199,10 @@ def coord_sync():
                 alog(q.get("room"), "协同", f"影子轮到期对方未认领, 生成本机条目待原子认领 {q.get('prize')} {iso(q['draw'])}开奖")
         if imp or queue:
             queue.sort(key=lambda x: x["draw"]); save_queue()
-    except Exception:
-        pass
+    except Exception as e:
+        if "state_corrupt" in str(e) and time.time() - _coord_pub_at[0] > 60:
+            _coord_pub_at[0] = time.time()
+            alog("协同", "共享状态损坏", f"{e}, 不当空状态认领, 保留原文件待修复")
 # 重点房双轨退避/非目标冷却状态跨重启持久化(原子写+备份恢复)
 ROOM_STATE_PATH = os.path.join(STATE_DIR, "room_state.json")
 PRODUCTIVE_FOCUS = {"陈泽", "陈伯", "旭旭宝宝", "彩虹夫妇", "陈三废", "高芋芋", "秦磊", "国岳", "潮爸老刘", "刘媛媛", "孙铱"}  # 有目标产出记录
@@ -350,12 +352,15 @@ def record_non_target(room, prize):
     return wait_s, st["non_target_streak"]
 # 可能已参加状态持久化: 点击参加前先落盘, 崩溃重启不丢, 绝不因状态不明自动退房
 POSSIBLY_JOINED_PATH = os.path.join(STATE_DIR, "possibly_joined.json")
-def save_possibly_joined(room, prize, draw_epoch, state="possibly_joined"):
+def save_possibly_joined(room, prize, draw_epoch, state="possibly_joined", paid_total=None):
     """落盘并读回核对; 失败返回False, 点击前调用方必须据此不点(Codex P0)。"""
     try:
+        if paid_total is None:  # 保留本轮已付/可能已付额度, 重启续守不重复付费(Codex三轮)
+            _old = load_possibly_joined() or {}
+            paid_total = _old.get("paid_total", 0) if abs(float(_old.get("draw_epoch") or 0) - float(draw_epoch)) < 90 else 0
         _atomic_json(POSSIBLY_JOINED_PATH,
                      {"room": room, "prize": prize, "draw_epoch": draw_epoch,
-                      "state": state, "saved_at": time.time()})
+                      "state": state, "saved_at": time.time(), "paid_total": paid_total})
         v=json.load(open(POSSIBLY_JOINED_PATH, encoding="utf-8"))
         return v.get("room")==room and abs(float(v.get("draw_epoch") or 0)-float(draw_epoch))<2
     except Exception:
@@ -510,6 +515,13 @@ def pick_queue(qs, now, lead=300):
     """队列取舍纯函数: 到返房时间的轮次里, 与最早轮开奖差<180秒的iPhone/MacBook优先"""
     due = [q for q in qs if q["draw"] - now <= lead and q.get("_claim_retry_at", 0) <= now]
     if not due: return None
+    rec = [q for q in due if q.get("_recover_guard")]
+    if rec: return min(rec, key=lambda q: q["draw"])  # 重启续守优先(Codex三轮)
+    def _pr(q):
+        try: return prize_priority(q.get("prize"), q.get("room"))
+        except TypeError: return prize_priority(q.get("prize"))
+    due = [q for q in due if _pr(q) == 0 or not any(o is not q and _pr(o) == 0 and abs(o["draw"] - q["draw"]) < 180 for o in qs)]
+    if not due: return None  # 出发前决定撞时间, 不进房后才拦(Codex三轮)
     earliest = min(due, key=lambda q: q["draw"])
     # 只在已到期轮里撞时间取舍(Codex二轮: 未到期iPhone轮不抢175秒普通轮)
     cands = [q for q in due if abs(q["draw"] - earliest["draw"]) < 180]
@@ -943,6 +955,7 @@ def page_stable(d):
     if not d or len(d.get("lines", [])) < 5: return False
     txt = " ".join(texts(d))
     if any(k in txt for k in ("加载中", "正在加载", "网络异常", "点击重试")): return False
+    if is_live_list(d): return False  # 仍停直播列表不算进房稳定(Codex三轮: 列表页含直播/关注曾被算完整观察无图标)
     return any(k in txt for k in ("关注", "粉丝", "直播", "评论", "说点什么", "购物", "福袋", "红包"))
 def maybe_wake_in_wait(room, empty_streak, wake_tries):
     """等图标途中息屏唤醒(2026-12-16四家审查唯一证据硬小改): 连续2次读屏空/超时
@@ -965,7 +978,7 @@ def wait_icon(room, wait=30):
     """返回 (hits, d, meta): meta含icon_first_seen_s(首次可见秒数, 供50次样本校准)、
     complete(完整观察且页面稳定, 无图标才可计数)、ui_unresolved(页面未加载完整)。"""
     ensure_screen_awake(room)
-    t0 = time.time(); last_d = None; stable_reads = 0
+    t0 = time.time(); last_d = None; stable_reads = 0; last_kind = "unknown"
     empty_streak = 0; wake_tries = 0; _poll = 0; _poll_ms = []
     # 2026-12-17实测: 华为图标首次可见中位08时20.6秒->11时31.7秒, 12时26次等图标只发现1次;
     # 同房探针区域识图06:20命中、全屏命中, 裁剪没坏, 是图标渲染晚于30/32秒窗口。
@@ -988,9 +1001,11 @@ def wait_icon(room, wait=30):
             time.sleep(3 if d is None else 0.5); continue
         empty_streak = 0
         if _full: last_d = d
-        if _full and page_stable(d): stable_reads += 1
+        if _full:
+            last_kind = "list_page" if is_live_list(d) else ("loading" if any(k in " ".join(texts(d)) for k in ("加载中", "正在加载", "网络异常", "点击重试")) else ("in_room" if page_stable(d) else "unknown"))
+            if page_stable(d): stable_reads += 1
         if not _extended and any(re.search(r"福袋.{0,3}有|福袋免费抢|左上角福袋", l["text"]) for l in d.get("lines", [])):
-            _ext = float(CFG.get("icon_wait_extend_s", 65))
+            _ext = float(CFG.get("icon_wait_extend_s", 0) or 0)
             if t0 + _ext > deadline:
                 deadline = t0 + _ext; _extended = True
                 alog(room, "等图标", f"已读到福袋卡片但倒计时未渲染, 等图标延长到{int(_ext)}秒", t0)
@@ -1024,11 +1039,15 @@ def wait_icon(room, wait=30):
                  icon_first_seen_s=first_seen_s, icon_wait_s=wait, poll_n=_poll, poll_ms_median=sorted(_poll_ms)[len(_poll_ms)//2] if _poll_ms else None)
             return hits, d, {"icon_first_seen_s": first_seen_s, "complete": True, "ui_unresolved": False}
         time.sleep(0.2)
-    complete = stable_reads >= 2
+    # 真实失败原因分开记(Codex三轮): 直播间内无图标才计完整观察; 仍在列表/加载/未知不计
+    complete = stable_reads >= 1 and last_kind == "in_room"
+    reason = "in_room_no_icon" if complete else last_kind
     _waited = round(deadline - t0)
-    alog(room, "等图标", f"等{_waited}秒无福袋图标({'完整观察页面稳定' if complete else '页面未加载完整不计无图标'})",
-         t0, icon_wait_s=_waited, icon_complete=complete)
-    return None, last_d, {"icon_first_seen_s": None, "complete": complete, "ui_unresolved": not complete}
+    _msg = {"in_room_no_icon": f"等{_waited}秒直播间内无福袋图标(完整观察)",
+            "list_page": f"等{_waited}秒仍在直播列表未进房, 不计无图标",
+            "loading": f"等{_waited}秒页面加载未完成, 不计无图标"}.get(reason, f"等{_waited}秒页面状态未知未识别到图标, 不计无图标")
+    alog(room, "等图标", _msg, t0, icon_wait_s=_waited, icon_complete=complete, icon_reason=reason)
+    return None, last_d, {"icon_first_seen_s": None, "complete": complete, "ui_unresolved": not complete, "reason": reason}
 
 def icon_candidates(hits):
     """点图标候选(纯函数可单测): 右图标优先(hit倒计时文本上方38px), 左(60,255)兜底;
@@ -1228,10 +1247,10 @@ def stay(room, draw_epoch, prize="", confirmed=False):
         write_status(room, "守房等开奖", "参加成功" if confirmed else "已点参加未确认守房")
         ensure_screen_awake(room)  # 守房中息屏只唤醒不退房, 亮屏不按键
         time.sleep(min(20, max(1, end - time.time())))
-    d = ocr(); txt = " ".join(texts(d))
-    for _ in range(4):  # 开奖弹窗可能延迟, 轮询到约+30秒再判待查
+    d = ocr_safe(); txt = " ".join(texts(d)) if d else ""
+    for _ in range(4):
         if "中奖" in txt: break
-        time.sleep(5); d = ocr(); txt = " ".join(texts(d))
+        time.sleep(5); d = ocr_safe(); txt = " ".join(texts(d)) if d else ""
     if "未中奖" in txt:
         res = "未中奖（弹窗读到）"
         close_popup(room, d)  # 结果弹窗点X, 不点我知道了(会开商品页)
@@ -1300,9 +1319,9 @@ def reopen_panel_verify(room, d):
     elif hits:
         cx, cy = icon_candidates(hits)[0]; tap(cx, cy)
     else:
-        d2 = ocr()
-        alog(room, "确认", f"再点开核验: 未定位到面板X/图标, 强制重读状态：{panel(d2)[0][:200]}", t0)
-        return d2
+        # 没重开面板绝不记成功(Codex三轮): 沿用核验未知守房, 不追加读屏
+        alog(room, "确认", "再点开核验: 未定位到关闭入口, 未重开面板, 核验未知守房不记成功", t0)
+        return None
     time.sleep(2); d2 = ocr_safe()
     if d2 is None:
         alog(room, "确认", "再点开核验: 关面板后读屏失败, 状态不明冻结不拿旧画面确认", t0)
@@ -1323,8 +1342,8 @@ def reopen_panel_verify(room, d):
         if d3 is not None and not any(k in panel(d3)[0] for k in _open_keys):
             d2 = d3
         else:
-            alog(room, "确认", f"再点开核验: 面板未关掉, 强制重读状态：{panel(d2)[0][:200]}", t0)
-            return d2
+            alog(room, "确认", "再点开核验: 两次关不掉面板, 未重开, 核验未知守房不记成功", t0)
+            return None
     hits2 = icon_hits(d2)
     d_open = open_panel(room, hits2, prefer_slot=LAST_PANEL_SLOT) if (hits2 or LAST_PANEL_SLOT) else None
     if d_open is not None:
@@ -1402,7 +1421,8 @@ def _release_claim(room, draw):
 def join_panel(room, d, secs, prize):
     clicked_draw = None
     clicked_kinds = set()
-    paid_total = 0  # 同账号同轮累计付费<=1钻(Codex二轮: 多任务不各扣1钻)
+    _pj = load_possibly_joined() or {}
+    paid_total = _pj.get("paid_total", 0) if abs(float(_pj.get("draw_epoch") or 0) - (time.time() + (secs or 0))) < 180 else 0  # 重启续守保留已付额度不重复付(Codex三轮)
     for attempt in range(3):  # 点参加->再点开核验->有待办补点->再核验; 状态不明冻结不盲重
         alog(room, "参加决策", f"第{attempt+1}次 剩余{secs}秒 决策={join_decision(secs, CFG['join_at_s'], CFG['return_lead_s'])} join_at={CFG['join_at_s']} return_lead={CFG['return_lead_s']}", countdown_s=secs, prize=prize)
         if attempt > 0 and secs and secs > CFG["join_at_s"]:
@@ -1471,11 +1491,17 @@ def join_panel(room, d, secs, prize):
         tap(btn[0]["x"], btn[0]["y"]); clicked_kinds.add(btn_kind(btn[0]["text"]))
         alog(room, "参加", f"第{attempt+1}次延迟{delay:.1f}秒点{btn[0]['text']}({btn[0]['x']},{btn[0]['y']})参加时剩余约{secs}秒",
              t0, tap={"x": btn[0]["x"], "y": btn[0]["y"]}, countdown_s=secs, prize=prize)
-        time.sleep(3); d = ocr(); txt2, _ = panel(d)
+        time.sleep(3); d = ocr_safe()
+        if d is None:  # 点击后读屏异常绝不回列表(Codex三轮): 状态不明守房
+            alog(room, "参加", "点击后读屏异常, 状态不明留房守到开奖不退房")
+            res = stay(room, clicked_draw, prize)
+            stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw), "join_remaining": None, "result": res, "confirmed": False})
+            return False
+        txt2, _ = panel(d)
         # 去发表评论形态(陈伯实测): 点按钮弹出评论框(预设"点点关注"), 还要点发送才算参加
         snd = [l for l in d.get("lines", []) if l["text"].strip() == "发送"]
         if snd and btn_kind(btn[0]["text"]) == "comment":
-            tap(snd[0]["x"], snd[0]["y"]); time.sleep(3); d = ocr(); txt2, _ = panel(d)
+            tap(snd[0]["x"], snd[0]["y"]); time.sleep(3); d = ocr_safe() or d; txt2, _ = panel(d)
             alog(room, "参加", f"去发表评论后点发送({snd[0]['x']},{snd[0]['y']})")
         # diamond confirm dialog: <=1 pay, >1 stop
         dm = diamond_fee(txt2)
@@ -1488,8 +1514,8 @@ def join_panel(room, d, secs, prize):
                 return False
             cbtn = find(d, ["确认", "支付", "点亮"])
             if cbtn:
-                tap(cbtn[0]["x"], cbtn[0]["y"]); time.sleep(3); d = ocr(); txt2, _ = panel(d)
-                paid_total += dm
+                tap(cbtn[0]["x"], cbtn[0]["y"]); time.sleep(3); d = ocr_safe() or d; txt2, _ = panel(d)
+                paid_total += dm; save_possibly_joined(room, prize, clicked_draw, paid_total=paid_total)
                 alog(room, "参加", f"付费{dm}钻石已确认, 本轮累计{paid_total}钻")
         # 每次点参加后必须再点开福袋核验(2026-12-17用户重申), 面板开着也要关掉重开
         d = reopen_panel_verify(room, d)
@@ -1507,7 +1533,7 @@ def join_panel(room, d, secs, prize):
         full2 = " ".join(texts(d))  # 确认看全屏: 图标区(y150-350)可能显示已参与/等待开奖, panel只取y>350会漏
         if join_confirmed(txt2, full2, texts(d)):
             draw_epoch = time.time() + secs
-            save_possibly_joined(room, prize, draw_epoch, state="joined")
+            save_possibly_joined(room, prize, draw_epoch, state="joined", paid_total=paid_total)
             stats["joined"] += 1; stats["join_remaining"].append(click_secs)  # 参加时剩余非核验时(Codex统计失真)
             alog(room, "确认", f"参加成功 {prize}，参加时剩余约{secs}秒，真实开奖{iso(draw_epoch)}，守房到开奖",
                  countdown_s=secs, prize=prize, draw_at=iso(draw_epoch))
@@ -1604,6 +1630,8 @@ def stay_unknown(room, prize, max_s=1800):
             return "弹窗含中奖字样需核实"
 
 def handle_panel(room, d, _retry=0):
+    if not is_followed(room):  # 参加函数入口守名单, 仿冒/未关注不进参加(Codex三轮)
+        alog(room, "跳过", "本账号未关注, 只抽已关注, 面板不参加"); return "skip"
     t0 = time.time(); txt, _ = panel(d); secs = find_cd(d)
     seg = ocr_fix(prize_segment(txt))
     prize = prize_of(seg)
@@ -1623,7 +1651,7 @@ def handle_panel(room, d, _retry=0):
                                      "join_remaining": None, "result": res, "confirmed": False})
             return "joined"
         return "already"
-    is_target = bool(re.search(r"iPhone|iPad|平板|MacBook|苹果\s*(?:1[678]|Duo)|红米|Redmi|小米|华为|荣耀|OPPO|vivo|三星|Samsung|一加|OnePlus|真我|realme|手机", seg, re.I))
+    is_target = bool(re.search(r"iPhone|iPad|平板|MacBook|苹果\s*(?:1[678]|Duo)|红米|Redmi|小米|华为|荣耀|OPPO|vivo|三星|Samsung|一加|OnePlus|真我|realme|手机(?!壳)", seg, re.I))
     if is_target:
         record_target_prize(room, prize)
     if not CFG.get("all_prizes") and not is_target:
@@ -1746,7 +1774,7 @@ def check_room(room, ax, ay, claimed=False):
     if not hit:
         wait_s, streak = record_no_icon(room, complete=wm.get("complete", True))
         if not wm.get("complete", True):
-            alog(room, "跳过", "页面未加载完整, 不计无图标次数, 2分钟后复查")
+            alog(room, "跳过", f"等图标原因={wm.get('reason','unknown')}, 不计无图标次数, 2分钟后复查")
             exit_room(room); return "ui_unresolved"
         kind = ("重点房有产出退避5/10/20/30分钟" if is_focus(room) and is_productive_focus(room)
                 else "重点房零产出退避10/30/60分钟" if is_focus(room) else "普通房无图标冷却")
@@ -1800,8 +1828,10 @@ def find_in_list(room, deadline=None):
         for name, ax, ay in rooms:
             # 截断房名匹配(2026-12-15 20:13实测: 队列植然方适霸气回归, 列表只读到植然方适霸气...,
             # 子串匹配失败找房76秒记错过, 靠同批第二个房名才参加上; room_key前缀归一可同键)
-            _rk, _rr = room_key(name), room_key(room)
-            if room in name or name in room or _rk == _rr or (min(len(_rk), len(_rr)) >= 4 and (_rk.startswith(_rr) or _rr.startswith(_rk))): return ax, ay
+            # 列表实际候选严格匹配(Codex三轮): 国岳同款店在国岳前行也不点仿冒行
+            if COORD is not None and hasattr(COORD, "same_room_strict"):
+                if COORD.same_room_strict(name, room) and is_followed(name): return ax, ay
+            elif room_key(name) == room_key(room): return ax, ay
         if past(): return None
         swipe(360, 1200, 360, 500); time.sleep(3)
     return None
@@ -1817,7 +1847,7 @@ def scan_for_trio():
         rooms, d = list_rooms()
         seen += [r[0] for r in rooms]
         for name, ax, ay in rooms:
-            if is_redpacket(name) and ay <= 1380 and time.time() - visited_at.get(room_key(name), 0) >= 120 \
+            if is_redpacket(name) and is_followed(name) and ay <= 1380 and time.time() - visited_at.get(room_key(name), 0) >= 120 \
                     and room_next_scan(name) <= time.time():
                 alog(name, "查房发现", f"翻屏第{i+1}屏找到三人重点房, 立刻进房(左会员红包右福袋优先点右)")
                 visited_at[room_key(name)] = time.time()
@@ -1972,7 +2002,7 @@ def recover_possibly_joined():
     if pj and pj.get("draw_epoch", 0) > time.time() + 25:
         alog(pj.get("room", "?"), "守房", f"重启读回可能已参加({pj.get('state')}), 优先返房续守到开奖")
         if not any(room_key(q.get("room", "")) == room_key(pj["room"]) and abs(q["draw"] - pj["draw_epoch"]) < 90 for q in queue):
-            queue.append({"room": pj["room"], "prize": pj.get("prize", ""), "draw": pj["draw_epoch"], "found_at": iso()})
+            queue.append({"room": pj["room"], "prize": pj.get("prize", ""), "draw": pj["draw_epoch"], "found_at": iso(), "_recover_guard": True, "paid_total": pj.get("paid_total", 0)})
             queue.sort(key=lambda q: q["draw"]); save_queue()
     elif pj and pj.get("draw_epoch", 0) > time.time():
         # 剩余1-25秒已参加轮(Codex二轮: 原版直接清除状态提前退出): 不导航不退房,
