@@ -92,25 +92,31 @@ def peer_alive(peer, now):
     return bool(peer) and now - peer.get("ts", 0) <= PEER_OFFLINE_S
 
 def _prio(prize):
-    return 0 if re.search(r"iPhone|MacBook|苹果\s*(?:1[678]|Duo)", prize or "", re.I) else 1
+    # 配件段不算iPhone级(Codex四轮: iPhone17手机壳曾按iPhone优先挡别的轮)
+    p = re.sub(r"(?:iPhone\s*\d*\s*(?:Pro|Max)?|华为|小米|苹果|红米|Redmi)\s*(?:手机壳|保护壳|耳机|充电器|数据线|钢化膜|支架)", "", prize or "", flags=re.I)
+    return 0 if re.search(r"iPhone|MacBook|苹果\s*(?:1[678]|Duo)", p, re.I) else 1
 
 def _same_batch(room_key, room, draw, other_room, other_draw):
     return room_key(room) == room_key(other_room or "") and abs(draw - (other_draw or 0)) < 90
 
-def decide(room_key, room, prize, draw, my_queue, peer, now):
+def decide(room_key, room, prize, draw, my_queue, peer, now, can_join=None):
     """参加前协同判定。返回(action, detail, target_queue_entry或None)
     action: join / skip_other / redirect_near / yield_peer_iphone"""
     if not peer_alive(peer, now):
         return "join", "对方离线/无状态, 独立参加", None
     guard = peer.get("guard") or {}
     peer_queue = [q for q in peer.get("queue", []) if q.get("draw", 0) > now + 20]
-    # 3 跨台撞时间让位
+    # 3 跨台撞时间让位(Codex四轮: 对方已守/已认领的不同轮是对方在处理,
+    # 不是本机取舍, 不得挡本机可参加轮; 16:28华为刘媛媛红米剩123秒被
+    # 小米已守陈三废iPhone挡退房, 59秒后重找只剩64秒。本机未关注接不了的
+    # 轮同样不挡。只剩对方队列里未认领且本机能接的iPhone轮才让位去接)
     if _prio(prize) == 1:
-        for q in peer_queue + ([{"room": guard.get("room"), "prize": guard.get("prize"),
-                                  "draw": guard.get("draw_epoch", 0)}] if guard else []):
+        for q in peer_queue:
             if _prio(q.get("prize")) == 0 and abs(q.get("draw", 0) - draw) < 180 \
-               and not _same_batch(room_key, room, draw, q.get("room"), q.get("draw")):
-                return "yield_peer_iphone", f"对方有撞时间iPhone/MacBook轮{q.get('room')}, 本轮让位", q
+               and not _same_batch(room_key, room, draw, q.get("room"), q.get("draw")) \
+               and not peer_claimed(room_key, q.get("room"), q.get("draw"), peer, now) \
+               and (can_join is None or can_join(q.get("room"))):
+                return "yield_peer_iphone", f"对方队列有未认领撞时间iPhone/MacBook轮{q.get('room')}且本机可接, 本轮让位", q
     # 1 同批次对方已守
     if guard and _same_batch(room_key, room, draw, guard.get("room"), guard.get("draw_epoch")):
         if draw - now > 180:
@@ -127,7 +133,9 @@ def decide(room_key, room, prize, draw, my_queue, peer, now):
         near = [q for q in peer_queue
                 if _prio(q.get("prize")) == 0 and draw - q["draw"] >= 60
                 and q["draw"] - now <= 360 and q["draw"] - now > 45
-                and not _same_batch(room_key, room, draw, q.get("room"), q.get("draw"))]
+                and not _same_batch(room_key, room, draw, q.get("room"), q["draw"])
+                and not peer_claimed(room_key, q.get("room"), q["draw"], peer, now)
+                and (can_join is None or can_join(q.get("room")))]
         if near:
             q = min(near, key=lambda x: x["draw"])
             return "redirect_near", f"对方发现更近iPhone/MacBook轮{q.get('room')}早{int(draw-q['draw'])}秒, 两台都去近的, 本轮记队列", q
@@ -202,10 +210,11 @@ def strict_room_key(name):
             return canon
     return k
 def followed_known(room_key, room, followed_rooms):
-    """本账号是否已知关注该主播。followed_rooms为空=名单未知, 返回None不拦截;
-    非空按严格键精确匹配(截断名: 读到的名字是关注全称的前缀且>=4字才放行)。"""
+    """本账号是否已知关注该主播。followed_rooms为空=名单未知, fail-closed
+    返回False不放行(Codex四轮: 空名单曾当不限制); 非空按严格键精确匹配
+    (截断名: 读到的名字是关注全称的前缀且>=4字才放行)。"""
     if not followed_rooms:
-        return None
+        return False
     rk = strict_room_key(room)
     for name in followed_rooms:
         nk = strict_room_key(name)
@@ -380,8 +389,12 @@ def pick_divided(room_key, qs, peer, now, lead=300, prio=None):
     # 出发前一次决定撞时间(Codex三轮: 175秒红米先选、进房后conflict_top才拦白跑):
     # 队列里有差<180秒iPhone/MacBook轮(哪怕还没到返房时间)就不出发去非优先轮,
     # 等优先轮到期直接去它; 期间主循环巡别的房, 不房外干等
+    # 挡路的优先轮必须本机真能接(Codex四轮): 对方已守/已认领或本机未关注
+    # 的iPhone轮不算本机取舍, 不挡本机可参加轮
     due = [q for q in due if prio(q) == 0 or not any(
         o is not q and prio(o) == 0 and abs(o["draw"] - q["draw"]) < 180
+        and o.get("followed_known") is not False
+        and not peer_claimed(room_key, o.get("room"), o["draw"], peer, now)
         and not _same_batch(room_key, q.get("room"), q["draw"], o.get("room"), o["draw"])
         for o in qs)]
     if not due:
