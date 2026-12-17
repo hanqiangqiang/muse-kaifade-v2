@@ -16,6 +16,7 @@ R.CFG.update({"mode":"live","join_at_s":180,"return_lead_s":180,"all_prizes":Fal
               "icon_wait_extend_s":0})
 # 真实 alog/write_status 落临时目录, 不 mock 掩盖启动覆盖问题
 R.STATE_DIR=_tmp; R.LOG_DIR=_tmp; R.SHOT_DIR=_tmp
+R.ROOM_STATE_PATH=os.path.join(_tmp,'room_state.json')  # V7隔离正式冷却状态, 防测试覆盖
 R.POSSIBLY_JOINED_PATH=os.path.join(_tmp,'pj.json')
 R.BROWSE_STATE_PATH=os.path.join(_tmp,'browse_state.json')
 json.dump({"last_browse_at":now}, open(R.BROWSE_STATE_PATH,'w'))

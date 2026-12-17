@@ -13,6 +13,7 @@ R.CFG.update({"mode":"live","join_at_s":180,"return_lead_s":180,"all_prizes":Fal
 R.alog=lambda *a,**k: None; R.time.sleep=lambda s: None
 R.POSSIBLY_JOINED_PATH=os.path.join(_tmp,'pj.json'); R.save_queue=lambda: None
 R.STATE_DIR=_tmp
+R.ROOM_STATE_PATH=os.path.join(_tmp,'room_state.json')  # V7隔离正式冷却状态, 防测试覆盖
 _real_join=R.join_panel
 
 # 1 日志回放 16:28: 小米已守陈三废iPhone(16:28:31开奖), 华为刘媛媛红米剩123秒
