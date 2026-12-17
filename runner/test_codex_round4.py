@@ -58,9 +58,10 @@ R.save_possibly_joined("国岳","红米",now+85,state="joined")
 R.recover_possibly_joined()
 assert len(stay_calls)==1 and stay_calls[0][1].get("confirmed") is True and not nav
 # 已有证据断房: status近期在列表页 -> 返房恢复且已有条目标记优先
-json.dump({"ts":R.iso(),"room":"列表页","doing":"查房发现"},open(os.path.join(_tmp,"status-now.json"),"w"))
 stay_calls.clear()
 R.save_possibly_joined("国岳","红米",now+85,state="possibly_joined")
+# 离房证据须晚于pj记录(Codex五轮): status在pj之后写
+json.dump({"ts":R.iso(),"room":"列表页","doing":"查房发现"},open(os.path.join(_tmp,"status-now.json"),"w"))
 R.queue[:]=[{"room":"国岳","prize":"红米","draw":now+85},{"room":"刘媛媛","prize":"iPhone17","draw":now+110}]
 R.recover_possibly_joined()
 assert not stay_calls and R.queue[0].get("_recover_guard") is True

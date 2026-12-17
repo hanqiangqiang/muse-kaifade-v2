@@ -516,17 +516,17 @@ def queued_target_after(qs, room, now, secs, lead=300):
     cands = [q for q in qs if room_key(q.get("room", "")) == room_key(room)
              and 0 < q["draw"] - now <= lead and q["draw"] - (now + secs) > 90]
     return min(cands, key=lambda q: q["draw"]) if cands else None
-_ACCESSORY_RE = re.compile(r"(?:iPhone\s*\d*\s*(?:Pro|Max)?|华为|小米|苹果|红米|Redmi|OPPO|vivo|三星|Samsung|荣耀)\s*(?:手机壳|保护壳|耳机|充电器|数据线|钢化膜|支架)", re.I)
+_ACCESSORY_RE = re.compile(r"(?:iPhone|iPad|MacBook|华为|小米|苹果|红米|Redmi|OPPO|vivo|三星|Samsung|荣耀|一加|OnePlus|真我|realme)[^，。；]{0,24}?(?:手机壳|保护壳|保护套|耳机|手环|充电器|数据线|钢化膜|支架|表带)", re.I)  # 先判物品类别(Codex五轮: iPhone17ProMax手机壳/iPad保护壳/小米手环曾进参加)
 def is_target_prize(seg, room=None, txt=""):
     """奖品段是否手机/iPad/MacBook(Codex四轮): 配件段先剥掉再判
     (iPhone17手机壳/华为耳机曾进参加); 陈泽/旭旭宝宝会员红包=iPhone
     只认会员红包标记, 不整房放行(陈伯房洗衣液曾进参加)。"""
     clean = _ACCESSORY_RE.sub("", seg or "")
-    if re.search(r"iPhone|iPad|平板|MacBook|苹果\s*(?:1[678]|Duo)|红米|Redmi|小米|华为|荣耀|OPPO|vivo|三星|Samsung|一加|OnePlus|真我|realme|手机(?!壳)", clean, re.I):
+    if re.search(r"iPhone|iPad|平板|MacBook|苹果\s*(?:1[678]|Duo)|红米|Redmi|(?:小米|华为|荣耀|OPPO|vivo|三星|Samsung|一加|OnePlus|真我|realme)\s*\d|手机(?!壳)", clean, re.I):  # 品牌不能单独当手机(Codex五轮)
         return True
     if room and any(x in str(room) for x in ("陈泽", "旭旭宝宝")) \
        and "会员红包" in (txt or seg or "") \
-       and not re.search(r"手机壳|保护壳|耳机|洗衣液|洗衣凝珠|拍立得", seg or ""):
+       and not re.search(r"手机壳|保护壳|保护套|耳机|手环|洗衣液|洗衣凝珠|拍立得", seg or ""):
         return True
     return False
 def pick_queue(qs, now, lead=300):
@@ -555,6 +555,13 @@ def conflict_top(qs, draw_epoch, prize, room=None, peer=None):
         if prize_priority(q.get("prize")) == 0 and abs(q["draw"] - draw_epoch) < 180:
             return q
     return None
+def known_far_round(name, now):
+    """已知同房远期轮(本机队列或对方在线共享影子队列)普通巡房跳过(Codex五轮:
+    华为17:00记陈三废17:13:54, 小米17:01又进同房读17:13:53)。与本机队列
+    同规则: draw-now>return_lead才跳, 到180秒仍正常竞争接管, 不设整房长冷却。"""
+    lead = CFG.get("return_lead_s", 180)
+    return any(room_key(q.get("room", "")) == room_key(name) and q.get("draw", 0) - now > lead
+               for q in list(queue) + list(COORD_SHADOW))
 def queue_str():
     if not queue: return "队列无已知真实开奖"
     q = queue[0]
@@ -1161,6 +1168,8 @@ def open_panel(room, hit, prefer_slot=None):
             cands = [prefer_slot] + [c for c in cands if abs(c[0] - prefer_slot[0]) >= 40]
     else:
         cands = icon_candidates(hits)
+        if prefer_slot:  # 普通房核验也优先本轮刚成功位置(Codex五轮: 陈三废成功(140,235)核验先点(60,255)耗14秒)
+            cands = [prefer_slot] + [c for c in cands if abs(c[0] - prefer_slot[0]) >= 40]
     tried = []
     while cands and len(tried) < 6:
         cx, cy = cands.pop(0)
@@ -1408,7 +1417,11 @@ def reopen_panel_verify(room, d):
             alog(room, "确认", "再点开核验: 两次关不掉面板, 未重开, 核验未知守房不记成功", t0)
             return None
     hits2 = icon_hits(d2)
-    d_open = open_panel(room, hits2, prefer_slot=LAST_PANEL_SLOT) if (hits2 or LAST_PANEL_SLOT) else None
+    try:
+        d_open = open_panel(room, hits2, prefer_slot=LAST_PANEL_SLOT) if (hits2 or LAST_PANEL_SLOT) else None
+    except Exception as e:  # 重开内ocr超时别抛到外层回列表(Codex五轮): 核验未知守房, 不重试
+        alog(room, "确认", f"再点开核验: 重开异常{e}, 核验未知守房不记成功不退房", t0)
+        return None
     if d_open is not None:
         alog(room, "确认", f"再点开核验读到：{panel(d_open)[0][:240]}", t0)
         return d_open
@@ -2100,7 +2113,39 @@ def browse_one():
     alog("主页推荐", "刷视频", f"刷完回直播列表{'成功' if d is not None else '未确认，主循环继续恢复'}", t0)
     return watched
 
-def recover_possibly_joined():
+def _load_status_snapshot():
+    try:
+        return json.load(open(os.path.join(STATE_DIR, "status-now.json"), encoding="utf-8"))
+    except Exception:
+        return None
+def _explicit_leave_evidence(st, pj):
+    """只有晚于可能参加记录的明确离房证据才转返房(Codex五轮): 启动alog
+    ("通道")先覆盖status-now房间, 旧判定把"通道"当不在该房误判断房;
+    "通道"/汇总/异常日志均不能证明离房。明确证据=status快照在pj之后
+    显示已在列表查房, 或已在别的真实房进房/守房/返房, 或守别的轮。"""
+    if not st or not pj:
+        return False
+    try:
+        ts = datetime.datetime.fromisoformat(st.get("ts", "")).timestamp()
+    except Exception:
+        return False
+    if time.time() - ts >= 180:
+        return False
+    if pj.get("saved_at") and ts <= float(pj["saved_at"]) - 1:  # status ts只到秒, 容1秒截断
+        return False
+    room = st.get("room") or ""
+    if room and room_key(room) == room_key(pj.get("room", "")):
+        return False
+    guard = st.get("guard") or {}
+    if guard.get("room") and room_key(guard["room"]) != room_key(pj.get("room", "")) \
+            and guard.get("draw_epoch", 0) > time.time():
+        return True
+    if room == "列表页" and st.get("doing") in ("查房", "查房发现"):
+        return True
+    if room in ("通道", "汇总", "查房", "主页推荐", "协同", "队列", "列表页"):
+        return False
+    return st.get("doing") in ("进房查福袋", "守房等开奖", "返房参加", "进房", "点图标", "参加", "确认")
+def recover_possibly_joined(status_snapshot=None):
     """重启最先处理守房(Codex四轮): 已参加/可能已参加未开奖默认原地续守,
     不进普通返房队列、不导航回列表、不重复参加, 状态不明不补记成功。
     只有已有证据断房(status-now近期显示不在该房)才单独走返房恢复,
@@ -2113,14 +2158,9 @@ def recover_possibly_joined():
         alog(pj.get("room", "?"), "守房", "重启读回可能已参加但开奖已过, 记待查查通知, 清除状态")
         clear_possibly_joined(); return
     room = pj.get("room", "?")
-    disconnected = False
-    try:
-        st = json.load(open(os.path.join(STATE_DIR, "status-now.json"), encoding="utf-8"))
-        ts = datetime.datetime.fromisoformat(st.get("ts", "")).timestamp()
-        if time.time() - ts < 180 and st.get("room") and room_key(st["room"]) != room_key(room):
-            disconnected = True  # 已有证据不在该房(列表页/别的房), 单独返房恢复
-    except Exception:
-        pass
+    # 用启动日志之前的原快照判定, 不读已被alog("通道")覆盖的status(Codex五轮)
+    disconnected = _explicit_leave_evidence(
+        status_snapshot if status_snapshot is not None else _load_status_snapshot(), pj)
     if disconnected:
         alog(room, "守房", f"重启读回可能已参加({pj.get('state')})且状态证据不在该房, 优先返房续守到开奖")
         hit = [q for q in queue if room_key(q.get("room", "")) == room_key(room)
@@ -2147,6 +2187,7 @@ def recover_possibly_joined():
 
 def main():
     global CFG
+    _status_snapshot = _load_status_snapshot()  # 首次启动日志前保存原快照供恢复(Codex五轮)
     lock = os.path.join(STATE_DIR, "runner.lock")
     if os.path.exists(lock):
         try:
@@ -2198,7 +2239,7 @@ def main():
         alog("通道", "跳过", f"手机/识图health不通, 不启动live health={h}; 四条件仍满足暂留抽奖配置等通道恢复, 条件失效由watchdog恢复原版")
         _cleanup_locks(lock)
         return
-    recover_possibly_joined()
+    recover_possibly_joined(_status_snapshot)
     deadline = time.time() + CFG.get("run_minutes", 10) * 60
     # 2026-12-14用户: 全天持续抽, 不再按黄金时段段尾停机
     stop_file = os.path.join(STATE_DIR, "stop")
@@ -2337,7 +2378,7 @@ def main():
                 if room_next_scan(name) > time.time(): continue  # 双轨退避/非目标冷却, 重点房不绕过
                 if COORD is not None and COORD.peer_recently_checked(room_key, name, COORD_PEER[0], time.time(), within=120 if is_focus(name) else 300):
                     continue  # 协同查房去重: 对方120秒内刚查过, 我去别的房
-                if any(room_key(q["room"]) == room_key(name) and q["draw"] - time.time() > CFG["return_lead_s"] for q in queue): continue
+                if known_far_round(name, time.time()): continue  # 本机/对方共享已知远期同房不重复进(Codex五轮)
                 cd = 120 if is_focus(name) else (240 if (focus_window() and is_redpacket(name)) else (420 if any(a in name for a in A) else 600))
                 if time.time() - visited_at.get(room_key(name), 0) < cd: continue
                 if ay > 1380:
