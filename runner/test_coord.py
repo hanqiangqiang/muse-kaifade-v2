@@ -4,9 +4,9 @@ import os; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import coord
 rk = lambda s: (s or "").strip().rstrip(".…")
 now = time.time()
-def peer(queue=(), guard=None, ts=None, recent=None, browse=None, doing="", intent=None):
+def peer(queue=(), guard=None, ts=None, recent=None, browse=None, doing=""):
     return {"ts": ts or now, "queue": list(queue), "guard": guard,
-            "recent_checks": recent or {}, "browse_due_at": browse, "doing": doing, "intent": intent}
+            "recent_checks": recent or {}, "browse_due_at": browse, "doing": doing}
 # 用户例: 小米5分钟iPhone, 华为3分钟iPhone -> 都去近的
 p = peer(queue=[{"room": "华为房", "prize": "iPhone17", "draw": now + 180}])
 a, d, q = coord.decide(rk, "小米房", "iPhone17", now + 300, [], p, now)
@@ -46,14 +46,22 @@ p = peer(queue=[{"room": "roomA", "prize": "iPhone17", "draw": now + 400}])
 assert len(coord.import_peer_queue(rk, [], p, now, seen=seen)) == 1
 assert coord.import_peer_queue(rk, [], p, now, seen=seen) == []
 assert coord.import_peer_queue(rk, [], p, now + 300, seen=seen) == []
-# 2026-12-17 intent claim + unfollowed shared filter
-p = peer(intent={"room": "刘媛媛", "prize": "iPhone17", "draw_epoch": now + 240})
-a, d, q = coord.decide(rk, "刘媛媛", "iPhone17", now + 238,
-                       [{"room": "陈三废", "prize": "iPhone17", "draw": now + 400}], p, now)
-assert a == "skip_other", (a, d)
-assert coord.peer_claim(p)["room"] == "刘媛媛"
-p = peer(queue=[{"room": "孙铱", "prize": "iPhone17", "draw": now + 400},
-                {"room": "国岳", "prize": "iPhone18Pro", "draw": now + 400}])
-imp = coord.import_peer_queue(rk, [], p, now, known=lambda r: "国岳" in r)
-assert len(imp) == 1 and imp[0]["room"] == "国岳", imp
+# 2026-12-17小米返房慢: 未关注共享轮标注+不选, 撞时间认领分工
+assert coord.followed_known(rk, "孙铱17号..", ["陈三废姐弟", "国岳"]) is False
+assert coord.followed_known(rk, "国岳17号数...", ["陈三废姐弟", "国岳"]) is True
+assert coord.followed_known(rk, "孙铱", []) is None
+p = peer(queue=[{"room": "孙铱17号..", "prize": "iPhone17", "draw": now + 400}])
+imp = coord.import_peer_queue(rk, [], p, now, followed_rooms=["国岳"])
+assert imp[0]["followed_known"] is False
+qs = [{"room": "宜婴", "prize": "iPhone17", "draw": now + 100, "followed_known": False},
+      {"room": "孙铱", "prize": "iPhone17", "draw": now + 100, "followed_known": False},
+      {"room": "刘媛媛", "prize": "iPhone17", "draw": now + 400, "followed_known": True}]
+assert coord.pick_divided(rk, qs, peer(), now) is None  # 未关注不返房找
+qs = [{"room": "数字管理", "prize": "iPhone18Pro", "draw": now + 100},
+      {"room": "国岳", "prize": "iPhone18Pro", "draw": now + 102}]
+p = peer(guard={"room": "数字管理", "prize": "iPhone18Pro", "draw_epoch": now + 100})
+assert coord.pick_divided(rk, qs, p, now)["room"] == "国岳"  # 对方已守, 我去别的
+p = peer(); p["claims"] = [{"room": "国岳", "draw": now + 102, "ts": now}]
+assert coord.pick_divided(rk, qs, p, now)["room"] == "数字管理"  # 对方已认领国岳
+assert coord.pick_divided(rk, qs[:1], peer(guard={"room": "数字管理", "draw_epoch": now + 100}), now)["room"] == "数字管理"  # 无替代双守
 print("coord tests all pass")
