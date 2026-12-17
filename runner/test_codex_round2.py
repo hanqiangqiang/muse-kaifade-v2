@@ -91,7 +91,7 @@ R.load_possibly_joined = lambda: {"room": "国岳", "prize": "iPhone 17", "draw_
 R.queue[:] = []; R.recover_possibly_joined()
 assert stayed == [("国岳", True)] and not cleared, (stayed, cleared)
 R.load_possibly_joined = lambda: {"room": "国岳", "prize": "iPhone 17", "draw_epoch": time.time() + 300, "state": "joined"}
-R.recover_possibly_joined(); assert len(R.queue) == 1 and R.queue[0]["room"] == "国岳"
+R.recover_possibly_joined(); assert stayed[-1] == ("国岳", True) and len(R.queue) == 0  # Codex四轮: >25秒也原地续守不入普通队列
 R.load_possibly_joined = lambda: {"room": "国岳", "draw_epoch": time.time() - 60}
 R.recover_possibly_joined(); assert cleared == [1]
 # --- 付费累计: 两任务各1钻, 第二次停付守房 ---

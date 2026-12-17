@@ -50,7 +50,7 @@ assert coord.import_peer_queue(rk, [], p, now + 300, seen=seen) == []
 # 2026-12-17小米返房慢: 未关注共享轮标注+不选, 撞时间认领分工
 assert coord.followed_known(rk, "孙铱17号..", ["陈三废姐弟", "国岳"]) is False
 assert coord.followed_known(rk, "国岳17号数...", ["陈三废姐弟", "国岳"]) is True
-assert coord.followed_known(rk, "孙铱", []) is None
+assert coord.followed_known(rk, "孙铱", []) is False  # Codex四轮空名单fail-closed
 p = peer(queue=[{"room": "孙铱17号..", "prize": "iPhone17", "draw": now + 400}])
 imp = coord.import_peer_queue(rk, [], p, now, takeover=True, followed_rooms=["国岳"])
 assert imp[0]["followed_known"] is False

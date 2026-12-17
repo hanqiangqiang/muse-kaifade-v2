@@ -292,7 +292,11 @@ def gate_check(device, adb_path=None, run=None):
         if "AC powered: true" not in bat and "USB powered: true" not in bat:
             return False, "未充电(拔电)", True
         fg = foreground_pkg(device, adb_path, run)
-        if fg and fg not in ALLOWED_FOREGROUND:
+        if not fg:
+            # 前台未知不当空闲(Codex四轮: 16:21:38前台=None也启动开抽);
+            # 未开抽等现有下一次检查, 不额外轮询
+            return False, "前台未知, 不开抽等下一次检查", True
+        if fg not in ALLOWED_FOREGROUND:
             return False, "有人在用其他应用(%s)" % fg, True
         return True, "四条件满足 wifi=Younger的wifi_5G 充电中 前台=%s adb=device" % fg, True
     except Exception as e:
