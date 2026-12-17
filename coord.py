@@ -181,7 +181,7 @@ def followed_known(room_key, room, followed_rooms):
     rk = room_key(room or "")
     for name in followed_rooms:
         nk = room_key(name or "")
-        if nk and (rk == nk or (rk.startswith(nk) and re.fullmatch(r'[0-9号月日.·…\s-]*', rk[len(nk):]))):  # 精确/截断后缀, 仿冒汉字后缀不放行
+        if nk and (rk == nk or (rk.startswith(nk) and (re.fullmatch(r'[0-9号月日.·…\s-]*', rk[len(nk):]) or re.fullmatch(r'[0-9][^0-9]*(\.\.\.|…+)', rk[len(nk):])))):  # 精确/截断后缀, 仿冒汉字后缀不放行
             return True
     return False
 
