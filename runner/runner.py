@@ -186,7 +186,7 @@ def coord_sync():
         pass
 # 重点房双轨退避/非目标冷却状态跨重启持久化(原子写+备份恢复)
 ROOM_STATE_PATH = os.path.join(STATE_DIR, "room_state.json")
-PRODUCTIVE_FOCUS = {"陈泽", "陈伯", "旭旭宝宝", "彩虹夫妇", "陈三废", "高芋芋"}  # 有目标产出记录
+PRODUCTIVE_FOCUS = {"陈泽", "陈伯", "旭旭宝宝", "彩虹夫妇", "陈三废", "高芋芋", "秦磊", "国岳", "潮爸老刘", "刘媛媛", "孙铱"}  # 有目标产出记录
 ZERO_FOCUS = {"琦儿"}  # 零产出/入口未验证: 78次进房0参加, 直接每小时最多查1次
 FOCUS_BACKOFF_PRODUCTIVE = [300, 600, 1200, 1800]   # 有产出: 5/10/20/30分钟
 FOCUS_BACKOFF_ZERO = [600, 1800, 3600]               # 零产出: 10/30/60分钟
@@ -403,7 +403,7 @@ ROOM_ALIAS = {"澳门cocc": "澳门coco", "王都来": "王都归来",
 # 标题后缀截断变体: 前缀命中即归到同一房(遥发服装降温来.../怡丽丝尔面霜居..等)
 ROOM_PREFIX_ALIAS = (("高眭眭", "高芋芋"), ("遥发服装", "遥发服装"), ("怡丽丝尔", "怡丽丝尔"),
                      ("佰澳朗德", "佰澳朗德儿童"), ("百澳朗德", "佰澳朗德儿童"),
-                     ("植然方适", "植然方适"), ("宜婴红山茶花", "宜婴红山茶花"))
+                     ("植然方适", "植然方适"), ("宜婴红山茶花", "孙铱"), ("孙铱", "孙铱"))
 def room_key(name):
     # OCR房名变体归一做冷却/去重键: 同房不同读法必须同键, 否则别名绕冷却重复进房。
     # 2026-12-15实测拆键: 1215潮爸老刘/潮爸老刘、遥发服装降温来2万/4万/遥发服装、
@@ -530,6 +530,12 @@ def ocr():
     raise last
 def ocr_safe():
     try: return ocr()
+    except Exception: return None
+def ocr_region(region):
+    """裁剪识图(2026-12-17提速): 只截左上角图标区轮询, 图标一弹出立刻点。"""
+    return _req(f"/ocr?region={region[0]},{region[1]},{region[2]},{region[3]}")
+def ocr_region_safe(region):
+    try: return ocr_region(region)
     except Exception: return None
 def tap(x, y): return _req("/tap", {"x": int(x), "y": int(y)})
 def key(c): return _req("/key", {"code": c})
@@ -892,16 +898,16 @@ def _navigate_once():
             if ensure_douyin_foreground():
                 continue
         if any("通知消息" in t or "超级福袋助手" in t for t in tx):
-            key(4); time.sleep(2); continue
+            key(4); time.sleep(1); continue
         if any("分享给" in t or "分享此刻" in t for t in tx):
-            key(4); time.sleep(2); continue
+            key(4); time.sleep(1); continue
         if any(t.startswith("作品") for t in tx) and any("橱窗" in t for t in tx):
-            key(4); time.sleep(2); continue
+            key(4); time.sleep(1); continue
         if is_live_list(d): return d
         if any("隐私设置" in t for t in tx):
-            key(4); time.sleep(2); continue
+            key(4); time.sleep(1); continue
         if any("打开看看" in t or "复制的口令" in t for t in tx):
-            key(4); time.sleep(2); continue
+            key(4); time.sleep(1); continue
         if any("直播已结束" in t for t in tx):
             hit = [l for l in d["lines"] if "去关注频道" in l["text"]]
             if hit: tap(hit[0]["x"], hit[0]["y"])
@@ -909,16 +915,16 @@ def _navigate_once():
             time.sleep(3); continue
         hit = [l for l in d["lines"] if l["text"] == "直播" and l["y"] < 280 and l["x"] < 420]
         if hit:
-            tap(hit[0]["x"], hit[0]["y"]); time.sleep(3); continue
+            tap(hit[0]["x"], hit[0]["y"]); time.sleep(1.5); continue
         hit = [l for l in d["lines"] if l["text"].startswith("直播") and 300 < l["y"] < 520 and l["x"] < 420]
         if hit:
-            tap(hit[0]["x"], hit[0]["y"]); time.sleep(3); continue
+            tap(hit[0]["x"], hit[0]["y"]); time.sleep(1.5); continue
         hit = [l for l in d["lines"] if l["text"] == "关注" and 450 < l["y"] < 650]
         if hit:
-            tap(hit[0]["x"], hit[0]["y"]); time.sleep(3); continue
+            tap(hit[0]["x"], hit[0]["y"]); time.sleep(1.5); continue
         hit = [l for l in d["lines"] if l["text"] == "我" and l["y"] > 1350 and l["x"] > 550]
         if hit:
-            tap(hit[0]["x"], hit[0]["y"]); time.sleep(3); continue
+            tap(hit[0]["x"], hit[0]["y"]); time.sleep(1.5); continue
         if any("你关注的人暂未开播" in t for t in tx):
             return d
         key(4); time.sleep(2)
@@ -977,17 +983,20 @@ def wait_icon(room, wait=30):
     """返回 (hits, d, meta): meta含icon_first_seen_s(首次可见秒数, 供50次样本校准)、
     complete(完整观察且页面稳定, 无图标才可计数)、ui_unresolved(页面未加载完整)。"""
     ensure_screen_awake(room)  # 进房前息屏先唤醒, 防空画面等满窗口误判无图标
-    t0 = time.time(); last_d = None; stable_reads = 0
+    t0 = time.time(); last_d = None; stable_reads = 0; _poll = 0; _poll_ms = []
     while time.time() - t0 < wait:
-        d = ocr_safe()
+        _poll += 1; _pt = time.time(); _full = (_poll == 1 or _poll % 5 == 0)
+        d = ocr_safe() if _full else ocr_region_safe((0, 170, 360, 260))
+        _poll_ms.append(int((time.time() - _pt) * 1000))
         if d is None:
             # 盲点取消(四家P0): 读屏超时不点任何坐标, 等待重试, 状态不明不猜
             alog(room, "等图标", "读屏超时，不盲点，等待重试", t0)
             time.sleep(3); continue
         last_d = d
         if page_stable(d): stable_reads += 1
-        if popup_kind(" ".join(texts(d))):
-            close_popup(room, d); continue
+        if _poll == 1 or _poll % 5 == 0:
+            if popup_kind(" ".join(texts(d))):
+                close_popup(room, d); continue
         # y收窄240-320: 2026-12-15 17:01陈三废返房把时钟17:01(y225)误认倒计时点错丢iPhone轮;
         # 当天303次图标命中302次y264-276, 唯一y225即误认。时钟/时间叠字在y225一带, 不得当福袋图标。
         hits = [l for l in d["lines"] if 280 < l["y"] < 380 and l["x"] < 300 and
@@ -1012,9 +1021,9 @@ def wait_icon(room, wait=30):
             hits = sorted(hits, key=lambda h: 0 if h["x"] > 100 else 1)
             alog(room, "等图标", f"发现{[(h['text'], h['x'], h['y']) for h in hits]}，优先点右图标，图标首次可见{first_seen_s}秒(窗口{wait}秒)", t0,
                  ocr_ms=d.get("ocr_ms"), shot_ms=d.get("shot_ms"),
-                 icon_first_seen_s=first_seen_s, icon_wait_s=wait)
+                 icon_first_seen_s=first_seen_s, icon_wait_s=wait, poll_n=_poll, poll_ms_median=sorted(_poll_ms)[len(_poll_ms)//2] if _poll_ms else None)
             return hits, d, {"icon_first_seen_s": first_seen_s, "complete": True, "ui_unresolved": False}
-        time.sleep(0.5)
+        time.sleep(0.2)
     complete = stable_reads >= 2
     alog(room, "等图标", f"等{wait}秒无福袋图标({'完整观察页面稳定' if complete else '页面未加载完整不计无图标'})",
          t0, icon_wait_s=wait, icon_complete=complete)
@@ -1075,7 +1084,7 @@ def open_panel(room, hit, prefer_slot=None):
         tried.append((cx, cy))
         t0 = time.time()
         tap(cx, cy); method = "tap"  # 去长按(四家P0, 实测长按打开0次), 全部普通点按
-        time.sleep(2); d = ocr(); txt, _ = panel(d)
+        time.sleep(1.2); d = ocr(); txt, _ = panel(d)
         alltxt = " ".join(texts(d))
         if is_live_list(d):
             alog(room, "点图标", f"{method}({cx},{cy})后已回直播列表，停止点图标防进错房", t0,
@@ -1848,13 +1857,13 @@ def browse_one():
         for attempt in range(6):  # 2026-12-15实测: 直播间->列表->关注->我 需3次返回才见首页, 3次不够
             d = ocr(); tx = texts(d); alltxt = " ".join(tx)
             if any(k in alltxt for k in PAY_KEYS):
-                key(4); time.sleep(2); continue
+                key(4); time.sleep(1); continue
             hit = [l for l in d["lines"] if l["text"].strip() == "推荐" and l["y"] < 250]
             if hit and "编辑主页" not in alltxt:
                 tap(hit[0]["x"], hit[0]["y"]); time.sleep(2); break
             hit = [l for l in d["lines"] if l["text"].strip() == "首页" and l["y"] > 1300]
             if hit:
-                tap(hit[0]["x"], hit[0]["y"]); time.sleep(3); continue
+                tap(hit[0]["x"], hit[0]["y"]); time.sleep(1.5); continue
             key(4); time.sleep(2)
         d = ocr(); alltxt = " ".join(texts(d))
         watched = False
@@ -2067,7 +2076,7 @@ def main():
                     try: navigate_to_list()
                     except Exception: pass
                 continue
-            FOCUS_ORDER = ["陈泽", "陈伯", "旭旭宝宝", "彩虹夫妇", "琦儿", "陈三废", "高芋芋"]
+            FOCUS_ORDER = ["陈泽", "陈伯", "旭旭宝宝", "彩虹夫妇", "琦儿", "陈三废", "高芋芋", "秦磊", "国岳", "潮爸老刘", "刘媛媛", "孙铱"]
             def _ord(name):
                 fi = next((i for i, a in enumerate(FOCUS_ORDER) if a in name), 50)
                 ai = next((i for i, a in enumerate(A) if a in name), 99)
