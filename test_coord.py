@@ -33,7 +33,8 @@ assert len(imp) == 1 and imp[0]["shared_from"] == "peer_takeover"
 # 共享发现去重
 p = peer(queue=[{"room": "四火", "prize": "iPhone17", "draw": now + 400}])
 assert coord.import_peer_queue(rk, [{"room": "四火", "draw": now + 405}], p, now) == []
-assert len(coord.import_peer_queue(rk, [], p, now)) == 1
+assert coord.import_peer_queue(rk, [], p, now) == []  # online peer queue is shadow only
+assert len(coord.shadow_peer_queue(p, now)) == 1
 # 查房去重/刷视频错开
 assert coord.peer_recently_checked(rk, "琦儿", peer(recent={"琦儿": now - 30}), now)
 assert not coord.peer_recently_checked(rk, "琦儿", peer(recent={"琦儿": now - 300}), now)
@@ -43,7 +44,7 @@ assert coord.browse_stagger(peer(browse=now + 300), now, now - 1800) is None
 # shared batch imported once only: missed/removed entry must not be re-imported (2026-12-16 tight loop)
 seen = set()
 p = peer(queue=[{"room": "roomA", "prize": "iPhone17", "draw": now + 400}])
-assert len(coord.import_peer_queue(rk, [], p, now, seen=seen)) == 1
+assert len(coord.import_peer_queue(rk, [], p, now, takeover=True, seen=seen)) == 1
 assert coord.import_peer_queue(rk, [], p, now, seen=seen) == []
 assert coord.import_peer_queue(rk, [], p, now + 300, seen=seen) == []
 # 2026-12-17小米返房慢: 未关注共享轮标注+不选, 撞时间认领分工
@@ -51,7 +52,7 @@ assert coord.followed_known(rk, "孙铱17号..", ["陈三废姐弟", "国岳"]) 
 assert coord.followed_known(rk, "国岳17号数...", ["陈三废姐弟", "国岳"]) is True
 assert coord.followed_known(rk, "孙铱", []) is None
 p = peer(queue=[{"room": "孙铱17号..", "prize": "iPhone17", "draw": now + 400}])
-imp = coord.import_peer_queue(rk, [], p, now, followed_rooms=["国岳"])
+imp = coord.import_peer_queue(rk, [], p, now, takeover=True, followed_rooms=["国岳"])
 assert imp[0]["followed_known"] is False
 qs = [{"room": "宜婴", "prize": "iPhone17", "draw": now + 100, "followed_known": False},
       {"room": "孙铱", "prize": "iPhone17", "draw": now + 100, "followed_known": False},
