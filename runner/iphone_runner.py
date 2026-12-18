@@ -456,9 +456,10 @@ def dismiss_crash_popup(d, room="列表页"):
         return False
     if "异常提示" not in d["txt"]:
         return False
-    hit = [l for l in d["lines"] if l["text"].strip() == "取消"]
+    hit = [l for l in d["lines"] if l["text"].strip() == "优化程序"] or \
+          [l for l in d["lines"] if l["text"].strip() == "取消"]
     if hit and frame_fresh(d):
-        alog(room, "闪退弹窗", f"点取消 frame={d.get('frame_id')} hash={d.get('frame_hash')}")
+        alog(room, "闪退弹窗", f"点{hit[0]['text'].strip()}(用户22:19授权优化) frame={d.get('frame_id')} hash={d.get('frame_hash')}")
         wda.tap(hit[0]["x"], hit[0]["y"]); time.sleep(2)
         return True
     alog(room, "闪退弹窗", f"未找到取消/帧过期, 不乱点 文字={d['txt'][:120]}")
