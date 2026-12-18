@@ -61,6 +61,15 @@ def pj_locked():
     except Exception:
         return False
 
+def proxy_running():
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-Command",
+            "(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'tidevice wdaproxy' }).Count"],
+            capture_output=True, text=True, timeout=20)
+        return int((r.stdout or "0").strip().splitlines()[-1]) > 0
+    except Exception:
+        return False
+
 def main():
     proxy = runner = None
     log("watchdog 合并版启动 pid=%d" % os.getpid())
@@ -70,9 +79,9 @@ def main():
             stop = os.path.exists(os.path.join(STATE, "stop"))
             if present and not stop:
                 if not wda_ready() and (proxy is None or proxy.poll() is not None) \
-                        and not pj_locked():
+                        and not pj_locked() and not proxy_running():
                     log("iPhone在线, 拉起WDA代理")
-                    lf = open(os.path.join(BASE, "logs", "wdaproxy.log"), "ab")
+                    lf = open(os.path.join(BASE, "logs", "wdaproxy-watchdog.log"), "ab")
                     proxy = subprocess.Popen(
                         [VENV_PY, "-m", "tidevice", "wdaproxy", "-B", BUNDLE, "--port", "8100"],
                         stdout=lf, stderr=lf)
