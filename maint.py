@@ -55,11 +55,16 @@ def _read_json(path, default=None):
 def runner_pids():
     r = subprocess.run(["powershell", "-NoProfile", "-Command",
                         "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
-                        "Where-Object { $_.CommandLine -match 'runner\\\\runner\\.py' -and "
-                        f"$_.CommandLine -match '{os.path.basename(ROOT)}[\\/]runner' }} | "
-                        "ForEach-Object { $_.ProcessId }"],
+                        "ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }"],
                        capture_output=True, timeout=30)
-    return [int(x) for x in r.stdout.decode(errors="ignore").split() if x.strip().isdigit()]
+    out = []
+    for line in r.stdout.decode(errors="ignore").splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2 and parts[0].isdigit():
+            cmd = parts[1].replace(chr(92), "/").lower()
+            if f"{os.path.basename(ROOT).lower()}/runner/runner.py" in cmd:
+                out.append(int(parts[0]))
+    return out
 
 def log_mtime():
     p = os.path.join(LOGS, f"actions-{datetime.datetime.now():%Y%m%d}.jsonl")
