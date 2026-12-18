@@ -20,7 +20,7 @@ PAY_KEYS = ["立即支付", "放弃支付", "继续支付", "实付", "收银台
             "找亲友帮忙付", "立即抢购", "确定放弃最佳优惠"]
 ABANDON_KEYS = ["放弃支付", "确定放弃", "放弃优惠"]
 PKG = "com.ss.android.ugc.aweme"
-VERSION = "graded-v12-xiaomi-display-restore-20261216"
+VERSION = "graded-v13-xiaomi-quiet-reconnect-20261219"
 import sys as _sys; _sys.path.insert(0, RUNNER_DIR)
 try:
     from device_lock import DeviceLock, read_lock, guard_block, pid_alive
@@ -103,12 +103,31 @@ def heal_channel(ok_adb, ok_bridge, attempt):
     found = iso(); actions = []
     if not ok_adb:
         if attempt >= 2:
-            subprocess.run(["adb", "kill-server"], capture_output=True, timeout=15)
-            subprocess.run(["adb", "start-server"], capture_output=True, timeout=15)
-            actions.append("adb kill/start-server")
-        subprocess.run(["adb", "disconnect", cfg()["device"]], capture_output=True, timeout=15)
-        r = subprocess.run(["adb", "connect", cfg()["device"]], capture_output=True, timeout=15)
-        actions.append("adb reconnect: " + (r.stdout + r.stderr).decode(errors="ignore").strip()[:120])
+            # 双台共用adb server: 另一台在线时kill-server会打断对方
+            # (华为看门狗2026-12-18已修, 小米漏同步; 2026-12-19凌晨小米
+            # 每约12分钟kill一次, 华为紧跟识图502)。只disconnect/connect
+            # 本机; 无其他在线设备才允许kill/start
+            _others = []
+            try:
+                _r = subprocess.run(["adb", "devices"], capture_output=True, timeout=10)
+                for _ln in _r.stdout.decode(errors="ignore").splitlines()[1:]:
+                    _parts = _ln.split()
+                    if len(_parts) >= 2 and _parts[1] == "device" and _parts[0] != cfg()["device"]:
+                        _others.append(_parts[0])
+            except Exception:
+                _others = ["unknown"]
+            if _others:
+                actions.append(f"skip kill-server other_device_online={_others}")
+            else:
+                subprocess.run(["adb", "kill-server"], capture_output=True, timeout=15)
+                subprocess.run(["adb", "start-server"], capture_output=True, timeout=15)
+                actions.append("adb kill/start-server")
+        try:
+            subprocess.run(["adb", "disconnect", cfg()["device"]], capture_output=True, timeout=15)
+            r = subprocess.run(["adb", "connect", cfg()["device"]], capture_output=True, timeout=15)
+            actions.append("adb reconnect: " + (r.stdout + r.stderr).decode(errors="ignore").strip()[:120])
+        except Exception as e:
+            actions.append(f"adb reconnect err:{e}")
     if not ok_bridge:
         r = subprocess.run(["schtasks", "/run", "/tn", "FudaiXiaomiBridge"], capture_output=True, timeout=20)
         actions.append("FudaiBridge task run")
@@ -117,6 +136,29 @@ def heal_channel(ok_adb, ok_bridge, attempt):
     ok = a and b
     alert("channel", 4, found, actions, f"probe adb={a} bridge={b}", escalate=note_result("channel", ok) if not ok else False)
     return ok
+def quiet_reconnect(ok_adb, ok_bridge):
+    """小米没在抽(日志停更且不守房: 已归还停抽, 或还没插电/连WiFi)时
+    通道探活失败不是故障: 只安静重连本机adb/拉bridge等四条件满足,
+    不报L4升级告警, 绝不kill-server(共用adb会打断华为)。
+    2026-12-19凌晨实锤: 旧写法整夜每约70秒一条escalate告警
+    (00:00-05:41共291条), 每约12分钟kill-server一次共29次,
+    华为每次紧跟识图502要重连。真在抽时断线仍走heal_channel告警。"""
+    actions = []
+    if not ok_adb:
+        try:
+            subprocess.run(["adb", "disconnect", cfg()["device"]], capture_output=True, timeout=15)
+            r = subprocess.run(["adb", "connect", cfg()["device"]], capture_output=True, timeout=15)
+            actions.append("adb reconnect: " + (r.stdout + r.stderr).decode(errors="ignore").strip()[:120])
+        except Exception as e:
+            actions.append(f"adb reconnect err:{e}")
+    if not ok_bridge:
+        try:
+            subprocess.run(["schtasks", "/run", "/tn", "FudaiXiaomiBridge"], capture_output=True, timeout=20)
+            actions.append("FudaiXiaomiBridge task run")
+        except Exception as e:
+            actions.append(f"FudaiXiaomiBridge task err:{e}")
+    clog("channel_quiet_reconnect", f"not drawing, quiet probe only actions={actions}")
+    return actions
 def log_age(name):
     try: return time.time() - os.path.getmtime(os.path.join(LOG_DIR, name))
     except Exception: return 1e9
@@ -510,9 +552,11 @@ if __name__ == "__main__":
         else:
             # 通道探活失败时page_review不跑, 停更拉起不能被通道故障挡住
             _t = f"{datetime.datetime.now():%Y%m%d}"
-            if log_age(f"actions-{_t}.jsonl") > 180 and not guarding():
+            _act_age = log_age(f"actions-{_t}.jsonl")
+            _drawing = _act_age <= 180 or guarding()
+            if _act_age > 180 and not guarding():
                 # 走resume_dead_runner统一入口: 维护持锁时等释放再拉, 不许探活失败分支绕锁反复拉起
-                resume_dead_runner(iso(), log_age(f"actions-{_t}.jsonl"), log_age(f"browse-{_t}.jsonl"))
+                resume_dead_runner(iso(), _act_age, log_age(f"browse-{_t}.jsonl"))
                 clog("stale_resume_probe_fail", "probe fail + log stale>180, via resume_dead_runner")
             fails += 1
             _today = f"{datetime.datetime.now():%Y%m%d}"
@@ -525,6 +569,11 @@ if __name__ == "__main__":
             elif fails >= 2 and guarding():
                 clog("heal_deferred_guarding", f"adb={ok_adb} bridge={ok_bridge}; 守房中不重启通道, 开奖后再修")
                 fails = 0
+            elif fails >= 2 and not _drawing:
+                # 没在抽=正常归还/等四条件, 安静重连等插电, 不告警不kill-server
+                try: quiet_reconnect(ok_adb, ok_bridge)
+                except Exception as e: clog("quiet_reconnect_err", str(e))
+                fails = 0; last = None
             elif fails >= 2:
                 heals += 1
                 try: heal_channel(ok_adb, ok_bridge, attempt=heal_attempt_for(heals))
