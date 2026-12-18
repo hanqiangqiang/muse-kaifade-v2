@@ -1205,6 +1205,42 @@ def main():
         if organize_gate(guard=GUARD, pj=load_pj()) == "organize_wait":
             alog("整理阶段", "停抽待命", "整理阶段不巡房, --once-patrol拒绝执行, 恢复时间后自动恢复"); return
         patrol_once(); return
+    if "--test-loop" in sys.argv:
+        # 用户2026-12-19 07:28解除暂停明确要求整理阶段真机测试一轮:
+        # 仅手动测试入口绕organize时段, 不绕stop/守房锁/关注/奖品/付费规则;
+        # 参加一轮并守到开奖后退出, 或到--test-until时刻退出交08:00正式runner。
+        mins = 25
+        for a in sys.argv:
+            if a.startswith("--test-minutes="):
+                try: mins = max(1, min(120, int(a.split("=", 1)[1])))
+                except Exception: pass
+        alog("iPhone", "手动测试启动", f"整理阶段真机测试{mins}分钟, 目标参加一轮核验守到开奖后退出")
+        recover_guard()
+        deadline = time.time() + mins * 60
+        while time.time() < deadline and stats["joined"] < 1:
+            if os.path.exists(os.path.join(STATE_DIR, "stop")):
+                alog("iPhone", "停止", "stop文件存在, 测试退出"); return
+            try:
+                now = time.time()
+                queue[:] = [q for q in queue if q["draw"] > now + 15]
+                q = pick_queue(queue, now, CFG["return_lead_s"])
+                if q is not None:
+                    res = return_to(q)
+                    if res in ("done", "skip") or q["draw"] - time.time() <= 60:
+                        queue.remove(q); save_queue()
+                    else:
+                        q["_claim_retry_at"] = time.time() + 20; save_queue()
+                    continue
+                # 队列有远期轮且巡房无候选时会等15秒; 临近返房时刻不巡远房
+                patrol_once()
+            except Exception as e:
+                alog("iPhone", "测试异常", f"{type(e).__name__}: {e}\n{traceback.format_exc()[-600:]}")
+                if GUARD is not None:
+                    time.sleep(min(20, max(1, GUARD["draw_epoch"] - time.time())))
+                else:
+                    globals()["CANDIDATE"] = None; time.sleep(5)
+        alog("iPhone", "手动测试结束", f"joined={stats['joined']} discovered={stats['discovered']} rounds={stats['rounds']}")
+        return
     if "--readonly" in sys.argv:
         d = read_safe("readonly.jpg")
         alog("iPhone", "只读验证", f"页面={page_kind(d)} 文字={d['txt'][:200] if d else None}")
