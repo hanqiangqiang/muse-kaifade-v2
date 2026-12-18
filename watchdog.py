@@ -49,7 +49,13 @@ def pid_alive(pid):
 def operator_alive():
     try:
         lk = json.load(open(os.path.join(STATE, "operator-lock.json"), encoding="utf-8"))
-        return pid_alive(lk.get("pid") or 0)
+        pid = int(lk.get("pid") or 0)
+        if not pid_alive(pid):
+            return False
+        r = subprocess.run(["powershell", "-NoProfile", "-Command",
+            f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"],
+            capture_output=True, text=True, timeout=20)
+        return "iphone_runner" in (r.stdout or "")
     except Exception:
         return False
 

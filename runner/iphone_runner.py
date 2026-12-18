@@ -147,12 +147,21 @@ def _pid_alive(pid):
         return False
     except Exception:
         return False
+def _pid_is_runner(pid):
+    try:
+        import subprocess
+        r = subprocess.run(["powershell", "-NoProfile", "-Command",
+            f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"],
+            capture_output=True, text=True, timeout=20)
+        return "iphone_runner" in (r.stdout or "")
+    except Exception:
+        return False
 def acquire_operator_lock():
     try:
         old = json.load(open(OP_LOCK, encoding="utf-8"))
     except Exception:
         old = {}
-    if old.get("pid") and int(old["pid"]) != os.getpid() and _pid_alive(old["pid"]):
+    if old.get("pid") and int(old["pid"]) != os.getpid() and _pid_alive(old["pid"]) and _pid_is_runner(old["pid"]):
         print(f"REFUSE second operator: lock held by pid={old.get('pid')} owner={old.get('owner')} since={old.get('since')}", flush=True)
         return False
     _atomic_json(OP_LOCK, {"pid": os.getpid(), "owner": "merged-single-operator",
