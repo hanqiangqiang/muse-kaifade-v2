@@ -355,7 +355,7 @@ class WDAClient:
         self.sid = s.get("sessionId") or s.get("value", {}).get("sessionId")
         try:
             self.call("POST", f"/session/{self.sid}/appium/settings",
-                      {"settings": {"waitForQuiescence": False}}, timeout=10)
+                      {"settings": {"waitForIdleTimeout": 0, "animationCoolOffTimeout": 0}}, timeout=10)
         except Exception:
             pass
         if target != "com.apple.Preferences":
@@ -388,23 +388,25 @@ class WDAClient:
             raise RuntimeError("守房/候选房锁期间禁止拉起应用")
         sid = self.ensure_session()
         r = self.call("POST", f"/session/{sid}/wda/apps/launch",
-                      {"bundleId": bundle}, timeout=20)
+                      {"bundleId": bundle}, timeout=35)
         self.bundle = bundle
         return r
     def tap(self, x, y, dur=80):
-        # 坐标点按走touchAndHold: W3C actions在抖音feed挂死20s+(23:26实测),
-        # touchAndHold 2s成功; 设置页两者皆可。
-        for attempt in range(2):
-            sid = self.ensure_session(allow_create=not nav_forbidden())
-            try:
-                return self.call("POST", f"/session/{sid}/wda/touchAndHold",
-                                 {"x": int(x), "y": int(y),
-                                  "duration": max(0.05, dur / 1000.0)}, timeout=20)
-            except Exception:
-                if nav_forbidden() or attempt == 1:
-                    raise
-                self.sid = None
-                time.sleep(1)
+        # 2026-12-19实测: 抖音内touchAndHold要约21s才返回并成功跳转(07:56关注tab),
+        # 设置页0.7s。旧timeout=20客户端先放弃+弃sid重建会话, WDA仍忙于点按,
+        # 新请求全堵死(status也超时)形成挂死循环。改timeout=45等它完成;
+        # 超时不弃会话不重试, 等status恢复再由上层读屏确认落点。
+        sid = self.ensure_session(allow_create=not nav_forbidden())
+        try:
+            return self.call("POST", f"/session/{sid}/wda/touchAndHold",
+                             {"x": int(x), "y": int(y),
+                              "duration": max(0.05, dur / 1000.0)}, timeout=45)
+        except Exception:
+            for _ in range(6):
+                if self.status():
+                    break
+                time.sleep(5)
+            raise
     def swipe(self, x1, y1, x2, y2, dur=300):
         if nav_forbidden():
             raise RuntimeError("守房锁期间禁止滑动退出")
@@ -413,7 +415,7 @@ class WDAClient:
             return self.call("POST", f"/session/{sid}/wda/dragfromtoforduration",
                              {"fromX": int(x1), "fromY": int(y1),
                               "toX": int(x2), "toY": int(y2),
-                              "duration": max(0.3, dur / 1000.0)}, timeout=15)
+                              "duration": max(0.3, dur / 1000.0)}, timeout=45)
         except Exception:
             steps = [{"type": "pointerMove", "duration": 0, "x": int(x1), "y": int(y1)},
                      {"type": "pointerDown", "button": 0},
