@@ -41,7 +41,13 @@ def iso(): return datetime.datetime.now().astimezone().isoformat(timespec="secon
 def clog(event, detail):
     with open(os.path.join(LOG_DIR, f"channel-{datetime.datetime.now():%Y%m%d}.jsonl"), "a", encoding="utf-8") as f:
         f.write(json.dumps({"ts": iso(), "event": event, "detail": str(detail)[:500], "src": "watchdog"}, ensure_ascii=False) + "\n")
+_last_alert = {}
 def alert(kind, level, found_ts, actions, verify, escalate=False):
+    _k = (kind, str(verify)[:80])
+    if not escalate and time.time() - _last_alert.get(_k, 0) < 600:
+        clog("alert_dedup", f"{kind} {verify} 10分钟内同因去重不重复告警")
+        return None
+    _last_alert[_k] = time.time()
     row = {"ts": iso(), "found_ts": found_ts, "kind": kind, "level": level,
            "actions": actions, "verify": verify, "escalate": escalate, "src": "watchdog"}
     with open(os.path.join(LOG_DIR, f"alerts-{datetime.datetime.now():%Y%m%d}.jsonl"), "a", encoding="utf-8") as f:
@@ -68,6 +74,13 @@ def req(path, data=None, timeout=40):
         headers={"X-Token": token(), "Content-Type": "application/json"})
     with urllib.request.urlopen(r, timeout=timeout) as f:
         b = f.read(); return json.loads(b) if b[:1] == b"{" else b
+def req_safe(path, data=None, timeout=40):
+    # bridge 502/超时接住不崩看门狗(动作是否执行未知, 交读屏核实)
+    try:
+        return req(path, data, timeout=timeout)
+    except Exception as e:
+        clog("action_fail", f"{path} {e}")
+        return {"ok": False, "err": str(e)}
 def adb(*args, timeout=15):
     try:
         r = subprocess.run(["adb", "-s", cfg()["device"]] + list(args), capture_output=True, timeout=timeout)
@@ -99,14 +112,34 @@ def heal_channel(ok_adb, ok_bridge, attempt):
     found = iso(); actions = []
     if not ok_adb:
         if attempt >= 2:
-            subprocess.run(["adb", "kill-server"], capture_output=True, timeout=15)
-            subprocess.run(["adb", "start-server"], capture_output=True, timeout=15)
-            actions.append("adb kill/start-server")
-        subprocess.run(["adb", "disconnect", cfg()["device"]], capture_output=True, timeout=15)
-        r = subprocess.run(["adb", "connect", cfg()["device"]], capture_output=True, timeout=15)
-        actions.append("adb reconnect: " + (r.stdout + r.stderr).decode(errors="ignore").strip()[:120])
+            # 双台共用adb server: 另一台在线时kill-server会打断对方(2026-12-18实锤),
+            # 只disconnect/connect本机; 无其他在线设备才允许kill/start
+            _others = []
+            try:
+                _r = subprocess.run(["adb", "devices"], capture_output=True, timeout=10)
+                for _ln in _r.stdout.decode(errors="ignore").splitlines()[1:]:
+                    _parts = _ln.split()
+                    if len(_parts) >= 2 and _parts[1] == "device" and _parts[0] != cfg()["device"]:
+                        _others.append(_parts[0])
+            except Exception:
+                _others = ["unknown"]
+            if _others:
+                actions.append(f"skip kill-server other_device_online={_others}")
+            else:
+                subprocess.run(["adb", "kill-server"], capture_output=True, timeout=15)
+                subprocess.run(["adb", "start-server"], capture_output=True, timeout=15)
+                actions.append("adb kill/start-server")
+        try:
+            subprocess.run(["adb", "disconnect", cfg()["device"]], capture_output=True, timeout=15)
+            r = subprocess.run(["adb", "connect", cfg()["device"]], capture_output=True, timeout=15)
+            actions.append("adb reconnect: " + (r.stdout + r.stderr).decode(errors="ignore").strip()[:120])
+        except Exception as e:
+            actions.append(f"adb reconnect err:{e}")
     if not ok_bridge:
-        r = subprocess.run(["schtasks", "/run", "/tn", "FudaiBridge"], capture_output=True, timeout=20)
+        try:
+            r = subprocess.run(["schtasks", "/run", "/tn", "FudaiBridge"], capture_output=True, timeout=20)
+        except Exception as e:
+            actions.append(f"FudaiBridge task err:{e}")
         actions.append("FudaiBridge task run")
         time.sleep(5)
     a, b, _ = probe()
@@ -167,12 +200,15 @@ def resume_task(actions):
             try: os.remove(os.path.join(STATE_DIR, name))
             except OSError: pass
         actions.append("stale_stop_cleared_browse_disabled")
-    if os.path.exists(os.path.join(STATE_DIR, "stop")):
-        r = subprocess.run(["schtasks", "/run", "/tn", "FudaiBrowse"], capture_output=True, timeout=20)
-        actions.append("resume FudaiBrowse")
-    else:
-        r = subprocess.run(["schtasks", "/run", "/tn", "FudaiRunner"], capture_output=True, timeout=20)
-        actions.append("resume FudaiRunner")
+    try:
+        if os.path.exists(os.path.join(STATE_DIR, "stop")):
+            r = subprocess.run(["schtasks", "/run", "/tn", "FudaiBrowse"], capture_output=True, timeout=20)
+            actions.append("resume FudaiBrowse")
+        else:
+            r = subprocess.run(["schtasks", "/run", "/tn", "FudaiRunner"], capture_output=True, timeout=20)
+            actions.append("resume FudaiRunner")
+    except Exception as e:
+        actions.append(f"resume task err:{e}")
 def goto_target(actions):
     """Back/tap 首页 until feed or live page. Returns page type."""
     for i in range(4):
@@ -183,9 +219,9 @@ def goto_target(actions):
         tapped = False
         for l in lines:
             if l["text"].strip() == "首页" and l["y"] > 1300:
-                req("/tap", {"x": int(l["x"]), "y": int(l["y"])}); actions.append("tap 首页"); tapped = True; break
+                req_safe("/tap", {"x": int(l["x"]), "y": int(l["y"])}); actions.append("tap 首页"); tapped = True; break
         if not tapped:
-            req("/key", {"code": 4}); actions.append("back key")
+            req_safe("/key", {"code": 4}); actions.append("back key")
         time.sleep(2)
     try: return classify(ocr_page()[2])
     except Exception: return "unknown"
@@ -195,10 +231,10 @@ def handle_payment(found, lines, text):
         tapped = False
         for l in lines:
             if any(k in l["text"] for k in ABANDON_KEYS):
-                req("/tap", {"x": int(l["x"]), "y": int(l["y"])})
+                req_safe("/tap", {"x": int(l["x"]), "y": int(l["y"])})
                 actions.append(f"tap {l['text']} @{l['x']},{l['y']}"); tapped = True; break
         if not tapped:
-            req("/key", {"code": 4}); actions.append("back key (no abandon btn)")
+            req_safe("/key", {"code": 4}); actions.append("back key (no abandon btn)")
         time.sleep(2)
         try: _, lines, text = ocr_page()
         except Exception as e: actions.append(f"verify ocr fail {e}"); break
@@ -210,7 +246,7 @@ def handle_payment(found, lines, text):
           escalate=note_result("payment_page", ok))
     return ok
 def handle_stuck(found, text):
-    actions = ["back key"]; req("/key", {"code": 4}); time.sleep(2)
+    actions = ["back key"]; req_safe("/key", {"code": 4}); time.sleep(2)
     try: page = classify(ocr_page()[2])
     except Exception: page = "unknown"
     if page not in ("feed", "live"):
