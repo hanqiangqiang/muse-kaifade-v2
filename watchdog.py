@@ -4,7 +4,7 @@ USB在线 -> 拉起WDA代理(单实例)+唯一执行器 runner/iphone_runner.py;
 拔掉 -> 停执行器+代理(已参加锁pj落盘保留, 重插恢复守房不导航)。
 两级锁: pj未开奖时不杀/不重启执行器接管(除拔线); 操作者锁活着不重复拉。
 计划任务 FudaiIphoneWatchdog 开机登录自启。"""
-import ctypes, json, os, subprocess, sys, time, urllib.request
+import ctypes, datetime, json, os, subprocess, sys, time, urllib.request
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 VENV_PY = os.path.join(BASE, "venv", "Scripts", "python.exe")
@@ -13,6 +13,22 @@ RUNNER = os.path.join(BASE, "runner", "iphone_runner.py")
 STATE = os.path.join(BASE, "state")
 LOG_F = os.path.join(BASE, "logs", "watchdog.log")
 BUNDLE = "com.facebook.WebDriverAgentRunner.xctrunner.N49YVY4R7Z"
+
+def in_organize_window(now=None):
+    """2026-12-19用户: 03:00-08:00整理阶段不拉起执行器抽奖, 已参加守房(pj锁)除外。"""
+    start, end = 180, 480
+    try:
+        c = json.load(open(os.path.join(BASE, "config.json"), encoding="utf-8"))
+        for key, _d in (("organize_start", 180), ("organize_end", 480)):
+            h, m = str(c.get(key, "")).split(":")
+            if key == "organize_start": start = int(h) * 60 + int(m)
+            else: end = int(h) * 60 + int(m)
+    except Exception:
+        pass
+    if start == end:
+        return False
+    now = now or datetime.datetime.now(); cur = now.hour * 60 + now.minute
+    return start <= cur < end if start < end else (cur >= start or cur < end)
 
 def log(msg):
     os.makedirs(os.path.dirname(LOG_F), exist_ok=True)
@@ -78,12 +94,18 @@ def proxy_running():
 
 def main():
     proxy = runner = None
+    _organize_logged = False
     log("watchdog 合并版启动 pid=%d" % os.getpid())
     while True:
         try:
             present = usb_present()
             stop = os.path.exists(os.path.join(STATE, "stop"))
-            if present and not stop:
+            if present and not stop and in_organize_window() and not pj_locked():
+                if not _organize_logged:
+                    _organize_logged = True
+                    log("整理阶段(03:00-08:00)不拉起执行器抽奖, 已运行执行器自行待命, 08:00自动恢复")
+            elif present and not stop:
+                _organize_logged = False
                 if not wda_ready() and (proxy is None or proxy.poll() is not None) \
                         and not pj_locked() and not proxy_running():
                     log("iPhone在线, 拉起WDA代理")

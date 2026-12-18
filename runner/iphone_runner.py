@@ -30,7 +30,8 @@ FOLLOWED = FOCUS_ORDER + ["孙铱", "四火姐姐", "董先生", "小小101", "�
                           "富牛牛", "郭小胖", "朱瓜瓜", "王一楠", "广东夫妇", "骆王宇",
                           "罗拉密码", "张白鸽", "绽家囤货", "明道18号", "你的闪嫂"]
 CFG = {"mode": "live", "return_lead_s": 180, "join_at_s": 180, "all_prizes": False,
-       "icon_wait_ordinary_s": 30, "icon_wait_focus_s": 32, "icon_wait_trio_s": 42,
+       "icon_wait_ordinary_s": 30, "icon_wait_focus_s": 32, "icon_wait_trio_s": 42, "icon_wait_extend_s": 0,
+       "organize_start": "03:00", "organize_end": "08:00",
        "skip_rooms": ["森觅美学"], "focus_rooms": FOCUS_ORDER, "followed_rooms": FOLLOWED,
        "run_minutes": 10080}
 for _cfgp in (os.path.join(ROOT, "config.json"), os.path.join(RUNNER_DIR, "config.json")):
@@ -48,6 +49,34 @@ def now_dt(): return datetime.datetime.now().astimezone()
 def iso(t=None):
     return datetime.datetime.fromtimestamp(t).astimezone().isoformat(timespec="seconds") if t else now_dt().isoformat(timespec="seconds")
 def day(): return now_dt().strftime("%Y%m%d")
+
+# --- 2026-12-19用户: 凌晨03:00后全部手机停抽进整理阶段, 暂按08:00恢复抽奖 ---
+def _hhmm_min(s, default):
+    try:
+        h, m = str(s).split(":"); return int(h) * 60 + int(m)
+    except Exception:
+        return default
+def in_organize_window(dt=None, cfg=None):
+    cfg = CFG if cfg is None else cfg
+    start = _hhmm_min(cfg.get("organize_start", "03:00"), 180)
+    end = _hhmm_min(cfg.get("organize_end", "08:00"), 480)
+    if start == end:
+        return False
+    dt = dt or now_dt(); cur = dt.hour * 60 + dt.minute
+    return start <= cur < end if start < end else (cur >= start or cur < end)
+def organize_gate(dt=None, cfg=None, guard=None, pj=None, now_epoch=None):
+    """allow=可巡房/参加新轮; guard_finish=整理阶段只守03:00前已参加/可能已参加到开奖不退;
+    organize_wait=整理阶段不巡房/不参加新轮/不返房, 待命到organize_end自动恢复。"""
+    if not in_organize_window(dt, cfg):
+        return "allow"
+    now_epoch = time.time() if now_epoch is None else now_epoch
+    for st in (guard, pj):
+        try:
+            if st and float(st.get("draw_epoch") or 0) > now_epoch:
+                return "guard_finish"
+        except Exception:
+            pass
+    return "organize_wait"
 CODE_VER = hashlib.sha256(open(os.path.abspath(__file__), "rb").read()).hexdigest()[:8]
 
 queue = []
@@ -1173,6 +1202,8 @@ def main():
     if "--brightness" in sys.argv:
         print("brightness_ok", ensure_brightness()); return
     if "--once-patrol" in sys.argv:
+        if organize_gate(guard=GUARD, pj=load_pj()) == "organize_wait":
+            alog("整理阶段", "停抽待命", "整理阶段不巡房, --once-patrol拒绝执行, 恢复时间后自动恢复"); return
         patrol_once(); return
     if "--readonly" in sys.argv:
         d = read_safe("readonly.jpg")
@@ -1180,11 +1211,22 @@ def main():
         return
     recover_guard()
     deadline = time.time() + CFG["run_minutes"] * 60
+    _organize_waiting = False
     while time.time() < deadline:
         try:
             if os.path.exists(os.path.join(STATE_DIR, "stop")):
                 alog("iPhone", "停止", "stop文件存在, 退出")
                 return
+            _og = organize_gate(guard=GUARD, pj=load_pj())
+            if _og == "organize_wait":
+                if not _organize_waiting:
+                    _organize_waiting = True
+                    alog("整理阶段", "停抽待命", f"{CFG.get('organize_start', '03:00')}-{CFG.get('organize_end', '08:00')}不巡房/不参加新轮/不返房, 已参加守房收尾不受影响, {CFG.get('organize_end', '08:00')}自动恢复")
+                queue[:] = [q for q in queue if q["draw"] > time.time() + 15]
+                save_queue(); time.sleep(30); continue
+            if _organize_waiting:
+                _organize_waiting = False
+                alog("整理阶段", "恢复抽奖", "整理阶段结束, 恢复巡房参加")
             now = time.time()
             queue[:] = [q for q in queue if q["draw"] > now + 15]
             q = pick_queue(queue, now, CFG["return_lead_s"])
