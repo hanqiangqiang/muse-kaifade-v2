@@ -477,6 +477,15 @@ def page_kind(d):
         return "panel"
     if "我的关注" in tx and "已关注" in tx:
         return "follow_list"
+    # 设置页(07:07实测卡死: 判unknown无入口循环): Apple ID/飞行模式等设置项
+    if ("Apple" in tx and ("iCloud" in tx or "媒体与购买" in tx)) or \
+       ("飞行模式" in tx and "无线局域网" in tx) or \
+       ("设置" in tx and "通知" in tx and "勿扰模式" in tx):
+        return "settings"
+    # 主屏: 一堆App图标名且无抖音底栏
+    if sum(k in tx for k in ("美团", "淘宝", "钉钉", "企业微信", "高德地图", "微博")) >= 3 \
+       and not any(l["text"] == "首页" and l["y"] > 800 for l in d["lines"]):
+        return "home_screen"
     top_tabs = any(k in tx for k in ("直播", "关注", "推荐")) and \
         any(l["y"] < 100 for l in d["lines"])
     bottom = any(l["text"] in ("首页", "朋友", "消息", "我") and l["y"] > 800 for l in d["lines"])
@@ -525,14 +534,21 @@ def icon_hits(d):
 def goto_follow_feed():
     """到关注页顶部直播中一排。guard期间绝不调用。"""
     if nav_forbidden() or CANDIDATE is not None: return None
+    # 07:07根因: sid已存在时ensure_session直接返回不拉抖音, 手机停设置/主屏循环unknown。
+    # 进导航先明确launch抖音; launch失败则弃旧会话重建(绑设置建会话+launch抖音)。
     try:
-        wda.ensure_session()  # 新建绑抖音会话把抖音拉前台(当前可能在设置等别的App)
-        time.sleep(2)
+        wda.launch(); time.sleep(3)
     except Exception as e:
-        alog("列表页", "回关注页", f"建抖音会话失败 {e}")
-        if recover_wda():
-            try: wda.ensure_session(); time.sleep(2)
-            except Exception as e2: alog("列表页", "回关注页", f"恢复后建会话仍失败 {e2}")
+        alog("列表页", "回关注页", f"拉起抖音失败 {e}, 重建会话")
+        wda.sid = None
+        try:
+            wda.ensure_session(); time.sleep(2)
+        except Exception as e2:
+            alog("列表页", "回关注页", f"重建会话失败 {e2}")
+            if recover_wda():
+                wda.sid = None
+                try: wda.ensure_session(); time.sleep(2)
+                except Exception as e3: alog("列表页", "回关注页", f"恢复后建会话仍失败 {e3}")
     fails = 0
     for attempt in range(8):
         d = read_safe()
@@ -569,9 +585,21 @@ def goto_follow_feed():
         hit = [l for l in d["lines"] if l["text"] == "首页" and l["y"] > 800]
         if hit:
             wda.tap(hit[0]["x"], hit[0]["y"]); time.sleep(1.5); continue
-        alog("列表页", "回关注页", f"页面{kind}无关注/首页入口, 拉起抖音重试 文字={d['txt'][:120]}")
-        try: wda.launch(); time.sleep(3)
-        except Exception: time.sleep(2)
+        # settings/home_screen/unknown: 不在抖音内, 拉起抖音; 连败2次弃旧会话重建
+        alog("列表页", "回关注页", f"页面{kind}不在抖音, 拉起抖音重试 文字={d['txt'][:120]}")
+        try:
+            wda.launch(); time.sleep(3)
+        except Exception as e:
+            alog("列表页", "回关注页", f"拉起抖音异常 {e}, 重建会话")
+            wda.sid = None
+            try: wda.ensure_session(); time.sleep(2)
+            except Exception: time.sleep(2)
+        else:
+            if attempt >= 3 and kind in ("settings", "home_screen"):
+                # launch报成功但页面没变(旧会话失效假成功): 重建会话再拉
+                wda.sid = None
+                try: wda.ensure_session(); time.sleep(2)
+                except Exception: pass
     return None
 
 def list_live_rooms(d):
