@@ -318,8 +318,8 @@ class WDAClient:
         if CANDIDATE is not None and bundle != DOUYIN:
             raise RuntimeError("候选房锁期间禁止切应用")
         s = self.call("POST", "/session", {"capabilities": {"alwaysMatch": {
-            "bundleId": bundle or DOUYIN, "shouldTerminateApp": False,
-            "waitForQuiescence": False}}}, timeout=30)
+            "appium:bundleId": bundle or DOUYIN, "appium:shouldTerminateApp": False,
+            "appium:waitForQuiescence": False}}}, timeout=30)  # 无前缀waitForQuiescence被忽略, 抖音feed建会话挂死(23:21实测5.3s vs 30s超时)
         self.bundle = bundle or DOUYIN
         self.sid = s.get("sessionId") or s.get("value", {}).get("sessionId")
         try: open(r"C:\iphone-wda\session.txt", "w").write(self.sid or "")
