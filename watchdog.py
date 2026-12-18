@@ -1,12 +1,16 @@
 # -*- coding: utf-8 -*-
-"""iPhone11 插上自动操作看门狗: USB 在线 -> 拉起 WDA 代理 + 执行器;
-拔掉 -> 停执行器(已参加锁状态落盘保留, 重插后恢复守房, 不导航退房)."""
-import json, os, subprocess, sys, time, urllib.request
+"""iPhone11 插上自动操作看门狗(合并版 2026-12-18):
+USB在线 -> 拉起WDA代理(单实例)+唯一执行器 runner/iphone_runner.py;
+拔掉 -> 停执行器+代理(已参加锁pj落盘保留, 重插恢复守房不导航)。
+两级锁: pj未开奖时不杀/不重启执行器接管(除拔线); 操作者锁活着不重复拉。
+计划任务 FudaiIphoneWatchdog 开机登录自启。"""
+import ctypes, json, os, subprocess, sys, time, urllib.request
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 VENV_PY = os.path.join(BASE, "venv", "Scripts", "python.exe")
-OCR_PY = r"C:\llm\ocr-test\venv\Scripts\python.exe"
-STATE_F = os.path.join(BASE, "state", "runner-state.json")
+SYS_PY = r"C:\Users\18501\AppData\Local\Programs\Python\Python312\python.exe"
+RUNNER = os.path.join(BASE, "runner", "iphone_runner.py")
+STATE = os.path.join(BASE, "state")
 LOG_F = os.path.join(BASE, "logs", "watchdog.log")
 BUNDLE = "com.facebook.WebDriverAgentRunner.xctrunner.N49YVY4R7Z"
 
@@ -33,46 +37,70 @@ def wda_ready():
     except Exception:
         return False
 
-def locked():
+def pid_alive(pid):
     try:
-        st = json.load(open(STATE_F, encoding="utf-8"))
-        return st.get("state") in ("joined", "maybe_joined", "guard") and \
-            time.time() < float(st.get("draw_at") or 0) + 10
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
+        if h:
+            ctypes.windll.kernel32.CloseHandle(h); return True
+    except Exception:
+        pass
+    return False
+
+def operator_alive():
+    try:
+        lk = json.load(open(os.path.join(STATE, "operator-lock.json"), encoding="utf-8"))
+        return pid_alive(lk.get("pid") or 0)
+    except Exception:
+        return False
+
+def pj_locked():
+    """二级锁: 已参加/状态不明未开奖。"""
+    try:
+        pj = json.load(open(os.path.join(STATE, "possibly_joined.json"), encoding="utf-8"))
+        return pj.get("draw_epoch", 0) > time.time()
     except Exception:
         return False
 
 def main():
     proxy = runner = None
-    log("watchdog 启动")
+    log("watchdog 合并版启动 pid=%d" % os.getpid())
     while True:
-        present = usb_present()
-        if present:
-            if not wda_ready() and (proxy is None or proxy.poll() is not None):
-                log("iPhone 在线, 拉起 WDA 代理")
-                lf = open(os.path.join(BASE, "logs", "wdaproxy.log"), "ab")
-                proxy = subprocess.Popen(
-                    [VENV_PY, "-m", "tidevice", "wdaproxy", "-B", BUNDLE, "--port", "8100"],
-                    stdout=lf, stderr=lf)
-                for _ in range(12):
-                    time.sleep(3)
-                    if wda_ready():
-                        break
-                log("WDA ready=%s" % wda_ready())
-            if wda_ready() and (runner is None or runner.poll() is not None):
-                log("拉起执行器 runner.py")
-                lf = open(os.path.join(BASE, "logs", "runner.log"), "ab")
-                runner = subprocess.Popen([OCR_PY, os.path.join(BASE, "runner.py"), "run"],
-                                          stdout=lf, stderr=lf, cwd=BASE)
-        else:
-            if runner is not None and runner.poll() is None:
-                if locked():
-                    log("手机拔掉但已参加未开奖: 停执行器, 锁状态保留待重插恢复守房")
-                else:
-                    log("手机拔掉, 停执行器")
-                runner.terminate()
-            if proxy is not None and proxy.poll() is None:
-                proxy.terminate()
-            runner = proxy = None
+        try:
+            present = usb_present()
+            stop = os.path.exists(os.path.join(STATE, "stop"))
+            if present and not stop:
+                if not wda_ready() and (proxy is None or proxy.poll() is not None) \
+                        and not pj_locked():
+                    log("iPhone在线, 拉起WDA代理")
+                    lf = open(os.path.join(BASE, "logs", "wdaproxy.log"), "ab")
+                    proxy = subprocess.Popen(
+                        [VENV_PY, "-m", "tidevice", "wdaproxy", "-B", BUNDLE, "--port", "8100"],
+                        stdout=lf, stderr=lf)
+                    for _ in range(15):
+                        time.sleep(3)
+                        if wda_ready():
+                            break
+                    log("WDA ready=%s" % wda_ready())
+                if wda_ready() and (runner is None or runner.poll() is not None):
+                    if operator_alive():
+                        log("操作者锁仍活着, 不重复拉执行器")
+                    else:
+                        log("拉起唯一执行器 runner/iphone_runner.py")
+                        lf = open(os.path.join(BASE, "logs", "runner.log"), "ab")
+                        runner = subprocess.Popen([SYS_PY, RUNNER],
+                                                  stdout=lf, stderr=lf, cwd=BASE)
+            elif not present:
+                if runner is not None and runner.poll() is None:
+                    log("手机拔掉%s, 停执行器" % ("(已参加未开奖, pj锁保留待重插恢复守房)" if pj_locked() else ""))
+                    runner.terminate()
+                if proxy is not None and proxy.poll() is None:
+                    proxy.terminate()
+                runner = proxy = None
+            elif stop and runner is not None and runner.poll() is None and not pj_locked():
+                log("stop文件存在且未守房, 停执行器")
+                runner.terminate(); runner = None
+        except Exception as e:
+            log("watchdog异常 %r" % e)
         time.sleep(10)
 
 if __name__ == "__main__":
