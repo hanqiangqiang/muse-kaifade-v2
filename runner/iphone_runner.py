@@ -147,21 +147,12 @@ def _pid_alive(pid):
         return False
     except Exception:
         return False
-def _pid_is_runner(pid):
-    try:
-        import subprocess
-        r = subprocess.run(["powershell", "-NoProfile", "-Command",
-            f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"],
-            capture_output=True, text=True, timeout=20)
-        return "iphone_runner" in (r.stdout or "")
-    except Exception:
-        return False
 def acquire_operator_lock():
     try:
         old = json.load(open(OP_LOCK, encoding="utf-8"))
     except Exception:
         old = {}
-    if old.get("pid") and int(old["pid"]) != os.getpid() and _pid_alive(old["pid"]) and _pid_is_runner(old["pid"]):
+    if old.get("pid") and int(old["pid"]) != os.getpid() and _pid_alive(old["pid"]):
         print(f"REFUSE second operator: lock held by pid={old.get('pid')} owner={old.get('owner')} since={old.get('since')}", flush=True)
         return False
     _atomic_json(OP_LOCK, {"pid": os.getpid(), "owner": "merged-single-operator",
@@ -324,24 +315,44 @@ class WDAClient:
             return None
         if nav_forbidden():
             raise RuntimeError("守房锁期间禁止新建session(会拉前台退房)")
-        if CANDIDATE is not None and bundle != DOUYIN:
+        if CANDIDATE is not None and (bundle or DOUYIN) != DOUYIN:
             raise RuntimeError("候选房锁期间禁止切应用")
+        # 先绑设置建会话(实测2.5s)+关waitForQuiescence, 再launch目标App;
+        # 直接绑抖音建会话等静止频繁挂死(抖音视频/闪退弹窗), appium:前缀被旧WDA忽略。
+        target = bundle or DOUYIN
         s = self.call("POST", "/session", {"capabilities": {"alwaysMatch": {
-            "appium:bundleId": bundle or DOUYIN, "appium:shouldTerminateApp": False,
-            "appium:waitForQuiescence": False}}}, timeout=25)  # 无前缀waitForQuiescence被忽略, 抖音feed建会话挂死(23:21实测5.3s vs 30s超时)
-        self.bundle = bundle or DOUYIN
+            "bundleId": "com.apple.Preferences", "shouldTerminateApp": False,
+            "waitForQuiescence": False}}}, timeout=18)
         self.sid = s.get("sessionId") or s.get("value", {}).get("sessionId")
         try:
             self.call("POST", f"/session/{self.sid}/appium/settings",
                       {"settings": {"waitForQuiescence": False}}, timeout=10)
         except Exception:
             pass
+        if target != "com.apple.Preferences":
+            self.call("POST", f"/session/{self.sid}/wda/apps/launch",
+                      {"bundleId": target}, timeout=25)
+            time.sleep(2)
+        self.bundle = target
         try: open(r"C:\iphone-wda\session.txt", "w").write(self.sid or "")
         except Exception: pass
         return self.sid
     def screenshot_png(self):
-        d = self.call("GET", "/screenshot", timeout=10)
-        return base64.b64decode(d["value"])
+        # 读屏切tidevice开发者截图(不依赖WDA会话, 23:25实测1.28s);
+        # WDA截图5分钟成功率50%周期挂死, 只作兜底。WDA只管点按。
+        import subprocess
+        out = os.path.join(SHOT_DIR, "tidevice-shot.png")
+        try:
+            r = subprocess.run([os.path.join(ROOT, "venv", "Scripts", "python.exe"),
+                                "-m", "tidevice", "screenshot", out],
+                               capture_output=True, timeout=15)
+            data = open(out, "rb").read()
+            if r.returncode == 0 and len(data) > 10000:
+                return data
+            raise RuntimeError("tidevice screenshot rc=%s size=%s" % (r.returncode, len(data)))
+        except Exception:
+            d = self.call("GET", "/screenshot", timeout=6)
+            return base64.b64decode(d["value"])
     def launch(self, bundle=DOUYIN):
         """闪退回主屏后拉起抖音(非guard/非候选房才可)。"""
         if nav_forbidden() or CANDIDATE is not None:
@@ -359,30 +370,12 @@ class WDAClient:
             try:
                 return self.call("POST", f"/session/{sid}/wda/touchAndHold",
                                  {"x": int(x), "y": int(y),
-                                  "duration": max(0.05, dur / 1000.0)}, timeout=9)
-            except Exception as e:
-                # 超时不重建会话(重建更易挂死); 仅404会话失效才重建重试
-                if nav_forbidden() or attempt == 1 or "404" not in str(e):
+                                  "duration": max(0.05, dur / 1000.0)}, timeout=20)
+            except Exception:
+                if nav_forbidden() or attempt == 1:
                     raise
                 self.sid = None
                 time.sleep(1)
-    def click_label(self, label, ymin=0, ymax=9999):
-        """按无障碍标签点元素(系统弹窗/按钮): 坐标touchAndHold在闪退弹窗上挂死,
-        元素click 1s成功(23:32实测关注按钮)。"""
-        sid = self.ensure_session(allow_create=not nav_forbidden())
-        els = self.call("POST", f"/session/{sid}/elements",
-                        {"using": "predicate string",
-                         "value": f"label == '{label}'"}, timeout=15).get("value", [])
-        for e in els:
-            eid = e.get("ELEMENT") or e.get("element-6066-11e4-a52e-4f735466cecf")
-            try:
-                r = self.call("GET", f"/session/{sid}/element/{eid}/rect", timeout=10).get("value", {})
-            except Exception:
-                continue
-            if ymin <= r.get("y", 0) <= ymax:
-                self.call("POST", f"/session/{sid}/element/{eid}/click", {}, timeout=10)
-                return True
-        return False
     def swipe(self, x1, y1, x2, y2, dur=300):
         if nav_forbidden():
             raise RuntimeError("守房锁期间禁止滑动退出")
@@ -452,18 +445,22 @@ def frame_fresh(d, max_age_s=5.0):
             and d.get("frame_id") == FRAME["id"])
 def dismiss_crash_popup(d, room="列表页"):
     """闪退异常提示: 点取消(不自动点优化程序, 御四家结论/裁决)。返回True已处理。"""
-    if not d or "异常提示" not in d["txt"]:
+    if not d:
+        return False
+    if "电量" in d["txt"] and ("不足" in d["txt"] or "仅剩" in d["txt"]):
+        hit = [l for l in d["lines"] if l["text"].strip() == "关闭"]
+        if hit and frame_fresh(d):
+            alog(room, "低电量弹窗", "点关闭")
+            wda.tap(hit[0]["x"], hit[0]["y"]); time.sleep(1.5)
+            return True
+        return False
+    if "异常提示" not in d["txt"]:
         return False
     hit = [l for l in d["lines"] if l["text"].strip() == "取消"]
     if hit and frame_fresh(d):
-        alog(room, "闪退弹窗", f"点取消(元素click) frame={d.get('frame_id')} hash={d.get('frame_hash')}")
-        try:
-            if wda.click_label("取消"):
-                time.sleep(2); return True
-        except Exception as e:
-            alog(room, "闪退弹窗", f"元素click取消失败 {e}, 不坐标乱点")
-            return False
-        return False
+        alog(room, "闪退弹窗", f"点取消 frame={d.get('frame_id')} hash={d.get('frame_hash')}")
+        wda.tap(hit[0]["x"], hit[0]["y"]); time.sleep(2)
+        return True
     alog(room, "闪退弹窗", f"未找到取消/帧过期, 不乱点 文字={d['txt'][:120]}")
     return False
 def find(d, keys, ymin=0, ymax=9999):
@@ -532,6 +529,9 @@ def goto_follow_feed():
         time.sleep(2)
     except Exception as e:
         alog("列表页", "回关注页", f"建抖音会话失败 {e}")
+        if recover_wda():
+            try: wda.ensure_session(); time.sleep(2)
+            except Exception as e2: alog("列表页", "回关注页", f"恢复后建会话仍失败 {e2}")
     fails = 0
     for attempt in range(8):
         d = read_safe()
@@ -561,20 +561,12 @@ def goto_follow_feed():
             time.sleep(1.5); continue
         # feed/unknown: 先点首页再点关注tab(OCR定位优先, 固定坐标兜底)
         hit = [l for l in d["lines"] if l["text"] == "关注" and l["y"] < 100]
-        if hit or any("关注" in l["text"] and "推荐" in l["text"] and l["y"] < 100 for l in d["lines"]):
-            try:
-                if wda.click_label("关注", ymax=110):
-                    time.sleep(1.5); continue
-            except Exception as e:
-                alog("列表页", "回关注页", f"元素click关注失败 {e}")
-            wda.tap(237, 72); time.sleep(1.5); continue
+        if hit:
+            wda.tap(hit[0]["x"], hit[0]["y"]); time.sleep(1.5); continue
+        if any("关注" in l["text"] and "推荐" in l["text"] and l["y"] < 100 for l in d["lines"]):
+            wda.tap(237, 72); time.sleep(1.5); continue  # 顶部tab被OCR合并成一行, 关注tab实测坐标
         hit = [l for l in d["lines"] if l["text"] == "首页" and l["y"] > 800]
         if hit:
-            try:
-                if wda.click_label("首页", ymin=780):
-                    time.sleep(1.5); continue
-            except Exception:
-                pass
             wda.tap(hit[0]["x"], hit[0]["y"]); time.sleep(1.5); continue
         alog("列表页", "回关注页", f"页面{kind}无关注/首页入口, 拉起抖音重试 文字={d['txt'][:120]}")
         try: wda.launch(); time.sleep(3)
