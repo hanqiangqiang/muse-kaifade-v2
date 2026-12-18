@@ -27,3 +27,21 @@ assert "建不了不让位" in src and "YIELD_SUPPRESS" in src and "让位接管
 assert '"贾乃亮"' in src.split("FOCUS_ORDER")[1][:200]
 assert "qualification_table" in src and "业务告警" in src and "让位60秒后无接管" in src
 print("batch A ok")
+
+# B 页面分类回放
+tree = ast.parse(src); ns = {"re": re, "CFG": {}}
+for _a in ("_ACCESSORY_RE",):
+    _n = next(n for n in tree.body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == _a)
+    exec(compile(ast.Module([_n], []), "runner.py", "exec"), ns)
+for _f in ("ocr_fix", "normalize_prize_text", "is_target_prize", "classify_panel", "panel_pending_tasks"):
+    _n = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == _f)
+    exec(compile(ast.Module([_n], []), "runner.py", "exec"), ns)
+ns["FAN_KEYS"] = ["加入粉丝团", "点亮粉丝团"]; ns["COMMENT_KEYS"] = ["去发表评论", "发送评论"]
+assert ns["classify_panel"]("会员红包 满100钻减20钻 共1份", "", "陈泽") == "discount"
+assert ns["classify_panel"]("满50钻减10钻 送礼", "", "旭旭宝宝") == "discount"
+assert ns["classify_panel"]("超级福袋 福袋奖品 苹果 05:41 18pro 人已参加", "福袋奖品 苹果 05:41 18pro", "陈泽") == "target"
+assert ns["classify_panel"]("福袋奖品 总10000钻石 10个福袋", "福袋奖品 总10000钻石", "旭旭宝宝") == "uncertain"
+assert ns["classify_panel"]("会员红包 参与条件 人已参加", "会员红包", "陈泽") == "uncertain"  # 特殊放行默认关
+assert ns["classify_panel"]("福袋奖品 洗衣液", "福袋奖品 洗衣液", "陈伯") == "nontarget"
+assert ns["panel_pending_tasks"]("加入粉丝团 已达成", ["加入粉丝团 已达成"]) == []
+print("batch B ok")
