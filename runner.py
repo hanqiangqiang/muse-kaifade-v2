@@ -32,6 +32,7 @@ def load_config():
            "device": "192.168.31.219:5555", "bridge": "http://127.0.0.1:8765",
            "return_lead_s": 300, "join_at_s": 180, "icon_wait_s": 30, "all_prizes": False,
            "icon_wait_ordinary_s": 30, "icon_wait_focus_s": 32, "icon_wait_trio_s": 42, "icon_wait_extend_s": 0,
+           "organize_start": "03:00", "organize_end": "08:00",
            "a_rooms": ["刘媛媛", "遥发服装", "国岳", "潮爸老刘", "马帅归来", "野区灌注上", "Gik",
                        "陈伯", "旭旭宝宝", "陈泽", "四火姐姐", "孙坚", "富牛牛", "董先生",
                        "小小101", "贾乃亮", "巴图", "彩虹夫妇", "郭小胖", "陈三废", "朱瓜瓜",
@@ -45,6 +46,34 @@ def load_config():
         pass
     return cfg
 CFG = load_config()
+
+# --- 2026-12-19用户: 凌晨03:00后全部手机停抽进整理阶段, 暂按08:00恢复抽奖 ---
+def _hhmm_min(s, default):
+    try:
+        h, m = str(s).split(":"); return int(h) * 60 + int(m)
+    except Exception:
+        return default
+def in_organize_window(dt=None, cfg=None):
+    cfg = CFG if cfg is None else cfg
+    start = _hhmm_min(cfg.get("organize_start", "03:00"), 180)
+    end = _hhmm_min(cfg.get("organize_end", "08:00"), 480)
+    if start == end:
+        return False
+    dt = dt or now_dt(); cur = dt.hour * 60 + dt.minute
+    return start <= cur < end if start < end else (cur >= start or cur < end)
+def organize_gate(dt=None, cfg=None, guard=None, pj=None, now_epoch=None):
+    """allow=可巡房/参加新轮; guard_finish=整理阶段只守03:00前已参加/可能已参加到开奖不退;
+    organize_wait=整理阶段不巡房/不参加新轮/不返房/不刷视频, 待命到organize_end自动恢复。"""
+    if not in_organize_window(dt, cfg):
+        return "allow"
+    now_epoch = time.time() if now_epoch is None else now_epoch
+    for st in (guard, pj):
+        try:
+            if st and float(st.get("draw_epoch") or 0) > now_epoch:
+                return "guard_finish"
+        except Exception:
+            pass
+    return "organize_wait"
 
 def load_token():
     t = os.environ.get("BRIDGE_TOKEN")
@@ -2396,7 +2425,7 @@ def main():
             return
     elog()
     h = health()
-    eff = {k: CFG.get(k) for k in ("mode", "run_minutes", "max_joins", "all_prizes", "join_at_s", "return_lead_s", "icon_wait_s", "skip_rooms", "focus_rooms", "device", "browse_interval_s")}
+    eff = {k: CFG.get(k) for k in ("mode", "run_minutes", "max_joins", "all_prizes", "join_at_s", "return_lead_s", "icon_wait_s", "skip_rooms", "focus_rooms", "device", "browse_interval_s", "organize_start", "organize_end")}
     eff["icon_wait"] = {"ordinary": CFG.get("icon_wait_ordinary_s", 30), "focus": CFG.get("icon_wait_focus_s", 32), "trio": CFG.get("icon_wait_trio_s", 42), "extend": CFG.get("icon_wait_extend_s", 65)}
     eff["focus_backoff_min"] = {"productive": [5, 10, 20, 30], "zero": [10, 30, 60], "qier_max_per_hour": 1}
     eff["non_target_cooldown_min"] = [15, 30, 45]
@@ -2423,20 +2452,44 @@ def main():
     qualification_table()
     recover_possibly_joined(_status_snapshot)
     deadline = time.time() + CFG.get("run_minutes", 10) * 60
-    # 2026-12-14用户: 全天持续抽, 不再按黄金时段段尾停机
+    # 2026-12-19用户: 03:00-08:00整理阶段停抽待命(见主循环organize_gate), 其余时段持续抽
     stop_file = os.path.join(STATE_DIR, "stop")
+    _organize_waiting = False; _organize_browse_reset = False
     swipes = 0
     last_list_sig = None
     last_trio_scan = 0
     _last_browse = load_last_browse_at()
     next_browse_at = next_browse_time(_last_browse, time.time(), CFG.get("browse_interval_s", 3600))
-    if browse_due(_last_browse, time.time(), CFG.get("browse_interval_s", 3600)):
+    if browse_due(_last_browse, time.time(), CFG.get("browse_interval_s", 3600)) and organize_gate(pj=load_possibly_joined()) != "organize_wait":
         alog("主页推荐", "刷视频", "重启读回上次刷视频已逾期, 安全空档补刷1个(守房/临近队列不打断)")
     try:
         while time.time() < deadline and not os.path.exists(stop_file):
             if DEVICE_LOCK is not None and DEVICE_LOCK.held:
                 DEVICE_LOCK.heartbeat(guard_state=GUARD)
             CFG = load_config()
+            _og = organize_gate(guard=GUARD, pj=load_possibly_joined())
+            if _og == "organize_wait":
+                if not _organize_waiting:
+                    _organize_waiting = True
+                    alog("整理阶段", "停抽待命", f"{CFG.get('organize_start', '03:00')}-{CFG.get('organize_end', '08:00')}不巡房/不参加新轮/不返房/不刷视频, 已参加守房收尾不受影响, {CFG.get('organize_end', '08:00')}自动恢复")
+                    if DEVICE_LOCK is not None and DEVICE_LOCK.held:
+                        DEVICE_LOCK.release()  # 整理查通知/维护可拿锁, 待命不抢手机
+                queue[:] = [q for q in queue if q["draw"] > time.time() + 20]
+                save_queue(); coord_publish("整理阶段待命")
+                time.sleep(30); continue
+            if _organize_waiting:
+                if DEVICE_LOCK is not None and not DEVICE_LOCK.held:
+                    _ok, _reason = DEVICE_LOCK.acquire(wait_s=180)
+                    clog("device_lock", f"整理阶段结束重拿锁 ok={_ok} {_reason}")
+                    if not _ok:
+                        alog("整理阶段", "恢复等待", f"恢复时间已到但设备锁被占({_reason}), 不巡房等锁释放")
+                        time.sleep(30); continue
+                _organize_waiting = False
+                if not _organize_browse_reset and next_browse_at <= time.time():
+                    # 整理阶段不刷视频; 恢复后重新计抽满1小时再刷, 不一开抽先刷
+                    next_browse_at = time.time() + CFG.get("browse_interval_s", 3600)
+                    _organize_browse_reset = True
+                alog("整理阶段", "恢复抽奖", "整理阶段结束, 恢复巡房参加")
             if CFG.get("mode") == "live" and stats["joined"] >= CFG.get("max_joins", 3):
                 alog("汇总", "达到max_joins", f"已参加{stats['joined']}轮，停止验证")
                 break
