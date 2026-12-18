@@ -12,3 +12,4 @@
 
 ## 未入库
 模型文件（gguf 数 GB，C:\llm\models）、参加截图、原始日志/actions、windows-performance-review 私有 zip（63MB 含日志）、runner 未跟踪的 stage-*/deploy_* 暂存脚本（讨论残留，非正式版）、凭据/账号信息。
+- `deployment-20261218-afternoon.md` 15:33停抽合批A-E部署及下午追加记录（本地git提交号/验证/未完）
