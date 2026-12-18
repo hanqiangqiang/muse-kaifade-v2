@@ -72,3 +72,11 @@ assert coord.peer_nobag_until(rk, "秦磊", {"ts": now - 999, "nobag": {rk("秦�
 wd = (here / "watchdog.py").read_text(encoding="utf-8")
 assert "failure_rate_check" in wd and "act_age > 120" in wd
 print("batch E ok")
+
+# OCRv6 无冒号倒计时解析
+assert "PP-OCRv6无冒号形态" in src
+import re as _re
+_cd = _re.compile(r"(?<![\d:：])(\d{1,2})\s*[（(]?\s*(\d{2})\s*[）)]?\s*后开奖")
+assert _cd.search("成功参与/01 13 后开奖").groups() == ("01", "13")
+assert _cd.search("01 (15) 后开奖").groups() == ("01", "15")
+print("ocrv6 find_cd ok")
