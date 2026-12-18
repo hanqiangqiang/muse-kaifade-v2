@@ -4,15 +4,62 @@
 # 双台卡 + 右侧共享「发现未参加」+ 底部今日记录，停更超 3 分钟红字，
 # 每台数据时间分开标，奖品清洗只留奖品名、读不清直说「奖品没读清」。
 # 只读：不操作手机、不改抽奖程序和配置。
-import datetime, json, os, re, threading
+import datetime, hashlib, json, os, re, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = 8770
 TZ = datetime.timezone(datetime.timedelta(hours=8))
-DEVICES = [("huawei", "华为", r"C:\fudai"), ("xiaomi", "小米", r"C:\fudai-xiaomi")]
+DEVICES = [("huawei", "华为", r"C:\fudai"), ("xiaomi", "小米", r"C:\fudai-xiaomi"),
+           ("iphone", "iPhone", r"C:\fudai-iphone")]
 LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "board.log")
 _ACTIONS_CACHE = {}
 _ACTIONS_LOCK = threading.Lock()
+# 参加成功核验截图：同台+同房间+开奖前300秒至开奖后30秒匹配，每图只贴一轮；
+# 核验未确认/状态不明不贴成功图，匹配不上显示暂无截图，不拿别轮/别台图冒充。
+_SHOT_REGISTRY = {}
+_SHOT_ID_RE = re.compile(r"^(huawei|xiaomi|iphone)-\d{8}-\d{6}-[0-9a-f]{8}$")
+# 核验确认的唯一原始证据：action=确认 且 result 以「参加成功 …真实开奖<iso>，」开头
+# （与预处理/云端同口径）。轮次汇总不带 confirmed，不能凭汇总当确认，
+# 对不上确认行的汇总轮记状态不明、不贴成功图。
+_SUCCESS_RE = re.compile(r"^参加成功 .*真实开奖(\S+?)，")
+
+def parse_shot(o, key, root):
+    ts_dt = parse_iso(o.get("ts_start"))
+    if not ts_dt or not o.get("room"):
+        return None
+    m = re.match(r"^(C:\\.+?\.png)\s+\d+字节 有效PNG$", str(o.get("result") or ""))
+    if not m:
+        return None
+    path = m.group(1)
+    prefix = root + r"\shots" + "\\"
+    if not path.lower().startswith(prefix.lower()):
+        return None
+    rest = path[len(prefix):]
+    if not rest or "\\" in rest or "/" in rest or rest in (".", ".."):
+        return None
+    digest = hashlib.sha1(path.encode("utf-8")).hexdigest()[:8]
+    return {"id": "%s-%s-%s" % (key, ts_dt.strftime("%Y%m%d-%H%M%S"), digest),
+            "room": o.get("room"), "ts": o.get("ts_start"), "ts_dt": ts_dt,
+            "path": path}
+
+def match_shot(shots, room, draw_dt, used):
+    if not room or not draw_dt:
+        return None
+    best = None
+    for s in shots or []:
+        if s["room"] != room or s["id"] in used:
+            continue
+        delta = (draw_dt - s["ts_dt"]).total_seconds()
+        if -30 <= delta <= 300 and (best is None or s["ts_dt"] > best["ts_dt"]):
+            best = s
+    return best
+
+def public_shot(s):
+    if not s:
+        return None
+    _SHOT_REGISTRY[s["id"]] = s["path"]
+    return {"id": s["id"], "ts": s["ts"],
+            "tsHms": s["ts_dt"].strftime("%H:%M:%S")}
 
 def log(msg):
     try:
@@ -139,24 +186,48 @@ def parse_iso(s):
     except Exception:
         return None
 
+def xiaomi_run_state(root):
+    """小米运行状态（与云端同口径）：只读 state/display_profile.json。
+
+    四条件满足开抽 desired_profile=draw；拔电/有人用/停抽归还恢复
+    original，reason 写明原因、updated_at 是转换（停抽）时刻。reason
+    括号里的 WiFi 名/前台包名去掉；读不到返回 None，页面写状态未知，
+    不编。没有这份证据时才说「是否拔电没有证据」。"""
+    try:
+        with open(os.path.join(root, "state", "display_profile.json"), "rb") as f:
+            data = json.loads(f.read().decode("utf-8", "replace"))
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    reason = re.sub(r"\([^)]*\)", "", str(data.get("reason") or "")).strip(" :：")
+    return {"profile": data.get("profile") if data.get("profile") in ("draw", "original") else None,
+            "desiredProfile": data.get("desired_profile")
+            if data.get("desired_profile") in ("draw", "original") else None,
+            "pending": bool(data.get("pending")),
+            "reason": reason[:80] or None,
+            "updatedAt": data.get("updated_at") if parse_iso(data.get("updated_at")) else None}
+
 # ---- 读一台手机的本地记录 ----
 def device_board(key, label, root, now):
     dev = {"key": key, "label": label, "hasData": False, "sourceTs": None,
            "sourceHms": None, "fetchedAt": None, "room": None, "doing": None,
            "last": None, "guarding": False, "guard": None, "mode": None,
-           "queue": [], "todayRounds": [], "todayDiscovered": 0,
+           "queue": [], "todayRounds": [], "todayDiscovered": 0, "guardShot": None,
            "todayJoined": 0, "todayJoinedIphone": 0, "todayMissed": 0,
            "todaySource": "actions", "pollError": None, "alive": None,
            "statusAgeSecs": None, "runnerEnded": None,
            "stoppedEvidence": None, "todayComplete": False,
            "actionsError": None, "actionsFetchedAt": None,
-           "todayDiscoveredIsLowerBound": True}
+           "todayDiscoveredIsLowerBound": True, "noRecord": False,
+           "runState": xiaomi_run_state(root) if key == "xiaomi" else None}
     spath = os.path.join(root, "state", "status-now.json")
     try:
         with open(spath, "rb") as f:
             status = json.loads(f.read().decode("utf-8", "replace"))
     except FileNotFoundError:
-        dev["pollError"] = "没有读到%s的状态记录，当前状态未知" % label
+        dev["pollError"] = "%s暂无记录/未开始" % label
+        dev["noRecord"] = True
         status = {}
     except Exception:
         dev["pollError"] = "%s的状态记录读不懂，当前状态未知" % label
@@ -177,14 +248,28 @@ def device_board(key, label, root, now):
         dev["runnerEnded"] = True
         dev["stoppedEvidence"] = "状态记录写明抽奖程序已结束"
     if age is None:
-        dev["pollError"] = "没有读到%s的记录时间，当前状态未知" % label
+        if not dev["noRecord"]:
+            dev["pollError"] = "没有读到%s的记录时间，当前状态未知" % label
     elif age < -180:
         dev["pollError"] = "%s记录时间比现在晚 %d 秒，时钟可能不一致" % (label, -age)
     elif age > 180:
-        dev["pollError"] = (
-            "%s记录停在 %d 秒前，状态写明抽奖程序已结束；是否拔电没有证据" % (label, age)
-            if dev["runnerEnded"] else
-            "%s记录已停更 %d 秒，原因未知；不能据此断定停抽或拔电" % (label, age))
+        rs = dev.get("runState") or {}
+        if rs and rs.get("desiredProfile") != "draw" and rs.get("profile") != "draw":
+            # 有 display_profile 证据：直说暂停原因与停抽时间，不再说没证据。
+            reason = rs.get("reason") or ""
+            base = ("未充电已暂停" if "未充电" in reason else
+                    "有人在用已归还" if "有人在用" in reason else
+                    "不在家里WiFi已暂停" if "不在家里WiFi" in reason else
+                    "已停抽" if "stop" in reason else "已暂停")
+            at_dt = parse_iso(rs.get("updatedAt"))
+            at = at_dt.strftime("%H:%M") if at_dt else None
+            dev["pollError"] = "%s%s%s；记录停在 %d 秒前" % (
+                label, base, ("，%s停抽" % at) if at else "", age)
+        else:
+            dev["pollError"] = (
+                "%s记录停在 %d 秒前，状态写明抽奖程序已结束；是否拔电没有证据" % (label, age)
+                if dev["runnerEnded"] else
+                "%s记录已停更 %d 秒，原因未知；不能据此断定停抽或拔电" % (label, age))
     dev["room"] = clean_room(status.get("room"))
     dev["doing"] = clean_doing(status.get("doing"))
     dev["last"] = clean_note(status.get("last"))
@@ -198,7 +283,8 @@ def device_board(key, label, root, now):
         if ms > int(now.timestamp() * 1000):
             guard = {"room": clean_round_room(guard_raw["room"]),
                      "prize": clean_prize(guard_raw["prize"]),
-                     "drawAtMs": ms, "drawHms": hms_of_ms(ms)}
+                     "drawAtMs": ms, "drawHms": hms_of_ms(ms),
+                     "confirmed": guard_raw.get("confirmed")}
     dev["guarding"] = guard is not None
     dev["guard"] = guard
 
@@ -249,20 +335,20 @@ def device_board(key, label, root, now):
     # 页面每 15 秒刷新时不重复读完整天日志；文件变了才重读。
     today = now.strftime("%Y%m%d")
     apath = os.path.join(root, "logs", "actions-%s.jsonl" % today)
-    rounds, missed = [], 0
+    rounds, missed, shots = [], 0, []
     try:
         st = os.stat(apath)
         cache_key = (apath, st.st_mtime_ns, st.st_size)
         with _ACTIONS_LOCK:
             cached = _ACTIONS_CACHE.get(root)
         if cached and cached[0] == cache_key:
-            rounds, missed = cached[1], cached[2]
+            rounds, missed, shots = cached[1], cached[2], cached[5]
             dev["todayComplete"] = True
             dev["actionsFetchedAt"] = cached[4]
         else:
             with open(apath, "rb") as f:
                 raw = f.read().decode("utf-8", "ignore")
-            seen_round, seen_missed = set(), set()
+            seen_round, seen_missed, seen_shot, confirmed_keys = set(), set(), set(), set()
             for line in raw.splitlines():
                 try:
                     o = json.loads(line)
@@ -284,27 +370,80 @@ def device_board(key, label, root, now):
                     if not d or d.strftime("%Y%m%d") != today:
                         continue
                     rounds.append({"room": clean_round_room(o["room"]),
+                                   "rawRoom": o["room"], "drawAt": o["draw_at"],
                                    "prize": clean_prize(o.get("prize") or ""),
                                    "drawHms": d.strftime("%H:%M:%S"),
+                                   "confirmed": None, "shot": None,
                                    "resultText": result_text(bare_result(o.get("result")))})
+                elif o.get("action") == "参加成功截图":
+                    s = parse_shot(o, key, root)
+                    if s and s["id"] not in seen_shot:
+                        seen_shot.add(s["id"]); shots.append(s)
+                elif o.get("action") == "确认":
+                    m = _SUCCESS_RE.match(str(o.get("result") or ""))
+                    if m and o.get("room"):
+                        confirmed_keys.add((o["room"], m.group(1)))
+            for r in rounds:
+                r["confirmed"] = (r["rawRoom"], r["drawAt"]) in confirmed_keys
             rounds.sort(key=lambda r: r["drawHms"])
+            shots.sort(key=lambda s: s["ts_dt"])
             with _ACTIONS_LOCK:
-                _ACTIONS_CACHE[root] = (cache_key, rounds, missed, today, now.isoformat(timespec="seconds"))
+                _ACTIONS_CACHE[root] = (cache_key, rounds, missed, today,
+                                        now.isoformat(timespec="seconds"), shots)
             dev["todayComplete"] = True
     except Exception:
         # 读日志失败用同日缓存并标不完整；跨日缓存绝不贴今日标签。
         with _ACTIONS_LOCK:
             cached = _ACTIONS_CACHE.get(root)
-        if cached and len(cached) >= 5 and cached[3] == today:
-            rounds, missed = cached[1], cached[2]
+        if cached and len(cached) >= 6 and cached[3] == today:
+            rounds, missed, shots = cached[1], cached[2], cached[5]
             dev["actionsFetchedAt"] = cached[4]
             dev["actionsError"] = "今日记录这次没读到，下面是上次读到的"
-        elif cached and len(cached) >= 5:
+        elif cached and len(cached) >= 6:
             dev["actionsFetchedAt"] = cached[4]
             dev["actionsError"] = "今日记录还没读到；旧统计是 %s 读到的，不是今天的" % cached[4]
         else:
             dev["actionsError"] = "今日记录这次没读到，今日数不完整"
     stats = status.get("stats") or {}
+    # stats 轮次带 confirmed：未确认轮补进今日记录并标状态不明、不贴成功图；
+    # 已有汇总轮次以 stats 的 confirmed 为准。
+    by_key = {(r["rawRoom"], r["drawAt"]): r for r in rounds}
+    for sr in stats.get("rounds") or []:
+        if not isinstance(sr, dict) or not sr.get("room") or not sr.get("draw_at"):
+            continue
+        d = parse_iso(sr["draw_at"])
+        if not d or d.strftime("%Y%m%d") != today:
+            continue
+        k = (sr["room"], sr["draw_at"])
+        if k in by_key:
+            # 任一有确认证据即确认，不让 stats 的未确认盖掉确认行证据。
+            if sr.get("confirmed") is True:
+                by_key[k]["confirmed"] = True
+            elif by_key[k].get("confirmed") is None and sr.get("confirmed") is not None:
+                by_key[k]["confirmed"] = sr["confirmed"]
+            continue
+        r = {"room": clean_round_room(sr["room"]), "rawRoom": sr["room"],
+             "drawAt": sr["draw_at"], "prize": clean_prize(sr.get("prize") or ""),
+             "drawHms": d.strftime("%H:%M:%S"), "confirmed": sr.get("confirmed"),
+             "shot": None,
+             "resultText": result_text(bare_result(sr.get("result")),
+                                       confirmed=sr.get("confirmed") is not False)}
+        rounds.append(r); by_key[k] = r
+    rounds.sort(key=lambda r: r["drawHms"])
+    used_shots = set()
+    for r in rounds:
+        r["shot"] = None
+        if r.get("confirmed") is False:
+            continue
+        s = match_shot(shots, r["rawRoom"], parse_iso(r["drawAt"]), used_shots)
+        if s:
+            used_shots.add(s["id"]); r["shot"] = public_shot(s)
+    if dev.get("guard") and dev["guard"].get("confirmed") is not False:
+        g = dev["guard"]
+        draw_dt = datetime.datetime.fromtimestamp(g["drawAtMs"] / 1000, TZ)
+        # 守房房间名已清洗，按清洗后房名与截图原房名清洗后比对
+        gshots = [dict(s, room=clean_round_room(s["room"])) for s in shots]
+        dev["guardShot"] = public_shot(match_shot(gshots, g["room"], draw_dt, set()))
     dev["todayRounds"] = rounds
     dev["todayJoined"] = len(rounds)
     dev["todayJoinedIphone"] = sum(1 for r in rounds if is_iphone_prize(r["prize"]))
@@ -318,7 +457,8 @@ def device_board(key, label, root, now):
 def board_data():
     now = datetime.datetime.now(TZ)
     devices = [device_board(k, label, root, now) for k, label, root in DEVICES]
-    return {"devices": devices, "fromCache": False, "schemaVersion": 2,
+    # 只加字段不删不改名：改版前已打开的旧页面继续读 /api/board 也能用。
+    return {"devices": devices, "fromCache": False, "schemaVersion": 2, "apiVersion": 2,
             "boardTask": "看板1217",
             "servedAt": now.isoformat(timespec="seconds")}
 
@@ -346,11 +486,36 @@ li+li{border-top:1px solid var(--border)}
 <script>
 "use strict";
 var STALE_MS=3*60*1000;
-var state={view:"overview",scope:"iphone",data:null,error:false,refreshing:false,fetchSeq:0,lastFetchOkAt:null,serverOffsetMs:0};
+var NORMAL_MS=15000,BACKOFF_MS=[5000,10000,20000,30000],FETCH_TIMEOUT_MS=8000;
+var state={view:"overview",scope:"iphone",data:null,error:false,refreshing:false,fetchSeq:0,lastFetchOkAt:null,serverOffsetMs:0,failCount:0,nextFetchAt:null,timerId:null,fallbackShown:false};
 function pad(n){return String(n).padStart(2,"0")}
 function countdownText(ms){var s=Math.max(0,Math.floor(ms/1000)),h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h>0?h+":"+pad(m)+":"+pad(s%60):pad(m)+":"+pad(s%60)}
 function ageText(ms){var s=Math.max(0,Math.floor(ms/1000));if(s<10)return"不到 10 秒";if(s<60)return s+" 秒";var m=Math.floor(s/60);if(m<60)return m+" 分钟";return Math.floor(m/60)+" 小时 "+(m%60)+" 分钟"}
 function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
+function hmsLocal(ms){return new Date(ms).toLocaleTimeString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false})}
+function retryText(){
+  var secs=state.nextFetchAt?Math.max(0,Math.ceil((state.nextFetchAt-Date.now())/1000)):null;
+  return "正在自动重试"+(state.failCount?"（已失败 "+state.failCount+" 次":"")
+    +(secs!=null?(state.failCount?"，":"（")+"下一次约 "+secs+" 秒后":"")
+    +(state.failCount||secs!=null?"）":"");
+}
+function lastOkText(){
+  if(!state.lastFetchOkAt)return "还没有成功读到过数据";
+  return "上次成功读到是 "+hmsLocal(state.lastFetchOkAt)+"，已停更 "+ageText(Date.now()-state.lastFetchOkAt);
+}
+function oldDataText(){
+  var served=state.data&&state.data.servedAt?hmsOfIso(state.data.servedAt):null;
+  return (served?"这份旧数据是 "+served+" 的，":"")+lastOkText();
+}
+function normalizeData(d){
+  if(!d||!Array.isArray(d.devices))return null;
+  d.devices.forEach(function(dev){
+    if(!Array.isArray(dev.queue))dev.queue=[];
+    if(!Array.isArray(dev.todayRounds))dev.todayRounds=[];
+    ["todayJoined","todayJoinedIphone","todayMissed"].forEach(function(k){if(typeof dev[k]!=="number")dev[k]=0});
+  });
+  return d;
+}
 function isIphone(p){var t=String(p||"").replace(/\s+/g,"").toLowerCase();if(/ipad|手机壳|保护壳|保护套|耳机|手环|macbook/.test(t))return false;return t.indexOf("iphone")>=0||/苹果\d/.test(t)||/苹果(duo|air|pro|max)/.test(t)}
 function inScope(p){return state.scope==="all"||isIphone(p)}
 function joinedCount(d){return state.scope==="all"?d.todayJoined:d.todayJoinedIphone}
@@ -433,15 +598,33 @@ function freshness(d,now){
   var stale=valid&&age>STALE_MS,stopped=d.alive===false;
   return{ageMs:age,stale:stale,stopped:stopped,unknown:unknown,alert:stale||stopped||unknown||!d.hasData};
 }
+// 小米运行状态标（与云端同口径）：display_profile 证据为准，未充电/
+// 有人在用/不在家里WiFi 已暂停或已归还+停抽时间；读不到返回 null。
+function runStateLabel(d){
+  if(d.key!=="xiaomi"||!d.runState)return null;
+  var rs=d.runState;
+  if(rs.desiredProfile==="draw"||rs.profile==="draw")return{text:"充电中 · 抽奖中",paused:false};
+  var reason=rs.reason||"";
+  var base=reason.indexOf("未充电")>=0?"未充电已暂停"
+    :reason.indexOf("有人在用")>=0?"有人在用已归还"
+    :reason.indexOf("不在家里WiFi")>=0?"不在家里WiFi已暂停"
+    :reason.indexOf("stop")>=0?"已停抽":"已暂停";
+  var at=rs.updatedAt?hmsOfIso(rs.updatedAt):null;
+  return{text:base+(at?" · "+at.slice(0,5)+"停抽":""),paused:true};
+}
 function staleText(d,now){
   var f=freshness(d,now);
   if(!d.hasData)return d.label+"还没有读到记录，当前状态未知";
   if(f.unknown)return d.label+"记录时间读不懂或明显在未来，当前状态未知";
+  var run=runStateLabel(d);
+  if(run&&run.paused)return d.label+run.text+"；记录停在 "+(d.sourceHms||"—")+"，已 "+ageText(f.ageMs||0)+"没更新";
   var base=d.label+"记录停在 "+(d.sourceHms||"—")+"，已 "+ageText(f.ageMs||0)+"没更新";
   return base+(d.runnerEnded?"；状态写明抽奖程序已结束，是否拔电没有证据":"；原因未知，不能断定停抽或拔电");
 }
 function livePill(d,now){
   var f=freshness(d,now);
+  var run=runStateLabel(d);
+  if(run&&run.paused)return '<span class="pill" style="background:var(--amber-soft);color:var(--amber);flex-shrink:0">'+esc(run.text)+"</span>";
   if(d.runnerEnded||f.stopped||f.stale||f.unknown){
     var t=d.runnerEnded?"程序已结束":f.unknown?"记录时间未知":(f.ageMs!=null?Math.max(0,Math.floor(f.ageMs/60000))+" 分钟没更新":"没在更新");
     return '<span class="pill" style="background:var(--bad-soft);color:var(--bad);flex-shrink:0">'+t+"</span>";
@@ -455,14 +638,14 @@ function sharedSection(rounds,now){
   h+='<div style="display:flex;align-items:center;gap:6px"><h2 class="trunc" style="font-size:14px;font-weight:600">发现未参加</h2>';
   if(rounds.length)h+='<span class="pill" style="background:var(--amber-soft);color:var(--amber);padding:1px 6px">'+rounds.length+"</span>";
   h+="</div>";
-  h+='<p class="trunc" style="margin-top:2px;font-size:11.5px;color:var(--faint)">双台共享'+(state.scope==="iphone"?" · 只看 iPhone":"")+"</p>";
+  h+='<p class="trunc" style="margin-top:2px;font-size:11.5px;color:var(--faint)">三台共享'+(state.scope==="iphone"?" · 只看 iPhone 奖品":"")+"</p>";
   h+='<div id="sharedList" style="margin-top:4px;flex:1;min-height:0">';
   if(rounds.length){
     h+="<ul>";
     rounds.slice(0,visible).forEach(function(r){
       var claimants=r.claimedBy.filter(function(l){return r.joinedBy.indexOf(l)<0});
       var claimText=claimants.length?claimants.join("、")+"认领":(r.joinedBy.length?"等开奖":"未认领");
-      var discText=r.discoveredBy.length>1?"双台都发现":r.discoveredBy.length===1?r.discoveredBy[0]+"发现":"发现来源没记录";
+      var discText=r.discoveredBy.length>1?"多台都发现":r.discoveredBy.length===1?r.discoveredBy[0]+"发现":"发现来源没记录";
       h+='<li style="height:80px;display:flex;flex-direction:column;justify-content:center;overflow:hidden">';
       h+='<p class="trunc" style="font-size:14px;font-weight:600">'+esc(r.room)+"</p>";
       h+='<div style="display:flex;align-items:center;justify-content:space-between;gap:6px">';
@@ -516,9 +699,10 @@ function deviceCard(d,now,single,sharedCount,nextShared){
     if(guard){
       h+='<p class="trunc" style="margin-top:6px;font-size:14px;font-weight:600">'+esc(guard.room)+"</p>";
       h+='<p class="trunc" style="margin-top:2px;font-size:12px;color:var(--dim)">'+esc(guard.prize)+" · "+guard.drawHms+" 开奖</p>";
+      h+='<p style="margin-top:4px;font-size:11.5px;color:var(--dim)">'+(d.guardShot?shotHtml(d.guardShot,guard.confirmed,64)+' 参加核验截图 '+(d.guardShot.tsHms||""):shotHtml(null,guard.confirmed,20))+"</p>";
     }else{
       var msg=outGuard?"参加中的是「"+outGuard.room+"」的"+outGuard.prize+"，不在当前显示范围，点「全部奖品」能看到。"
-        :sharedCount>0?"双台共享发现了还没参加的 "+sharedCount+" 条，在右边列着。"
+        :sharedCount>0?"三台共享发现了还没参加的 "+sharedCount+" 条，在右边列着。"
         :"参加上了会在这里显示倒计时；发现了还没参加的在右边列着。";
       h+='<p style="margin-top:6px;font-size:12px;line-height:1.6;color:var(--dim)">'+esc(msg)+"</p>";
     }
@@ -570,10 +754,14 @@ function deviceCard(d,now,single,sharedCount,nextShared){
   }
   return h+"</section>";
 }
+function shotHtml(shot,confirmed,h){
+  if(shot)return '<a href="/shot?id='+encodeURIComponent(shot.id)+'" target="_blank" rel="noopener" title="参加核验截图 '+esc(shot.tsHms||"")+'"><img src="/shot?id='+encodeURIComponent(shot.id)+'" alt="参加核验截图" style="height:'+h+'px;width:auto;border-radius:4px;border:1px solid var(--border);vertical-align:middle"></a>';
+  return '<span style="flex-shrink:0;font-size:11px;color:var(--faint)">'+(confirmed===false?"状态不明·暂无成功截图":"暂无截图")+'</span>';
+}
 function todaySection(devices,multi){
   if(state.oldDay)devices=[];
   var rows=[];
-  devices.forEach(function(d){d.todayRounds.filter(function(r){return inScope(r.prize)}).forEach(function(r){rows.push({drawHms:r.drawHms,room:r.room,prize:r.prize,resultText:r.resultText,deviceLabel:d.label})})});
+  devices.forEach(function(d){d.todayRounds.filter(function(r){return inScope(r.prize)}).forEach(function(r){rows.push({drawHms:r.drawHms,room:r.room,prize:r.prize,resultText:r.resultText,deviceLabel:d.label,shot:r.shot||null,confirmed:r.confirmed})})});
   rows.sort(function(a,b){return a.drawHms<b.drawHms?1:a.drawHms>b.drawHms?-1:0});
   var cap=todayCap,visible=Math.min(rows.length,cap),hidden=rows.length-visible;
   var joined=devices.reduce(function(s,d){return s+joinedCount(d)},0);
@@ -594,6 +782,7 @@ function todaySection(devices,multi){
       if(multi)h+='<span style="width:28px;flex-shrink:0;color:var(--dim)">'+esc(r.deviceLabel)+"</span>";
       h+='<span class="trunc" style="flex:1;min-width:0;font-weight:500">'+esc(r.room)+"</span>";
       h+='<span class="trunc" style="max-width:76px;flex-shrink:0;color:var(--dim)">'+esc(r.prize)+"</span>";
+      h+=shotHtml(r.shot,r.confirmed,20);
       h+=r.resultText==="中奖了"
         ?'<span class="pill" style="background:var(--good-soft);color:var(--good);padding:1px 6px;flex-shrink:0">中奖了</span>'
         :'<span style="flex-shrink:0;font-weight:500;color:'+(r.resultText.indexOf("等")>=0?"var(--wait)":"var(--dim)")+'">'+esc(r.resultText)+"</span>";
@@ -617,9 +806,27 @@ window.setView=function(v){state.view=v;render()};
 window.setScope=function(v){state.scope=v;render()};
 window.refreshNow=function(){fetchBoard()};
 function render(){
+  try{renderInner();state.fallbackShown=false}
+  catch(e){
+    state.error=true;
+    var app=document.getElementById("app");
+    var msg="页面显示出了问题，"+oldDataText()+"，"+retryText()+"。下面不显示旧记录冒充实时，恢复后会自动显示新数据。";
+    if(state.fallbackShown){var el=document.getElementById("fallbackMsg");if(el)el.textContent=msg;return}
+    state.fallbackShown=true;
+    app.innerHTML='<p id="fallbackMsg" role="alert" style="padding-top:24px;font-size:14px;font-weight:500;line-height:1.6;color:var(--bad)">'+esc(msg)+"</p>"
+      +'<button type="button" onclick="refreshNow()" style="margin-top:12px;height:32px;border:0;border-radius:999px;background:var(--accent);padding:0 16px;font-size:12px;font-weight:600;color:var(--on-accent);cursor:pointer">重新读取</button>';
+  }
+}
+function renderInner(){
   var app=document.getElementById("app"),now=Date.now()+state.serverOffsetMs;
   var data=state.data;
-  if(state.error&&!data){app.innerHTML='<p style="padding-top:24px;font-size:14px;font-weight:500;color:var(--bad)">看板数据没读出来，稍后再试。</p>';return}
+  if(state.error&&!data){
+    app.innerHTML='<p role="alert" style="padding-top:24px;font-size:14px;font-weight:500;line-height:1.6;color:var(--bad)">看板数据没读出来，'
+      +esc(lastOkText())+"，"+esc(retryText())+"，不用一直点，恢复后会自动显示。</p>"
+      +'<button type="button" onclick="refreshNow()" style="margin-top:12px;height:32px;border:0;border-radius:999px;background:var(--accent);padding:0 16px;font-size:12px;font-weight:600;color:var(--on-accent);cursor:pointer">'
+      +(state.refreshing?"正在读…":"重新读取")+"</button>";
+    return;
+  }
   if(!data)return;
   var devices=data.devices||[],multi=devices.length>1;
   var selected=devices.filter(function(d){return d.key===state.view})[0]||null;
@@ -636,7 +843,7 @@ function render(){
   }else{
     h+='<div style="display:flex;align-items:center;gap:8px;padding-top:10px">';
     if(multi)h+=segHtml([{value:"overview",label:"总览"}].concat(devices.map(function(d){return{value:d.key,label:d.label}})),activeView,"setView");
-    h+=segHtml([{value:"iphone",label:"只看iPhone"},{value:"all",label:"全部奖品"}],state.scope,"setScope");
+    h+=segHtml([{value:"iphone",label:"只看 iPhone 奖品"},{value:"all",label:"全部奖品"}],state.scope,"setScope");
     h+="</div>";
     var alerts=devices.filter(function(d){return freshness(d,now).alert});
     var servedDay=data.servedAt?new Date(data.servedAt).toDateString():null;
@@ -644,7 +851,7 @@ function render(){
     if(state.error||alerts.length||state.oldDay){
       h+='<p role="alert" style="margin-top:8px;border-radius:8px;background:var(--bad-soft);padding:6px 8px;font-size:12px;font-weight:600;line-height:1.5;color:var(--bad)">';
       if(state.oldDay)h+="已经换日，下面是昨天的旧记录，不是今天的。";
-      if(state.error)h+="页面没读到新数据"+(state.lastFetchOkAt?"，上次成功是 "+new Date(state.lastFetchOkAt).toLocaleTimeString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false}):"")+"，下面是旧记录。";
+      if(state.error)h+="页面没读到新数据，"+esc(oldDataText())+"，"+esc(retryText())+"，下面是旧记录，不是实时。";
       h+=alerts.map(function(d){return esc(staleText(d,now))}).join("；");
       h+="</p>";
     }
@@ -663,8 +870,8 @@ function render(){
     +'<button type="button" onclick="refreshNow()" style="height:32px;flex-shrink:0;border:0;border-radius:999px;background:var(--accent);padding:0 16px;font-size:12px;font-weight:600;color:var(--on-accent);cursor:pointer">'
     +(state.refreshing?"正在读…":"重新读取")+"</button>"
     +(state.error
-      ?'<p class="trunc" style="font-size:11.5px;font-weight:500;color:var(--bad)">刚才没读到新记录，显示的是上次读到的。</p>'
-      :'<p style="font-size:11.5px;color:var(--faint)">页面每 15 秒自动更新一次 · 家里电脑直读</p>')
+      ?'<p class="trunc" style="font-size:11.5px;font-weight:500;color:var(--bad)">没读到新记录 · '+esc(lastOkText())+" · "+esc(retryText())+"</p>"
+      :'<p style="font-size:11.5px;color:var(--faint)">页面每 15 秒自动更新一次，读不到会自动重试 · 家里电脑直读</p>')
     +"</div></footer>";
   app.innerHTML=h;
   var sl=document.getElementById("sharedList"),tl=document.getElementById("todayList");
@@ -673,35 +880,59 @@ function render(){
   if(tl){var c2=Math.min(6,Math.max(3,Math.floor(tl.clientHeight/24)));if(c2!==todayCap){todayCap=c2;changed=true}}
   if(changed)render();
 }
+function scheduleFetch(delay){
+  if(state.timerId)clearTimeout(state.timerId);
+  state.nextFetchAt=Date.now()+delay;
+  state.timerId=setTimeout(function(){state.timerId=null;state.nextFetchAt=null;fetchBoard()},delay);
+}
 function fetchBoard(){
   if(state.refreshing)return;
+  if(state.timerId){clearTimeout(state.timerId);state.timerId=null;state.nextFetchAt=null}
   state.refreshing=true;
   var seq=++state.fetchSeq;
   var ctrl=("AbortController" in window)?new AbortController():null;
-  var timer=ctrl?setTimeout(function(){ctrl.abort()},8000):null;
-  fetch("/api/board",{cache:"no-store",signal:ctrl?ctrl.signal:undefined}).then(function(r){
+  var timer=ctrl?setTimeout(function(){ctrl.abort()},FETCH_TIMEOUT_MS):null;
+  var req=fetch("/api/board",{cache:"no-store",signal:ctrl?ctrl.signal:undefined}).then(function(r){
     if(!r.ok)throw new Error(r.status);
     return r.json();
-  }).then(function(d){
+  });
+  // 没有 AbortController 的旧浏览器也要超时放行，不能让 refreshing 永远卡住、后续重试全被挡。
+  var timed=new Promise(function(resolve,reject){
+    setTimeout(function(){reject(new Error("timeout"))},FETCH_TIMEOUT_MS+2000);
+    req.then(resolve,reject);
+  });
+  timed.then(function(d){
     if(seq!==state.fetchSeq)return;
+    d=normalizeData(d);
+    if(!d)throw new Error("bad-data");
     if(d.servedAt)state.serverOffsetMs=new Date(d.servedAt).getTime()-Date.now();
-    state.data=d;state.error=false;state.refreshing=false;state.lastFetchOkAt=Date.now();render();
+    state.data=d;state.error=false;state.failCount=0;state.refreshing=false;state.lastFetchOkAt=Date.now();
+    scheduleFetch(NORMAL_MS);render();
   }).catch(function(){
     if(seq!==state.fetchSeq)return;
-    state.error=true;state.refreshing=false;render();
+    state.error=true;state.failCount+=1;state.refreshing=false;
+    scheduleFetch(BACKOFF_MS[Math.min(state.failCount-1,BACKOFF_MS.length-1)]);
+    render();
   }).then(function(){if(timer)clearTimeout(timer)});
 }
+function fetchIfDue(){
+  if(state.refreshing)return;
+  if(state.error||!state.lastFetchOkAt||Date.now()-state.lastFetchOkAt>=NORMAL_MS)fetchBoard();
+}
 fetchBoard();
-setInterval(fetchBoard,15000);
 setInterval(render,1000);
-window.addEventListener("online",fetchBoard);
-document.addEventListener("visibilitychange",function(){if(!document.hidden)fetchBoard()});
+window.addEventListener("online",fetchIfDue);
+document.addEventListener("visibilitychange",function(){if(!document.hidden)fetchIfDue()});
 </script></body></html>
 """
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path.startswith("/api/board"):
+        # 旧页面请求兼容：/api/board 带任何查询参数（?v=旧版本号等）都返回同一份数据；
+        # /api/board.json 是同一接口的别名。路径判断只看路径部分，不被参数干扰。
+        from urllib.parse import urlparse
+        req_path = urlparse(self.path).path
+        if req_path.startswith("/api/board"):
             try:
                 body = json.dumps(board_data(), ensure_ascii=False).encode("utf-8")
                 self.send_response(200)
@@ -713,14 +944,31 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 log("api error: %r" % (e,))
                 self.send_error(500)
-        elif self.path.startswith("/healthz"):
+        elif req_path.startswith("/shot"):
+            from urllib.parse import urlparse, parse_qs
+            q = parse_qs(urlparse(self.path).query)
+            sid = (q.get("id") or [""])[0]
+            path = _SHOT_REGISTRY.get(sid) if _SHOT_ID_RE.match(sid or "") else None
+            roots = [r + r"\shots" + "\\" for _k, _l, r in DEVICES]
+            if not path or not any(path.lower().startswith(x.lower()) for x in roots) \
+                    or not os.path.isfile(path):
+                self.send_error(404); return
+            with open(path, "rb") as f:
+                body = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Cache-Control", "private, max-age=300")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif req_path.startswith("/healthz"):
             body = ("ok " + datetime.datetime.now(TZ).isoformat(timespec="seconds")).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
-        elif self.path == "/" or self.path.startswith("/?"):
+        elif req_path == "/":
             body = PAGE.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
