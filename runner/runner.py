@@ -545,14 +545,39 @@ def queued_target_after(qs, room, now, secs, lead=300):
              and 0 < q["draw"] - now <= lead and q["draw"] - (now + secs) > 90]
     return min(cands, key=lambda q: q["draw"]) if cands else None
 _ACCESSORY_RE = re.compile(r"(?:iPhone|iPad|MacBook|华为|小米|苹果|红米|Redmi|OPPO|vivo|三星|Samsung|荣耀|一加|OnePlus|真我|realme)[^，。；]{0,24}?(?:手机壳|保护壳|保护套|耳机|手环|充电器|数据线|钢化膜|支架|表带)", re.I)  # 先判物品类别(Codex五轮: iPhone17ProMax手机壳/iPad保护壳/小米手环曾进参加)
+def normalize_prize_text(txt):
+    """型号被倒计时拆开拼回: 苹果 05:41 18pro -> 苹果18pro (2026-12-17陈泽两轮漏因)。"""
+    t = ocr_fix(txt or "")
+    t = re.sub(r"苹果\s*\d{1,2}[:：]\d{2}\s*(1[678]|Duo|Pro)", r"苹果\1", t, flags=re.I)
+    t = re.sub(r"(iPhone)\s*\d{1,2}[:：]\d{2}\s*(1[678])", r"\1\2", t, flags=re.I)
+    return t
+def classify_panel(txt, seg="", room=None):
+    """页面类型分类(2026-12-18 B批): discount=折扣会员/满减页不参加不入队不冷却;
+    target=真福袋目标; nontarget=明确非目标; uncertain=不确定有限重读不冷却。
+    真会员特殊放行默认关(CFG member_special_allow), 无样本宁漏不错。"""
+    t = normalize_prize_text(txt or ""); sg = normalize_prize_text(seg or "")
+    has_bag = any(k in t for k in ("福袋奖品", "超级福袋", "人已参加", "参与条件", "一键发表评论", "去发表评论"))
+    discount = bool(re.search(r"满\s*\d+\s*钻\s*减\s*\d+\s*钻", t)
+                    or ("会员红包" in t and re.search(r"[Vv]?满\s*\d+|减\s*\d+\s*钻", t))
+                    or ("共1份" in t and not has_bag))
+    if discount and not has_bag:
+        return "discount"
+    if is_target_prize(sg, room, t):
+        return "target"
+    if "福袋奖品" in t and sg.strip():
+        # 奖品段明确读到且无目标型号: 明确非目标(配件/洗衣液等)
+        if re.search(r"手机壳|保护壳|耳机|洗衣|拍立得|凝珠|平板|iPad|MacBook|iPhone|苹果|红米|Redmi", sg, re.I):
+            return "nontarget"
+        return "uncertain"
+    return "uncertain"
 def is_target_prize(seg, room=None, txt=""):
     """奖品段是否手机/iPad/MacBook(Codex四轮): 配件段先剥掉再判
     (iPhone17手机壳/华为耳机曾进参加); 陈泽/旭旭宝宝会员红包=iPhone
     只认会员红包标记, 不整房放行(陈伯房洗衣液曾进参加)。"""
-    clean = _ACCESSORY_RE.sub("", seg or "")
+    clean = _ACCESSORY_RE.sub("", normalize_prize_text(seg or ""))
     if re.search(r"iPhone|iPad|平板|MacBook|苹果\s*(?:1[678]|Duo)|红米|Redmi|(?:小米|华为|荣耀|OPPO|vivo|三星|Samsung|一加|OnePlus|真我|realme)\s*\d|手机(?!壳)", clean, re.I):  # 品牌不能单独当手机(Codex五轮)
         return True
-    if room and any(x in str(room) for x in ("陈泽", "旭旭宝宝")) \
+    if CFG.get("member_special_allow") and room and any(x in str(room) for x in ("陈泽", "旭旭宝宝")) \
        and "会员红包" in (txt or seg or "") \
        and not re.search(r"手机壳|保护壳|保护套|耳机|手环|洗衣液|洗衣凝珠|拍立得", seg or ""):
         return True
@@ -1315,7 +1340,7 @@ def find_cd(d):
     return None  # 只认“MM:SS后开奖/倒计时”，其余数字一律不当倒计时
 
 def prize_of(txt):
-    txt = ocr_fix(txt)
+    txt = normalize_prize_text(txt) if "normalize_prize_text" in globals() else ocr_fix(txt)
     m = re.search(r"(iPhone\s*\d*\s*(?:Pro|Max)?|iPad[^\s]*|MacBook[^\s]*|苹果\s*(?:Duo|1[678])[^\s]*)", txt, re.I)
     return m.group(1) if m else txt[:40]
 
@@ -1381,8 +1406,8 @@ def panel_pending_tasks(panel_txt, line_texts):
     已达成个数少于任务个数时保守记待办, 靠clicked_kinds只补没点过的那种。"""
     txt = panel_txt or ""
     tasks = []
-    if any(any(k in t for k in FAN_KEYS) for t in line_texts): tasks.append("fan")
-    if any(any(k in t for k in COMMENT_KEYS) for t in line_texts): tasks.append("comment")
+    if any(any(k in t for k in FAN_KEYS) and "已达成" not in t for t in line_texts): tasks.append("fan")
+    if any(any(k in t for k in COMMENT_KEYS) and "已达成" not in t for t in line_texts): tasks.append("comment")
     if "fan" in tasks and any(k in txt for k in ("已加入粉丝团", "已点亮", "粉丝团任务已完成")):
         tasks.remove("fan")
     if tasks and txt.count("已达成") >= len(tasks):
@@ -1762,7 +1787,7 @@ def stay_unknown(room, prize, max_s=1800):
             alog(room, "守房/开奖", f"弹窗含中奖字样需核实：{txt[:160]}", t0, prize=prize)
             return "弹窗含中奖字样需核实"
 
-def handle_panel(room, d, _retry=0):
+def handle_panel(room, d, _retry=0, expected=None):
     if not is_followed(room):  # 参加函数入口守名单, 仿冒/未关注不进参加(Codex三轮)
         alog(room, "跳过", "本账号未关注, 只抽已关注, 面板不参加"); return "skip"
     t0 = time.time(); txt, _ = panel(d); secs = find_cd(d)
@@ -1784,14 +1809,22 @@ def handle_panel(room, d, _retry=0):
                                      "join_remaining": None, "result": res, "confirmed": False})
             return "joined"
         return "already"
-    is_target = is_target_prize(seg, room, txt)
+    _kind = classify_panel(txt, seg, room)
+    if _kind == "discount":
+        alog(room, "跳过", "页面分类=折扣会员/满减页, 不参加不入队不点送礼/粉丝团, 不冷却")
+        return "skip"
+    if expected and secs and expected.get("draw", 0) > time.time() + 20 \
+       and abs((time.time() + secs) - expected["draw"]) > 90:
+        alog(room, "返房", f"返房绑定核对: 面板开奖{iso(time.time()+secs)}与队列原轮{iso(expected['draw'])}差>90秒, 不同轮不复用认领, 保留原轮重试")
+        return "retry_queue"
+    is_target = (_kind == "target")
     if is_target:
         record_target_prize(room, prize)
     if not CFG.get("all_prizes") and not is_target:
         if False:  # 整房放行已删(Codex四轮): 会员红包只在is_target_prize认标记, 陈伯洗衣液等非目标照常跳过
             pass
-        elif "福袋奖品" not in txt and secs is None:
-            alog(room, "跳过", "奖品段未明确读到(识图不确定), 不启动非目标冷却"); return "fail"
+        elif _kind == "uncertain":
+            alog(room, "跳过", "页面分类=不确定(奖品未明确/总钻石无型号), 不参加不启动非目标冷却"); return "fail"
         else:
             qt = queued_target_after(queue, room, time.time(), secs, CFG["return_lead_s"]) if _retry == 0 else None
             if qt:
@@ -1820,7 +1853,7 @@ def handle_panel(room, d, _retry=0):
         if any(room_key(q.get("room","")) == room_key(room) and q.get("prize") == prize and abs(q["draw"] - (time.time() + secs)) < 90 for q in queue):
             alog(room, "查房发现", f"{prize} 与队列同房同奖品同批次，去重")
             return "queued"
-        queue.append({"room": room, "prize": prize, "draw": time.time() + secs, "found_at": iso()})
+        queue.append({"room": room, "prize": prize, "draw": time.time() + secs, "found_at": iso(), "page_kind": _kind})
         queue.sort(key=lambda q: q["draw"]); save_queue()
         alog(room, "查房发现", f"{prize} 真实开奖{drawt}（剩余{secs}秒>{CFG['return_lead_s']}）记队列离开",
              countdown_s=secs, prize=prize, draw_at=drawt)
@@ -1829,7 +1862,7 @@ def handle_panel(room, d, _retry=0):
         alog(room, "查房发现", f"[只读]{prize} 剩余{secs}秒真实开奖{drawt}，只读模式不参加",
              countdown_s=secs, prize=prize, draw_at=drawt)
         if not any(room_key(q.get("room","")) == room_key(room) and q.get("prize") == prize and abs(q["draw"] - (time.time() + secs)) < 90 for q in queue):
-            queue.append({"room": room, "prize": prize, "draw": time.time() + secs, "found_at": iso()})
+            queue.append({"room": room, "prize": prize, "draw": time.time() + secs, "found_at": iso(), "page_kind": _kind})
             queue.sort(key=lambda q: q["draw"]); save_queue()
         return "readonly"
     _allow_double = [False]
@@ -1908,7 +1941,7 @@ def icon_wait_for(room):
     if is_focus(room): return int(CFG.get("icon_wait_focus_s", 32))
     return int(CFG.get("icon_wait_ordinary_s", 30))
 
-def check_room(room, ax, ay, claimed=False):
+def check_room(room, ax, ay, claimed=False, expected=None):
     # 所有进房入口先扫描认领(P0-4); return_to已参加认领时claimed=True不重复拦
     if COORD is not None and not claimed and hasattr(COORD, "try_scan_claim"):
         _within = 120 if is_focus(room) else 300
@@ -1942,7 +1975,7 @@ def check_room(room, ax, ay, claimed=False):
             recover_app(room); navigate_to_list(); return "panelfail"
         exit_room(room); return "panelfail"
     panelfail_streak[0] = 0
-    r = handle_panel(room, d)
+    r = handle_panel(room, d, expected=expected)
     coord_publish("守房变化" if r == "joined" else "查房结束", force=True)
     if r == "joined":
         # 开奖后退房前读下一轮真实倒计时记队列(2026-12-17孙铱下一轮没记录教训):
@@ -2075,7 +2108,7 @@ def return_to(q):
     if q["draw"] - time.time() < 35:
         alog(room, "返房", f"剩余{int(q['draw']-time.time())}秒太紧，仍尝试进房")
     for attempt in range(2):
-        r = check_room(room, coords[0], coords[1], claimed=True)
+        r = check_room(room, coords[0], coords[1], claimed=True, expected=q)
         remaining = q["draw"] - time.time()
         if r not in ("nobag", "ui_unresolved", "retry_queue"):
             # 读到别的批次被跳过/面板失败但队列目标轮还远: 保留条目重返一次, 不许吃掉
