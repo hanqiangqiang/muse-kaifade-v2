@@ -2603,9 +2603,9 @@ def main():
                     wait_s = patrol_plan([q["draw"] for q in queue], time.time(), CFG["return_lead_s"])[1]
                     time.sleep(wait_s + 1); swipes = 0
                     navigate_to_list(); continue
-                alog("列表页", "查房", "无新房间，回顶部等30秒刷新")
+                alog("列表页", "查房", "无新房间，回顶部等15秒刷新巡房")
                 scroll_to_top()
-                time.sleep(27); navigate_to_list(); swipes = 0; continue
+                time.sleep(12); navigate_to_list(); swipes = 0; continue
             name, ax, ay = cand
             visited_at[room_key(name)] = time.time()
             try:
