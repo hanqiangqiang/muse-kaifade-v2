@@ -30,6 +30,28 @@ try:
     import display_profile
 except Exception:
     display_profile = None
+# --- 2026-12-19用户: 03:00-08:00整理阶段watchdog不拉起抽奖/不读屏/不修通道, 守房收尾除外 ---
+def _hhmm_min(s, default):
+    try:
+        h, m = str(s).split(":"); return int(h) * 60 + int(m)
+    except Exception:
+        return default
+def in_organize_window(now=None):
+    c = cfg()
+    start = _hhmm_min(c.get("organize_start", "03:00"), 180)
+    end = _hhmm_min(c.get("organize_end", "08:00"), 480)
+    if start == end:
+        return False
+    now = now or datetime.datetime.now(); cur = now.hour * 60 + now.minute
+    return start <= cur < end if start < end else (cur >= start or cur < end)
+def _pj_future():
+    try:
+        pj = json.load(open(os.path.join(STATE_DIR, "possibly_joined.json"), encoding="utf-8"))
+        return float(pj.get("draw_epoch") or 0) > time.time()
+    except Exception:
+        return False
+def organize_blocks_resume():
+    return in_organize_window() and not guarding() and not _pj_future()
 def in_active_window(now=None, browse_age_s=None, guard=False):
     """Active = golden drawing window (08:00-15:00, 20:00-01:30),
     browse session (browse log advanced within 10 min), or guarding a
@@ -38,9 +60,9 @@ def in_active_window(now=None, browse_age_s=None, guard=False):
     03:04 forced Douyin relaunch during result check)."""
     if guard: return True
     now = now or datetime.datetime.now()
-    return True  # 2026-12-14用户: 全天持续抽, 全时段活跃
-    if browse_age_s is not None and browse_age_s < 600: return True
-    return False
+    if in_organize_window(now) and not _pj_future():
+        return False  # 2026-12-19整理阶段: 不读屏/不拉起/不修通道, 已参加守房收尾除外
+    return True  # 其余时段持续抽, 全时段活跃
 def iso(): return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 def clog(event, detail):
     with open(os.path.join(LOG_DIR, f"channel-{datetime.datetime.now():%Y%m%d}.jsonl"), "a", encoding="utf-8") as f:
@@ -272,7 +294,9 @@ def maybe_restore_original():
         _restore()
 
 def resume_task(actions):
-    """返回True=已拉起程序; False=四条件不满足正常归还不启动(不是故障)。"""
+    """返回True=已拉起程序; False=四条件不满足/整理阶段正常不启动(不是故障)。"""
+    if organize_blocks_resume():
+        actions.append("organize_window_no_resume"); return False
     if not adb_device_ok():
         actions.append("xiaomi_gate_not_met_no_start")
         return False
@@ -416,6 +440,9 @@ def resume_dead_runner(found, act_age, brw_age, wait_cap_s=200):
     2026-12-15 10:35实测: 队列临近开奖时维护锁被拒, 死掉的runner没人拉起,
     队列轮次过期。拉起runner正是救队列, 不能被守房/临近开奖保护挡住;
     守房中(page_review已提前返回)不走这里。返回True=已处理。"""
+    if organize_blocks_resume():
+        clog("organize_window_no_resume", "整理阶段runner停抽待命/未运行属正常, 不拉起抽奖, 恢复时间后自动恢复")
+        return True
     try:
         lk = read_lock() if DeviceLock is not None else None
     except Exception:

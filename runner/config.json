@@ -41,5 +41,7 @@
  "icon_wait_ordinary_s": 30,
  "icon_wait_focus_s": 32,
  "icon_wait_trio_s": 42,
- "icon_wait_extend_s": 0
+ "icon_wait_extend_s": 0,
+ "organize_start": "03:00",
+ "organize_end": "08:00"
 }
