@@ -356,6 +356,23 @@ class WDAClient:
                     raise
                 self.sid = None
                 time.sleep(1)
+    def click_label(self, label, ymin=0, ymax=9999):
+        """按无障碍标签点元素(系统弹窗/按钮): 坐标touchAndHold在闪退弹窗上挂死,
+        元素click 1s成功(23:32实测关注按钮)。"""
+        sid = self.ensure_session(allow_create=not nav_forbidden())
+        els = self.call("POST", f"/session/{sid}/elements",
+                        {"using": "predicate string",
+                         "value": f"label == '{label}'"}, timeout=15).get("value", [])
+        for e in els:
+            eid = e.get("ELEMENT") or e.get("element-6066-11e4-a52e-4f735466cecf")
+            try:
+                r = self.call("GET", f"/session/{sid}/element/{eid}/rect", timeout=10).get("value", {})
+            except Exception:
+                continue
+            if ymin <= r.get("y", 0) <= ymax:
+                self.call("POST", f"/session/{sid}/element/{eid}/click", {}, timeout=20)
+                return True
+        return False
     def swipe(self, x1, y1, x2, y2, dur=300):
         if nav_forbidden():
             raise RuntimeError("守房锁期间禁止滑动退出")
@@ -429,9 +446,14 @@ def dismiss_crash_popup(d, room="列表页"):
         return False
     hit = [l for l in d["lines"] if l["text"].strip() == "取消"]
     if hit and frame_fresh(d):
-        alog(room, "闪退弹窗", f"点取消 frame={d.get('frame_id')} hash={d.get('frame_hash')}")
-        wda.tap(hit[0]["x"], hit[0]["y"]); time.sleep(2)
-        return True
+        alog(room, "闪退弹窗", f"点取消(元素click) frame={d.get('frame_id')} hash={d.get('frame_hash')}")
+        try:
+            if wda.click_label("取消"):
+                time.sleep(2); return True
+        except Exception as e:
+            alog(room, "闪退弹窗", f"元素click取消失败 {e}, 不坐标乱点")
+            return False
+        return False
     alog(room, "闪退弹窗", f"未找到取消/帧过期, 不乱点 文字={d['txt'][:120]}")
     return False
 def find(d, keys, ymin=0, ymax=9999):
