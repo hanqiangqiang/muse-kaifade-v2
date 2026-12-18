@@ -1,0 +1,1 @@
+﻿Huawei bridge PP-OCRv6 small DirectML deployed 2026-12-18 18:01, backup stamp 20261218-180054 in C:\fudai-bridge, OCR_ENGINE=v6dml venv python, parse patch 932da19, crop retry strip 8/8. Rollback: restore bridge.py.bak-20261218-180054 + start-bridge.ps1.bak-20261218-180054, restart FudaiBridge.
