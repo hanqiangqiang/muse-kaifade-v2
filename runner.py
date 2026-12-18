@@ -163,7 +163,7 @@ def coord_publish(doing="", force=False):
         return
     _coord_pub_at[0] = time.time()
     try:
-        COORD.publish(COORD_ID, queue, GUARD, COORD_RECENT, COORD_BROWSE_DUE[0], doing)
+        COORD.publish(COORD_ID, queue, GUARD, COORD_RECENT, COORD_BROWSE_DUE[0], doing, nobag=dict(nobag_until))
     except Exception:
         pass
 def coord_sync():
@@ -408,6 +408,9 @@ def load_last_browse_at():
 def save_last_browse_at(ts=None):
     try: _atomic_json(BROWSE_STATE_PATH, {"last_browse_at": ts or time.time()})
     except Exception: pass
+def browse_queue_threshold(next_browse_at, now):
+    """逾期>10分钟队列门槛降到360秒, 否则300秒(E批)。"""
+    return 360 if now - next_browse_at > 600 else 300
 def browse_due(last_browse_at, now, interval_s=3600):
     """纯函数: 无记录不算逾期(首次启动1小时后刷); 有记录且满间隔才逾期补刷。"""
     if not last_browse_at: return False
@@ -2102,6 +2105,7 @@ def browse_one():
     """抽满1小时刷1个主页推荐短视频(2026-12-13 18:15用户定): 只看不点赞不评论, 偶尔看评论区; 守房中不调用, 开奖后由主循环执行"""
     t0 = time.time(); watched = False
     try:
+        ensure_douyin_foreground("主页推荐")  # 停桌面/别的应用先拉起抖音, 不在桌面按返回空转(E批前台=None漏因)
         for attempt in range(6):  # 2026-12-15实测: 直播间->列表->关注->我 需3次返回才见首页, 3次不够
             d = ocr(); tx = texts(d); alltxt = " ".join(tx)
             if any(k in alltxt for k in PAY_KEYS):
@@ -2152,7 +2156,7 @@ def browse_one():
         # 2026-12-15 21:57:53实测:手机掉线后回列表ocr 502未捕获,整个runner崩溃退出
         d = None
         alog("主页推荐", "刷视频", f"刷完回列表异常 {e}，主循环继续恢复", t0)
-    alog("主页推荐", "刷视频", f"刷完回直播列表{'成功' if d is not None else '未确认，主循环继续恢复'}", t0)
+    alog("主页推荐", "刷视频", f"{'刷成' if watched else '未刷成'}回直播列表{'成功' if d is not None else '未确认，主循环继续恢复'}", t0)
     return watched
 
 def _load_status_snapshot():
@@ -2349,7 +2353,11 @@ def main():
                         alog(q["room"], "返房", "返房异常保留队列条目, 下一轮重返一次不丢轮")
                     save_queue()
                 continue
-            if time.time() >= next_browse_at and not GUARD and (not queue or min(x["draw"] for x in queue) - time.time() > 300):
+            if time.time() >= next_browse_at and not GUARD and queue and min(x["draw"] for x in queue) - time.time() <= browse_queue_threshold(next_browse_at, time.time()):
+                if time.time() - _BIZ_ALERTED.get("browse_defer", 0) > 600:
+                    _BIZ_ALERTED["browse_defer"] = time.time()
+                    alog("主页推荐", "刷视频", f"补刷延后: 队列下一轮{min(x['draw'] for x in queue) - time.time():.0f}秒后开奖<=门槛{browse_queue_threshold(next_browse_at, time.time())}秒, 开奖后补刷不静默")
+            if time.time() >= next_browse_at and not GUARD and (not queue or min(x["draw"] for x in queue) - time.time() > browse_queue_threshold(next_browse_at, time.time())):
                 if COORD is not None:
                     _stag = COORD.browse_stagger(COORD_PEER[0], time.time(), next_browse_at)
                     if _stag:
@@ -2438,6 +2446,8 @@ def main():
                 if (any(s in name for s in skip_set) and not is_focus(name)) or "正在" in name: continue
                 if not is_followed(name): continue  # 只抽已关注名单(2026-12-17用户)
                 if room_next_scan(name) > time.time(): continue  # 双轨退避/非目标冷却, 重点房不绕过
+                if COORD is not None and hasattr(COORD, "peer_nobag_until") and COORD.peer_nobag_until(room_key, name, COORD_PEER[0], time.time()) > time.time():
+                    continue  # 对方无图标退避共享期内不重复进房查(E批秦磊)
                 if COORD is not None and COORD.peer_recently_checked(room_key, name, COORD_PEER[0], time.time(), within=120 if is_focus(name) else 300):
                     continue  # 协同查房去重: 对方120秒内刚查过, 我去别的房
                 if known_far_round(name, time.time()): continue  # 本机/对方共享已知远期同房不重复进(Codex五轮)

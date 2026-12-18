@@ -64,3 +64,11 @@ print("batch C ok")
 # D 退房X已优先(静态) + 券弹窗2次失败强停 + 核验避券槽
 assert "点退房X" in src and "关2次失败, 强停抖音升级" in src and "COUPON_SLOTS" in src
 print("batch D ok")
+
+# E 刷视频门槛 + 秦磊退避共享 + 失败率告警静态
+assert "browse_queue_threshold" in src and "补刷延后" in src and "未刷成" in src
+assert coord.peer_nobag_until(rk, "秦磊", {"ts": now, "nobag": {rk("秦磊"): now + 600}}, now) > now
+assert coord.peer_nobag_until(rk, "秦磊", {"ts": now - 999, "nobag": {rk("秦磊"): now + 600}}, now) == 0
+wd = (here / "watchdog.py").read_text(encoding="utf-8")
+assert "failure_rate_check" in wd and "act_age > 120" in wd
+print("batch E ok")

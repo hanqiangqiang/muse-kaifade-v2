@@ -63,7 +63,7 @@ def _write_state(st):
         json.dump(st, fh, ensure_ascii=False)
     os.replace(tmp, STATE_PATH)
 
-def publish(device_id, queue, guard, recent_checks, browse_due_at, doing=""):
+def publish(device_id, queue, guard, recent_checks, browse_due_at, doing="", nobag=None):
     f = _lock()
     if f is None:
         return False
@@ -74,7 +74,8 @@ def publish(device_id, queue, guard, recent_checks, browse_due_at, doing=""):
         st[device_id] = {"ts": time.time(), "queue": list(queue or []),
                          "guard": guard, "recent_checks": dict(recent_checks or {}),
                          "browse_due_at": browse_due_at, "doing": doing,
-                         "claims": claims}
+                         "claims": claims,
+                         "nobag": {k: v for k, v in (nobag or {}).items() if v > time.time()}}
         _write_state(st); return True
     except Exception:
         return False
@@ -412,3 +413,10 @@ def pick_divided(room_key, qs, peer, now, lead=300, prio=None, double_rooms=()):
     if not free:
         return None  # 对方已认领/已守全部到期轮: 不重复返房, 巡未覆盖房, 条目保留待释放接管
     return min(free, key=lambda q: (prio(q), q["draw"]))
+
+
+def peer_nobag_until(room_key, room, peer, now):
+    """对方无图标退避共享(E批秦磊): 对方退避期内不进房查房; 已知队列返房不受影响(调用方只在巡房候选处查)。"""
+    if not peer_alive(peer, now):
+        return 0
+    return float((peer.get("nobag") or {}).get(room_key(room or ""), 0) or 0)
