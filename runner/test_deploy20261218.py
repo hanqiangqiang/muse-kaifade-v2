@@ -83,3 +83,15 @@ _cd = _re.compile(r"(?<![\d:：])(\d{1,2})\s*[（(]?\s*(\d{2})\s*[）)]?\s*后�
 assert _cd.search("成功参与/01 13 后开奖").groups() == ("01", "13")
 assert _cd.search("01 (15) 后开奖").groups() == ("01", "15")
 print("ocrv6 find_cd ok")
+
+# 远期队列巡房不干等(2026-12-18 16:42用户)
+assert "def patrol_plan" in src and "远期只排队不守房" in src
+import re as _re2
+_m=_re2.search(r"def patrol_plan.*?\n(?=def queue_str)",src,_re2.S)
+_ns={}; exec(_m.group(0),_ns); pp=_ns["patrol_plan"]
+assert pp([1000+900],1000,120)==(3,15)   # 远期: 多翻屏+干等封顶15
+assert pp([1000+240],1000,120)==(2,15)
+assert pp([1000+150],1000,120)==(1,30)   # 近轮: 等到返房时刻
+assert pp([1000+100],1000,120)==(1,0)    # 已到返房窗口不干等
+assert pp([],1000,120)==(3,15)
+print("patrol_plan ok")

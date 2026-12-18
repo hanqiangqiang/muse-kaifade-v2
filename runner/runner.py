@@ -619,6 +619,19 @@ def known_far_round(name, now):
     lead = CFG.get("return_lead_s", 180)
     return any(room_key(q.get("room", "")) == room_key(name) and q.get("draw", 0) - now > lead
                for q in list(queue) + list(COORD_SHADOW))
+def patrol_plan(queue_draws, now, return_lead_s):
+    """远期队列巡房计划纯函数(2026-12-18 16:42用户: 小米应巡房却久等):
+    远期轮只排队不守房/不干等; 无候选时多翻屏找关注房, 干等封顶15秒就刷新重查;
+    近轮(<=返房+60)只翻1屏, 等待精确到返房时刻不超。返回(可上滑屏数, 干等秒)。"""
+    draws=[d for d in (queue_draws or []) if d and d>now]
+    if not draws:
+        return 3, 15
+    remain=min(draws)-now
+    if remain>return_lead_s+180:
+        return 3, 15
+    if remain>return_lead_s+60:
+        return 2, 15
+    return 1, max(0, min(60, remain-return_lead_s))
 def queue_str():
     if not queue: return "队列无已知真实开奖"
     q = queue[0]
@@ -2574,19 +2587,20 @@ def main():
                     alog("列表页", "查房", "列表已到底，回顶部刷新重新查房")
                     scroll_to_top(); swipe(360, 500, 360, 1300); time.sleep(5)
                     swipes = 0; last_list_sig = None; continue
-                if swipes < 1:
-                    # 小米关注主播在顶部2屏, 再往下是推荐服装店(2026-12-16实测),
-                    # 只上滑1屏, 不翻进推荐区浪费约45秒/轮
+                _max_swipes, _patrol_wait = patrol_plan([q["draw"] for q in queue], time.time(), CFG["return_lead_s"])
+                if swipes < _max_swipes:
+                    # 远期队列空档优先巡房多翻屏找关注房(2026-12-18用户), 近轮只翻1屏防耽误返房;
+                    # 推荐服装店被关注判定过滤不进, 只花读屏时间
                     last_list_sig = sig
                     alog("列表页", "查房", "本屏无新房间，上滑查更多")
                     swipe(360, 1200, 360, 500); time.sleep(3); swipes += 1; continue
                 if queue:
-                    wait_s = max(0, min(60, queue[0]["draw"] - time.time() - CFG["return_lead_s"]))
-                    alog("列表页", "查房", f"无新房间，队列下一轮{queue_str()}，回顶部等{wait_s:.0f}秒")
+                    wait_s = _patrol_wait
+                    alog("列表页", "查房", f"无新房间，队列下一轮{queue_str()}，远期只排队不守房，回顶部等{wait_s:.0f}秒后继续巡房")
                     # 等队列前先回顶部再清swipes(2026-12-16小米实测: 只清计数不回顶,
                     # 每等60秒再上滑一屏, 越翻越深进服装店区, 返房前还要花约40秒爬回顶部)
                     scroll_to_top()
-                    wait_s = max(0, min(60, queue[0]["draw"] - time.time() - CFG["return_lead_s"]))
+                    wait_s = patrol_plan([q["draw"] for q in queue], time.time(), CFG["return_lead_s"])[1]
                     time.sleep(wait_s + 1); swipes = 0
                     navigate_to_list(); continue
                 alog("列表页", "查房", "无新房间，回顶部等30秒刷新")
