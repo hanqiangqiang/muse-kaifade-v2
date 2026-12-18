@@ -150,6 +150,12 @@ COORD_SEEN = set()  # peer batches already imported/handled this process; never 
 COORD_RECENT = {}
 COORD_SHADOW = []  # 对方队列只读影子, 不进可执行queue
 COORD_BROWSE_DUE = [0]
+DOUBLE_ROOMS = {"贾乃亮"}  # 用户2026-12-18: 剩余100秒内双账号同轮都参加, 普通轮排他不变
+YIELD_SUPPRESS = {}  # (room_key,draw)->until 让位后抑制重选同轮
+YIELD_EVENTS = []  # {ts,room,draw,target} 60秒无接管自愈检查
+SEEN_FOCUS = {}  # canon->[ts] 重点房见到记录(业务告警)
+ENTERED_FOCUS = {}  # canon->[ts]
+_BIZ_ALERTED = {}
 _coord_pub_at = [0]
 def coord_publish(doing="", force=False):
     if COORD is None or (not force and time.time() - _coord_pub_at[0] < 10):
@@ -461,9 +467,30 @@ def is_followed(name):
     if COORD is not None and hasattr(COORD, "followed_known"):
         return COORD.followed_known(room_key, name, followed) is True  # 严格键, room_key前缀归一不做资格判定(Codex二轮)
     return False  # 严格匹配模块缺失fail-closed, 不回落room_key前缀归一放行(Codex四轮)
+def canon_room(name):
+    """单一身份解析入口: 严格键(含受限日期+早变体/实测别名)优先, 否则room_key。"""
+    if COORD is not None and hasattr(COORD, "strict_room_key"):
+        return COORD.strict_room_key(name)
+    return room_key(name)
 def is_focus(name):
-    # 重点房(2026-12-14 11:03用户定: 彩虹/琦儿/陈三废/高芋芋都有iPhone): 查房优先, 不吃无袋冷却
-    rk=room_key(name); return any(rk == room_key(f) for f in CFG.get("focus_rooms", []))  # 精确归一匹配
+    # 重点房: followed/focus/翻屏共用同一身份解析(2026-12-18贾乃亮变体/陈伯别名)
+    return any(canon_room(name) == canon_room(f) or room_key(name) == room_key(f)
+               for f in CFG.get("focus_rooms", []))
+def is_double_room(name):
+    return canon_room(name) in DOUBLE_ROOMS
+def qualification_table():
+    """top3+重点房资格表(只出表不改关注): 双台各自关注/focus/变体解析。"""
+    rooms = list(dict.fromkeys(["国岳", "刘媛媛", "陈三废"] + list(CFG.get("focus_rooms", []))))
+    rows = [{"room": r, "followed": is_followed(r), "focus": is_focus(r),
+             "canon": canon_room(r)} for r in rooms]
+    try:
+        _atomic_json(os.path.join(STATE_DIR, "qualification.json"),
+                     {"ts": iso(), "device": COORD_ID, "rows": rows})
+    except Exception:
+        pass
+    alog("资格表", "top3资格检查", f"{COORD_ID} " + " ".join(
+        f"{r['room']}:关注={'是' if r['followed'] else '否'}/重点={'是' if r['focus'] else '否'}" for r in rows))
+    return rows
 def is_pseudo_room(name):
     # 观看人数/标题碎片被误读成房名, 点进去其实是旁边真房间且绕过真房冷却重复进房。
     # 2026-12-15实测伪房名: 4万/4048/12月15日/12月151/直插时间：/直损时间：/早8点/阔蓄；双12.年终
@@ -1410,7 +1437,7 @@ def focus_window():
 def trio_all_present(room_names):
     """三人是否都在当前屏。只在三人齐了才不用翻屏: 2026-12-14晚陈伯在首屏时
     旧逻辑每轮重置翻屏计时, 陈泽/旭旭宝宝整晚没被往下翻找过(翻屏记录01:30才首次出现)。"""
-    return all(any(t in name for name in room_names) for t in REDPACKET)
+    return all(any(canon_room(name) == t for name in room_names) for t in REDPACKET)
 
 def trio_scan_due(hour, last_scan, now, queue_next_draw=None):
     """三人翻屏查找时机(纯函数可单测): 22:00-02:00每15分钟一次;
@@ -1768,27 +1795,40 @@ def handle_panel(room, d, _retry=0):
             coord_sync()
             _act, _detail, _tq = COORD.decide(room_key, room, prize, time.time() + secs,
                                               queue, COORD_PEER[0], time.time(),
-                                              can_join=is_followed)
+                                              can_join=is_followed,
+                                              double_room=is_double_room(room))
             if _act != "join":
-                alog(room, "协同", f"{_act}: {_detail} 本轮{prize}剩余{secs}秒",
-                     countdown_s=secs, prize=prize, draw_at=drawt)
-                if _act == "redirect_near":
+                # 让位闭环(2026-12-18): 先用本机身份验证目标可执行并建接管任务才让位, 建不了不让位
+                _takeover = None
+                if _tq and _tq.get("draw", 0) > time.time() + 20 and is_followed(_tq.get("room", "")):
+                    _takeover = {"room": _tq["room"], "prize": _tq.get("prize"), "draw": _tq["draw"],
+                                 "found_at": iso(), "shared_from": "yield_takeover"}
+                if _act in ("yield_peer_iphone", "redirect_near") and _takeover is None:
+                    alog(room, "协同", f"{_act}目标不可执行(未关注/已过期/无目标), 不让位继续参加本轮: {_detail}",
+                         countdown_s=secs, prize=prize, draw_at=drawt)
+                else:
+                    alog(room, "协同", f"{_act}: {_detail} 本轮{prize}剩余{secs}秒",
+                         countdown_s=secs, prize=prize, draw_at=drawt)
                     _draw = time.time() + secs
-                    if not any(room_key(q.get("room", "")) == room_key(room) and abs(q["draw"] - _draw) < 90 for q in queue):
+                    YIELD_SUPPRESS[(room_key(room), int(_draw))] = time.time() + 180
+                    YIELD_EVENTS.append({"ts": time.time(), "room": room, "draw": _draw,
+                                         "target": _takeover})
+                    if _act == "redirect_near" and not any(room_key(q.get("room", "")) == room_key(room) and abs(q["draw"] - _draw) < 90 for q in queue):
                         queue.append({"room": room, "prize": prize, "draw": _draw, "found_at": iso()})
-                    if _tq and not any(room_key(q.get("room", "")) == room_key(_tq.get("room", "")) and abs(q["draw"] - _tq["draw"]) < 90 for q in queue):
-                        queue.append({"room": _tq["room"], "prize": _tq.get("prize"), "draw": _tq["draw"],
-                                      "found_at": iso(), "shared_from": "peer_near"})
+                    if _takeover and not any(room_key(q.get("room", "")) == room_key(_takeover["room"]) and abs(q["draw"] - _takeover["draw"]) < 90 for q in queue):
+                        queue.append(_takeover)
+                        alog(_takeover["room"], "协同", f"让位接管任务已建 {iso(_takeover['draw'])}开奖, 才退本轮")
                     queue.sort(key=lambda q: q["draw"]); save_queue()
-                return "skip"
-            elif "双账号同守" in _detail:
+                    return "skip"
+            elif "双账号" in _detail:
                 _allow_double[0] = True
                 alog(room, "协同", _detail, countdown_s=secs, prize=prize)
         except Exception as _e:
             alog(room, "协同", f"协同判定异常不阻断参加: {_e}")
     if COORD is not None and hasattr(COORD, "try_join_claim"):  # 同任务重复认领由coord复用, 不自拦(Codex二轮)
         _ok, _cd = COORD.try_join_claim(COORD_ID, room_key, room, time.time() + secs,
-                                        prefer_peer=(COORD_ID == "xiaomi"), account=COORD_ID, allow_double=_allow_double[0])
+                                        prefer_peer=(COORD_ID == "xiaomi"), account=COORD_ID,
+                                        allow_double=_allow_double[0] or (is_double_room(room) and secs <= 100))
         alog(room, "协同", f"claim_attempt join result={_ok} reason={_cd.get('reason')} owner={_cd.get('owner')} peer_age={_cd.get('peer_age')}",
              countdown_s=secs, prize=prize, draw_at=drawt)
         if not _ok:
@@ -1798,6 +1838,9 @@ def handle_panel(room, d, _retry=0):
     if cq:
         alog(room, "跳过", f"撞时间让位: 本轮{prize}开奖{drawt}与队列{cq['room']} {cq.get('prize')}开奖差<180秒, 优先iPhone/MacBook不参加本轮",
              countdown_s=secs, prize=prize, draw_at=drawt)
+        YIELD_SUPPRESS[(room_key(room), int(time.time() + secs))] = time.time() + 180
+        YIELD_EVENTS.append({"ts": time.time(), "room": room, "draw": time.time() + secs,
+                             "target": {"room": cq["room"], "prize": cq.get("prize"), "draw": cq["draw"]}})
         _release_claim(room, time.time() + secs)
         return "skip"
     if secs > CFG["join_at_s"]:
@@ -1825,11 +1868,12 @@ def check_room(room, ax, ay, claimed=False):
     # 所有进房入口先扫描认领(P0-4); return_to已参加认领时claimed=True不重复拦
     if COORD is not None and not claimed and hasattr(COORD, "try_scan_claim"):
         _within = 120 if is_focus(room) else 300
-        _ok, _cd = COORD.try_scan_claim(COORD_ID, room_key, room, _within)
+        _ok, _cd = COORD.try_scan_claim(COORD_ID, room_key, room, _within, bypass_peer_guard=is_double_room(room))
         alog(room, "协同", f"claim_attempt scan result={_ok} reason={_cd.get('reason')} owner={_cd.get('owner')} peer_age={_cd.get('peer_age')} within_used={_cd.get('within_used')}")
         if not _ok:
             return "skip_claimed"
     COORD_RECENT[room] = time.time(); coord_publish("查房认领", force=True)
+    ENTERED_FOCUS.setdefault(canon_room(room), []).append(time.time())
     write_status(room, "进房查福袋", "见记录")
     t0 = time.time(); tap(ax, ay); time.sleep(3)
     alog(room, "进房", f"点头像圈({ax},{ay})", t0, tap={"x": ax, "y": ay})
@@ -1910,7 +1954,7 @@ def scan_for_trio():
         rooms, d = list_rooms()
         seen += [r[0] for r in rooms]
         for name, ax, ay in rooms:
-            if is_redpacket(name) and is_followed(name) and ay <= 1380 and time.time() - visited_at.get(room_key(name), 0) >= 120 \
+            if canon_room(name) in REDPACKET and is_followed(name) and ay <= 1380 and time.time() - visited_at.get(room_key(name), 0) >= 120 \
                     and room_next_scan(name) <= time.time():
                 alog(name, "查房发现", f"翻屏第{i+1}屏找到三人重点房, 立刻进房(左会员红包右福袋优先点右)")
                 visited_at[room_key(name)] = time.time()
@@ -1920,7 +1964,8 @@ def scan_for_trio():
                     return name
                 # 没守房就继续翻找其余三人, 不首命中就结束整轮扫描
         swipe(360, 1200, 360, 500); time.sleep(3)
-    alog("列表页", "查房", f"翻屏4屏未见陈泽/陈伯/旭旭宝宝(共读到{len(seen)}个房名), 回顶部继续查房, 15分钟后再翻", t0)
+    _seen_trio = sorted({canon_room(n) for n in seen if canon_room(n) in REDPACKET})
+    alog("列表页", "查房", f"翻屏4屏见到三人{_seen_trio or '无'}原始名{[n for n in seen if canon_room(n) in REDPACKET]}(共读到{len(seen)}个房名), 回顶部继续查房, 15分钟后再翻", t0)
     navigate_to_list()
     return None
 
@@ -1936,7 +1981,8 @@ def return_to(q):
         return "retain"  # 未到返房时间不认领不空等, 主循环巡房(Codex二轮: 原先认领后retain, 重选时自拦丢轮)
     if COORD is not None and hasattr(COORD, "try_join_claim"):
         _ok, _cd = COORD.try_join_claim(COORD_ID, room_key, room, q["draw"],
-                                        prefer_peer=(COORD_ID == "xiaomi"), account=COORD_ID)
+                                        prefer_peer=(COORD_ID == "xiaomi"), account=COORD_ID,
+                                        allow_double=is_double_room(room) and q["draw"] - time.time() <= 100)
         alog(room, "协同", f"claim_attempt return_to result={_ok} reason={_cd.get('reason')} owner={_cd.get('owner')} peer_age={_cd.get('peer_age')}")
         if not _ok:
             return "skip_claimed"
@@ -2129,6 +2175,32 @@ def recover_possibly_joined(status_snapshot=None):
     except Exception as e:
         alog(room, "守房", f"原地续守异常 {e}, 状态保留记待查")
 
+def biz_alert_check(now=None):
+    """业务告警+自愈(2026-12-18): 重点房见到>=3次1h内0进房报; 让位60秒无接管自动建。"""
+    now = now or time.time()
+    for canon, times in list(SEEN_FOCUS.items()):
+        recent = [t for t in times if now - t < 3600]
+        SEEN_FOCUS[canon] = recent
+        entered = [t for t in ENTERED_FOCUS.get(canon, []) if now - t < 3600]
+        if len(recent) >= 3 and not entered and now - _BIZ_ALERTED.get(canon, 0) > 3600:
+            _BIZ_ALERTED[canon] = now
+            alog(canon, "业务告警", f"重点房1小时内列表见到{len(recent)}次但0进房, 变体候选已记录, 别名放行须报人确认不自动放行")
+            _append("alerts", {"ts": iso(), "kind": "focus_seen_no_enter", "room": canon,
+                               "seen_1h": len(recent), "escalate": True, "src": "runner"})
+    for ev in list(YIELD_EVENTS):
+        if now - ev["ts"] < 60:
+            continue
+        YIELD_EVENTS.remove(ev)
+        tgt = ev.get("target")
+        if tgt and tgt.get("draw", 0) > now + 20 and is_followed(tgt.get("room", "")) and \
+           not any(room_key(q.get("room", "")) == room_key(tgt["room"]) and abs(q["draw"] - tgt["draw"]) < 90 for q in queue):
+            queue.append({"room": tgt["room"], "prize": tgt.get("prize"), "draw": tgt["draw"],
+                          "found_at": iso(), "shared_from": "yield_selfheal"})
+            queue.sort(key=lambda q: q["draw"]); save_queue()
+            alog(tgt["room"], "业务自愈", "让位60秒后无接管任务, 已自动建接管队列")
+            _append("alerts", {"ts": iso(), "kind": "yield_no_takeover_selfhealed",
+                               "room": tgt["room"], "escalate": False, "src": "runner"})
+
 def main():
     global CFG
     _status_snapshot = _load_status_snapshot()  # 首次启动日志前保存原快照供恢复(Codex五轮)
@@ -2169,6 +2241,7 @@ def main():
         try: os.remove(lock)
         except Exception: pass
         return
+    qualification_table()
     recover_possibly_joined(_status_snapshot)
     deadline = time.time() + CFG.get("run_minutes", 10) * 60
     # 2026-12-14用户: 全天持续抽, 不再按黄金时段段尾停机
@@ -2192,7 +2265,7 @@ def main():
             save_queue()
             COORD_BROWSE_DUE[0] = next_browse_at
             coord_sync(); coord_publish()
-            q = (COORD.pick_divided(room_key, queue, COORD_PEER[0], time.time(), CFG["return_lead_s"], prio=lambda x: prize_priority(x.get("prize"), x.get("room")) if COORD_ID == "huawei" else prize_priority(x.get("prize"))) if COORD is not None and hasattr(COORD, "pick_divided") else pick_queue(queue, time.time(), CFG["return_lead_s"]))
+            q = (COORD.pick_divided(room_key, queue, COORD_PEER[0], time.time(), CFG["return_lead_s"], prio=lambda x: prize_priority(x.get("prize"), x.get("room")) if COORD_ID == "huawei" else prize_priority(x.get("prize")), double_rooms=DOUBLE_ROOMS) if COORD is not None and hasattr(COORD, "pick_divided") else pick_queue(queue, time.time(), CFG["return_lead_s"]))
             if q:
                 if q is not queue[0]:
                     alog(q["room"], "队列取舍", f"撞时间优先iPhone/MacBook: 先返{q['room']} {q.get('prize')}, {queue[0]['room']} {queue[0].get('prize')}让位")
@@ -2288,9 +2361,9 @@ def main():
                     try: navigate_to_list()
                     except Exception: pass
                 continue
-            FOCUS_ORDER = ["陈泽", "陈伯", "旭旭宝宝", "彩虹夫妇", "琦儿", "陈三废", "高芋芋", "秦磊", "国岳", "潮爸老刘", "刘媛媛", "孙铱", "孙坚", "巴图"]
+            FOCUS_ORDER = ["陈泽", "陈伯", "旭旭宝宝", "彩虹夫妇", "琦儿", "陈三废", "高芋芋", "秦磊", "国岳", "潮爸老刘", "刘媛媛", "贾乃亮", "孙铱", "孙坚", "巴图"]
             def _ord(name):
-                fi = next((i for i, a in enumerate(FOCUS_ORDER) if a in name), 50)
+                fi = next((i for i, a in enumerate(FOCUS_ORDER) if canon_room(name) == canon_room(a)), 50)
                 ai = next((i for i, a in enumerate(A) if a in name), 99)
                 return (fi, ai)
             if focus_window():
@@ -2298,7 +2371,18 @@ def main():
             else:
                 rooms = sorted(rooms, key=lambda r: (0 if is_focus(r[0]) else 1, _ord(r[0])))
             cand = None; bottom_focus = None
+            for _n, _ax, _ay in rooms:
+                if is_focus(_n) or any(f in _n for f in ("潮爸", "贾乃亮", "陈伯")):
+                    SEEN_FOCUS.setdefault(canon_room(_n), []).append(time.time())
+                    if not is_followed(_n):
+                        _vk = ("variant", _n)
+                        if time.time() - _BIZ_ALERTED.get(_vk, 0) > 1800:
+                            _BIZ_ALERTED[_vk] = time.time()
+                            alog(_n, "业务记录", f"重点房变体候选原始名={_n} 归一={canon_room(_n)} 本账号关注判定=否, 只记录不自动放行(别名须报人确认)")
+            biz_alert_check()
             for name, ax, ay in rooms:
+                if any(room_key(name) == k and time.time() < v for (k, _dr), v in list(YIELD_SUPPRESS.items())):
+                    continue  # 让位后抑制期不立即重选同房同轮
                 if (any(s in name for s in skip_set) and not is_focus(name)) or "正在" in name: continue
                 if not is_followed(name): continue  # 只抽已关注名单(2026-12-17用户)
                 if room_next_scan(name) > time.time(): continue  # 双轨退避/非目标冷却, 重点房不绕过

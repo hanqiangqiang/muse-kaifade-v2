@@ -99,7 +99,7 @@ def _prio(prize):
 def _same_batch(room_key, room, draw, other_room, other_draw):
     return room_key(room) == room_key(other_room or "") and abs(draw - (other_draw or 0)) < 90
 
-def decide(room_key, room, prize, draw, my_queue, peer, now, can_join=None):
+def decide(room_key, room, prize, draw, my_queue, peer, now, can_join=None, double_room=False):
     """参加前协同判定。返回(action, detail, target_queue_entry或None)
     action: join / skip_other / redirect_near / yield_peer_iphone"""
     if not peer_alive(peer, now):
@@ -118,6 +118,8 @@ def decide(room_key, room, prize, draw, my_queue, peer, now, can_join=None):
                and (can_join is None or can_join(q.get("room"))):
                 return "yield_peer_iphone", f"对方队列有未认领撞时间iPhone/MacBook轮{q.get('room')}且本机可接, 本轮让位", q
     # 1 同批次对方已守
+    if double_room and draw - now <= 100:
+        return "join", "指定双账号房剩余100秒内双账号同轮都参加(用户2026-12-18)", None
     if guard and _same_batch(room_key, room, draw, guard.get("room"), guard.get("draw_epoch")):
         if draw - now > 180:
             return "skip_other", "对方已守同批次且开奖>180秒, 等待窗口去巡未覆盖房", None
@@ -199,6 +201,9 @@ def strict_room_key(name):
     k = re.sub(r"^\d{1,2}月\d{1,2}日?", "", str(name or "").strip())
     k = re.sub(r"\d{1,2}月\d{1,2}.*$", "", k)
     k = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", k).lower()
+    # 受限变体(2026-12-18实测贾乃亮12.18早.): 规范名+日期数字+早/晚 才剥, 任意汉字后缀不剥防仿冒
+    k = re.sub(r"^(.+?)(?:\d{1,2}月\d{1,2}日?|\d{3,4}|\d{1,2})(早|晚)$", r"\1", k) if re.search(r"\d(早|晚)$", k) else k
+    k = re.sub(r"^(贾乃亮)\d{2,4}$", r"\1", k)  # 贾乃亮12.1...截断读法归一121/1218
     k = re.sub(r"\d+(?:\.\d+)?万$", "", k)
     k = re.sub(r"\d{1,2}号(?:数字|数码|数)?$", "", k)  # 国岳17号数字...截断后缀
     k = re.sub(r"(?<=[\u4e00-\u9fff])\d+$", "", k)
@@ -246,7 +251,7 @@ def publish_claim(device_id, room, draw, now=None):
     ok, _detail = try_join_claim(device_id, lambda r: r, room, draw, now=now)
     return ok
 
-def try_scan_claim(device_id, room_key, room, within, now=None):
+def try_scan_claim(device_id, room_key, room, within, now=None, bypass_peer_guard=False):
     """扫描认领按房原子认领(P0-3/P0-4): within秒内同房只许一台查。
     返回(ok, detail dict含owner/peer_age/within_used/reason)。锁失败明确拒绝。"""
     now = now or time.time(); rk = room_key(room or "")
@@ -263,7 +268,7 @@ def try_scan_claim(device_id, room_key, room, within, now=None):
                            "peer_age": round(now - cur.get("ts", now), 1), "within_used": within}
         # 对方recent_checks也在within内同样拒绝(兼容旧发布)
         peer_id, peer = peer_of(st, device_id)
-        if peer_alive(peer, now):
+        if peer_alive(peer, now) and not bypass_peer_guard:
             for cl in peer.get("claims", []):
                 if room_key(cl.get("room", "")) == rk and cl.get("draw", 0) > now:
                     return False, {"reason": "peer_join_claim", "owner": peer_id,
@@ -370,7 +375,7 @@ def peer_claimed(room_key, room, draw, peer, now):
     return any(_same_batch(room_key, room, draw, c.get("room"), c.get("draw"))
                for c in peer.get("claims", []) if now - c.get("ts", 0) < 900)
 
-def pick_divided(room_key, qs, peer, now, lead=300, prio=None):
+def pick_divided(room_key, qs, peer, now, lead=300, prio=None, double_rooms=()):
     """撞时间分工选轮: 到返房时间的轮里, 对方已认领/已守的同批次让给对方,
     我选差<180秒的未认领轮; 无替代轮才双守。未关注的共享轮
     (followed_known=False)不选(列表找不到, 2026-12-17孙铱/宜婴实测)。"""
@@ -402,7 +407,8 @@ def pick_divided(room_key, qs, peer, now, lead=300, prio=None):
     earliest = min(due, key=lambda q: q["draw"])
     cands = [q for q in due if abs(q["draw"] - earliest["draw"]) < 180]
     free = [q for q in cands
-            if not peer_claimed(room_key, q.get("room"), q["draw"], peer, now)]
+            if not peer_claimed(room_key, q.get("room"), q["draw"], peer, now)
+            or (strict_room_key(q.get("room")) in double_rooms and q["draw"] - now <= 100)]
     if not free:
         return None  # 对方已认领/已守全部到期轮: 不重复返房, 巡未覆盖房, 条目保留待释放接管
     return min(free, key=lambda q: (prio(q), q["draw"]))
