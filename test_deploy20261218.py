@@ -45,3 +45,18 @@ assert ns["classify_panel"]("会员红包 参与条件 人已参加", "会员红
 assert ns["classify_panel"]("福袋奖品 洗衣液", "福袋奖品 洗衣液", "陈伯") == "nontarget"
 assert ns["panel_pending_tasks"]("加入粉丝团 已达成", ["加入粉丝团 已达成"]) == []
 print("batch B ok")
+
+# C 统一入口纯函数
+import importlib.util
+_spec = importlib.util.spec_from_file_location("maint", here / "maint.py")
+maint = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(maint)
+ok, _ = maint.pause_decision({"guard": {"room": "x", "draw_epoch": now + 100}}, [], now)
+assert not ok
+ok, _ = maint.pause_decision({}, [{"draw": now + 200}], now, budget_s=600, return_lead_s=180)
+assert not ok  # 已进返房窗口
+ok, _ = maint.pause_decision({}, [{"draw": now + 3600}], now, budget_s=600, return_lead_s=180)
+assert ok
+m = maint.merge_config_patch({"return_lead_s": 120, "focus_rooms": ["a"]},
+                             {"return_lead_s": 180, "focus_rooms": ["b"]})
+assert m["return_lead_s"] == 120 and m["focus_rooms"] == ["b"]  # 不覆盖120
+print("batch C ok")
