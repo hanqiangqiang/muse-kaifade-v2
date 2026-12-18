@@ -328,7 +328,7 @@ class WDAClient:
             raise RuntimeError("候选房锁期间禁止切应用")
         s = self.call("POST", "/session", {"capabilities": {"alwaysMatch": {
             "appium:bundleId": bundle or DOUYIN, "appium:shouldTerminateApp": False,
-            "appium:waitForQuiescence": False}}}, timeout=45)  # 无前缀waitForQuiescence被忽略, 抖音feed建会话挂死(23:21实测5.3s vs 30s超时)
+            "appium:waitForQuiescence": False}}}, timeout=25)  # 无前缀waitForQuiescence被忽略, 抖音feed建会话挂死(23:21实测5.3s vs 30s超时)
         self.bundle = bundle or DOUYIN
         self.sid = s.get("sessionId") or s.get("value", {}).get("sessionId")
         try:
@@ -359,9 +359,10 @@ class WDAClient:
             try:
                 return self.call("POST", f"/session/{sid}/wda/touchAndHold",
                                  {"x": int(x), "y": int(y),
-                                  "duration": max(0.05, dur / 1000.0)}, timeout=20)
-            except Exception:
-                if nav_forbidden() or attempt == 1:
+                                  "duration": max(0.05, dur / 1000.0)}, timeout=9)
+            except Exception as e:
+                # 超时不重建会话(重建更易挂死); 仅404会话失效才重建重试
+                if nav_forbidden() or attempt == 1 or "404" not in str(e):
                     raise
                 self.sid = None
                 time.sleep(1)
@@ -379,7 +380,7 @@ class WDAClient:
             except Exception:
                 continue
             if ymin <= r.get("y", 0) <= ymax:
-                self.call("POST", f"/session/{sid}/element/{eid}/click", {}, timeout=20)
+                self.call("POST", f"/session/{sid}/element/{eid}/click", {}, timeout=10)
                 return True
         return False
     def swipe(self, x1, y1, x2, y2, dur=300):
@@ -560,12 +561,20 @@ def goto_follow_feed():
             time.sleep(1.5); continue
         # feed/unknown: 先点首页再点关注tab(OCR定位优先, 固定坐标兜底)
         hit = [l for l in d["lines"] if l["text"] == "关注" and l["y"] < 100]
-        if hit:
-            wda.tap(hit[0]["x"], hit[0]["y"]); time.sleep(1.5); continue
-        if any("关注" in l["text"] and "推荐" in l["text"] and l["y"] < 100 for l in d["lines"]):
-            wda.tap(237, 72); time.sleep(1.5); continue  # 顶部tab被OCR合并成一行, 关注tab实测坐标
+        if hit or any("关注" in l["text"] and "推荐" in l["text"] and l["y"] < 100 for l in d["lines"]):
+            try:
+                if wda.click_label("关注", ymax=110):
+                    time.sleep(1.5); continue
+            except Exception as e:
+                alog("列表页", "回关注页", f"元素click关注失败 {e}")
+            wda.tap(237, 72); time.sleep(1.5); continue
         hit = [l for l in d["lines"] if l["text"] == "首页" and l["y"] > 800]
         if hit:
+            try:
+                if wda.click_label("首页", ymin=780):
+                    time.sleep(1.5); continue
+            except Exception:
+                pass
             wda.tap(hit[0]["x"], hit[0]["y"]); time.sleep(1.5); continue
         alog("列表页", "回关注页", f"页面{kind}无关注/首页入口, 拉起抖音重试 文字={d['txt'][:120]}")
         try: wda.launch(); time.sleep(3)
