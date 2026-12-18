@@ -1,0 +1,10 @@
+board-data.json
+qwen_suggestions.json
+*.log
+*.out
+*.err
+__pycache__/
+*.pyc
+*.bak-*
+*.new1217
+mktasks.ps1

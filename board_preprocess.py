@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Windows 本地看板数据预处理（只读，不改抽奖程序、不操作手机）。
+
+用户 2026-12-18 要求：Windows 记录先整理好，看板采集调用已处理数据。
+本脚本周期读双台 status-now.json / actions-YYYYMMDD.jsonl /
+小米 display_profile.json，做：
+- 今日轮次解析去重、错过计数；
+- 截图匹配（同台+同房间+开奖前300秒至开奖后30秒、每张只贴一轮、
+  status.stats.rounds 状态不明轮也贴、匹配不上 shot=None 不冒充）；
+- 守房截图匹配；小米运行状态清洗；
+- 房间/奖品显示名规则清洗（room_display/prize_display）；
+- 今日轮次与 stats 轮次合并去重 + 战绩聚合（程序算，不用模型算）；
+原子写 C:\\fudai-board\\board-data.json。
+本地千问只做文字归一建议（qwen_suggestions.json，由独立低频任务生成），
+本脚本只在建议通过程序校验（落在已知主播/奖品词表内）时才采用，
+校验不过用规则结果兜底。千问不算数字、不看图、不进实时回路。
+失败只写日志、不影响抽奖；云端采集读不到/过期自动回退直读。
+回滚：停计划任务 FudaiBoardPreprocess 并删 board-data.json，云端自动回退。
+"""
+import datetime, hashlib, json, os, re, sys, time
+
+TZ = datetime.timezone(datetime.timedelta(hours=8))
+DEVICES = [("huawei", "华为", r"C:\fudai"), ("xiaomi", "小米", r"C:\fudai-xiaomi")]
+OUT = r"C:\fudai-board\board-data.json"
+LOG = r"C:\fudai-board\preprocess.log"
+SUGGEST = r"C:\fudai-board\qwen_suggestions.json"
+SHOT_BEFORE, SHOT_AFTER = 300, 30
+INTERVAL = 20
+
+KNOWN_HOSTS = ["陈泽", "陈伯", "旭旭宝宝", "彩虹夫妇", "琦儿", "陈三废姐弟",
+               "高芋芋", "秦磊", "国岳", "潮爸老刘", "刘媛媛", "贾乃亮",
+               "孙坚", "巴图", "四火姐姐", "孙铱", "董先生", "小小101"]
+PRIZE_RE = re.compile(r"(iPhone\s?\d+\s?(?:Pro\s?Max|Pro|Plus)?|苹果\s?\d+\s?(?:Pro\s?Max|Pro)?|"
+                      r"iPad|MacBook|红米[^\s，。]*|小米[^\s，。]*|华为[^\s，。]*)", re.I)
+
+
+def now():
+    return datetime.datetime.now(TZ)
+
+
+def iso(dt):
+    return dt.isoformat(timespec="seconds") if dt else None
+
+
+def parse_iso(v):
+    try:
+        dt = datetime.datetime.fromisoformat(str(v))
+        return dt if dt.tzinfo else dt.replace(tzinfo=TZ)
+    except Exception:
+        return None
+
+
+def log(msg):
+    try:
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write("%s %s\n" % (iso(now()), msg))
+    except Exception:
+        pass
+
+
+def load_json(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def clean_room(room, suggestions):
+    raw = str(room or "").strip()
+    s = suggestions.get(raw)
+    if s and any(h in s for h in KNOWN_HOSTS) and len(s) <= 20:
+        return s  # 千问建议已校验：落在已知主播词表内
+    for h in KNOWN_HOSTS:
+        if h in raw:
+            # 保留主播名后的短后缀（如 贾乃亮12.1），去掉截断碎片
+            tail = raw.split(h, 1)[1].strip(" .。·）)（(")
+            tail = re.sub(r"\.+$", "", tail)[:8]
+            return h + tail if tail and not tail.startswith(("专属", "直播")) else h
+    s = re.sub(r"^[）)（(\s·.]+", "", raw)
+    s = re.sub(r"[.。…]+$", "", s).strip()
+    return s[:16] or "房间没读清"
+
+
+def clean_prize(prize, suggestions):
+    raw = str(prize or "").strip()
+    s = suggestions.get(raw)
+    if s and PRIZE_RE.fullmatch(s.replace(" ", "")) is None and PRIZE_RE.search(s) and len(s) <= 24:
+        return s
+    m = PRIZE_RE.search(raw.replace(" ", ""))
+    if m:
+        return m.group(1)
+    if "会员红包" in raw:
+        return "会员红包"
+    return "奖品没读清"
+
+
+def parse_shot(o, key, root):
+    ts_dt = parse_iso(o.get("ts_start"))
+    if not ts_dt or not o.get("room"):
+        return None
+    m = re.match(r"^(C:\\.+?\.png)\s+\d+字节 有效PNG$", str(o.get("result") or ""))
+    if not m:
+        return None
+    path = m.group(1)
+    prefix = root + r"\shots" + "\\"
+    if not path.lower().startswith(prefix.lower()):
+        return None
+    rest = path[len(prefix):]
+    if not rest or "\\" in rest or "/" in rest or rest in (".", ".."):
+        return None
+    digest = hashlib.sha1(path.encode("utf-8")).hexdigest()[:8]
+    return {"id": "%s-%s-%s" % (key, ts_dt.strftime("%Y%m%d-%H%M%S"), digest),
+            "room": o.get("room"), "ts": o.get("ts_start"), "ts_dt": ts_dt,
+            "path": path}
+
+
+def match_shot(shots, room, draw_dt, used):
+    if not room or not draw_dt:
+        return None
+    best = None
+    for s in shots:
+        if s["room"] != room or s["id"] in used:
+            continue
+        delta = (draw_dt - s["ts_dt"]).total_seconds()
+        if -SHOT_AFTER <= delta <= SHOT_BEFORE:
+            if best is None or s["ts_dt"] > best["ts_dt"]:
+                best = s
+    return best
+
+
+def public_shot(s):
+    if not s:
+        return None
+    return {"id": s["id"], "ts": s["ts"], "path": s["path"]}
+
+
+def attach(rounds, shots, used):
+    for r in rounds:
+        s = match_shot(shots, r.get("room"), parse_iso(r.get("draw_at")), used)
+        if s:
+            used.add(s["id"])
+        r["shot"] = public_shot(s)
+
+
+def parse_actions(root, key, today):
+    path = os.path.join(root, "logs", "actions-%s.jsonl" % today)
+    rounds, missed, shots = [], 0, []
+    seen, seen_m, seen_s = set(), set(), set()
+    try:
+        f = open(path, encoding="utf-8", errors="replace")
+    except Exception:
+        return None
+    with f:
+        for line in f:
+            if '"错过"' not in line and '"轮次汇总"' not in line and '"参加成功截图"' not in line:
+                continue
+            try:
+                o = json.loads(line)
+            except Exception:
+                continue
+            act = o.get("action")
+            if act == "错过":
+                k = (o.get("room"), o.get("prize"),
+                     o.get("draw_at") or o.get("ts_start"), o.get("result"))
+                if k not in seen_m:
+                    seen_m.add(k); missed += 1
+            elif act == "轮次汇总" and o.get("draw_at"):
+                k = (o.get("room"), o.get("prize"), o.get("draw_at"))
+                if k in seen:
+                    continue
+                seen.add(k)
+                result = str(o.get("result", ""))
+                if "结果:" in result:
+                    result = result.split("结果:", 1)[1].strip()
+                rounds.append({"room": o.get("room"), "prize": o.get("prize"),
+                               "draw_at": o.get("draw_at"), "result": result})
+            elif act == "参加成功截图":
+                s = parse_shot(o, key, root)
+                if s and s["id"] not in seen_s:
+                    seen_s.add(s["id"]); shots.append(s)
+    rounds.sort(key=lambda x: x["draw_at"])
+    shots.sort(key=lambda x: x["ts_dt"])
+    return rounds, missed, shots
+
+
+def run_state():
+    data = load_json(r"C:\fudai-xiaomi\state\display_profile.json")
+    if not isinstance(data, dict):
+        return None
+    reason = re.sub(r"\([^)]*\)", "", str(data.get("reason") or "")).strip(" :：")
+    return {"profile": data.get("profile") if data.get("profile") in ("draw", "original") else None,
+            "desired_profile": data.get("desired_profile")
+            if data.get("desired_profile") in ("draw", "original") else None,
+            "pending": bool(data.get("pending")),
+            "reason": reason[:80] or None,
+            "updated_at": data.get("updated_at") if parse_iso(data.get("updated_at")) else None}
+
+
+def merge_and_score(today_rounds, stats_rounds, suggestions):
+    """合并去重（同房间+开奖时间），战绩程序聚合。"""
+    merged, seen = [], {}
+    for src in (stats_rounds, today_rounds):
+        for r in src or []:
+            k = (r.get("room"), r.get("draw_at"))
+            if k in seen:
+                old = seen[k]
+                if not old.get("shot") and r.get("shot"):
+                    old["shot"] = r["shot"]
+                continue
+            item = dict(r)
+            seen[k] = item
+            merged.append(item)
+    merged.sort(key=lambda x: x.get("draw_at") or "")
+    for r in merged:
+        r["room_display"] = clean_room(r.get("room"), suggestions)
+        r["prize_display"] = clean_prize(r.get("prize"), suggestions)
+    score = {"joined": len(merged), "confirmed": 0, "unknown": 0,
+             "won": 0, "lost": 0, "pending": 0, "by_prize": {}}
+    for r in merged:
+        res = str(r.get("result") or "")
+        conf = r.get("confirmed")
+        if conf is True:
+            score["confirmed"] += 1
+        elif conf is False or conf is None:
+            score["unknown"] += 1
+        if "中奖" in res and "未中" not in res and "没中" not in res:
+            score["won"] += 1
+        elif "未中" in res or "没中" in res:
+            score["lost"] += 1
+        else:
+            score["pending"] += 1
+        p = r["prize_display"]
+        score["by_prize"][p] = score["by_prize"].get(p, 0) + 1
+    return merged, score
+
+
+def build(today):
+    suggestions = {}
+    sug = load_json(SUGGEST)
+    if isinstance(sug, dict) and isinstance(sug.get("map"), dict):
+        suggestions = {str(k): str(v) for k, v in sug["map"].items()}
+    devices = {}
+    for key, label, root in DEVICES:
+        status = load_json(os.path.join(root, "state", "status-now.json"))
+        parsed = parse_actions(root, key, today)
+        dev = {"key": key, "label": label, "status": status,
+               "today_rounds": [], "today_missed": 0, "today_complete": False,
+               "guard_shot": None, "run_state": None,
+               "merged_rounds": [], "score": None}
+        if parsed is not None:
+            rounds, missed, shots = parsed
+            attach(rounds, shots, set())
+            stats_rounds = ((status or {}).get("stats") or {}).get("rounds") or []
+            attach(stats_rounds, shots, set())  # 状态不明轮也贴，同轮同图
+            guard = (status or {}).get("guard") or {}
+            if guard.get("room") and guard.get("draw_epoch"):
+                try:
+                    draw_dt = datetime.datetime.fromtimestamp(float(guard["draw_epoch"]), TZ)
+                except Exception:
+                    draw_dt = None
+                dev["guard_shot"] = public_shot(match_shot(shots, guard["room"], draw_dt, set()))
+            dev["today_rounds"] = rounds
+            dev["today_missed"] = missed
+            dev["today_complete"] = True
+            merged, score = merge_and_score(rounds, stats_rounds, suggestions)
+            dev["merged_rounds"] = merged
+            dev["score"] = score
+        if key == "xiaomi":
+            dev["run_state"] = run_state()
+        devices[key] = dev
+    return {"schema": "board-data-1", "generated_at": iso(now()),
+            "date": today, "devices": devices,
+            "qwen_suggestions_used": len(suggestions)}
+
+
+def main():
+    once = "--once" in sys.argv
+    while True:
+        t0 = time.time()
+        try:
+            data = build(now().strftime("%Y%m%d"))
+            tmp = OUT + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            os.replace(tmp, OUT)
+            log("ok rounds=%s ms=%d" % (
+                {k: len(v["merged_rounds"]) for k, v in data["devices"].items()},
+                int((time.time() - t0) * 1000)))
+        except Exception as e:
+            log("FAIL %s" % type(e).__name__)
+        if once:
+            return
+        time.sleep(INTERVAL)
+
+
+if __name__ == "__main__":
+    main()
