@@ -74,8 +74,16 @@ def clean_room(room, suggestions):
         return s  # 千问建议已校验：落在已知主播词表内
     for h in KNOWN_HOSTS:
         if h in raw:
+            rest = raw.split(h, 1)[1].lstrip()
+            if rest.startswith("·"):
+                # 「刘媛媛·媛之有物」保留分隔符；「刘媛媛·媛」是截断碎片，丢掉单字后缀
+                suffix = rest[1:].strip(" .。·）)（(")
+                suffix = re.sub(r"[.。…]+$", "", suffix)[:8]
+                if len(suffix) > 1 and not suffix.startswith(("专属", "直播")):
+                    return h + "·" + suffix
+                return h
             # 保留主播名后的短后缀（如 贾乃亮12.1），去掉截断碎片
-            tail = raw.split(h, 1)[1].strip(" .。·）)（(")
+            tail = rest.strip(" .。·）)（(")
             tail = re.sub(r"\.+$", "", tail)[:8]
             return h + tail if tail and not tail.startswith(("专属", "直播")) else h
     s = re.sub(r"^[）)（(\s·.]+", "", raw)
