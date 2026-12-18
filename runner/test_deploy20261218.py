@@ -6,13 +6,16 @@ sys.path.insert(0, str(here))
 import coord
 rk = lambda x: coord.strict_room_key(x)
 now = time.time()
-# A 变体/仿冒/潮爸只记录不放行
+# A 变体/仿冒/潮爸变体用户确认放行
 assert coord.followed_known(rk, "贾乃亮12.18早.", ["贾乃亮"]) is True
 assert coord.followed_known(rk, "贾乃亮12.1...", ["贾乃亮"]) is True
 assert coord.followed_known(rk, "贾乃亮同款店", ["贾乃亮"]) is False
 assert coord.followed_known(rk, "贾乃亮早", ["贾乃亮"]) is False
 assert coord.followed_known(rk, "陈伯(全能王)", ["陈伯"]) is True
-assert coord.followed_known(rk, "潮爸老刘间", ["潮爸老刘"]) is False
+assert coord.followed_known(rk, "潮爸老刘间", ["潮爸老刘"]) is True
+assert coord.followed_known(rk, "1218·潮爸老刘", ["潮爸老刘"]) is True
+assert coord.followed_known(rk, "潮爸老刘同款店", ["潮爸老刘"]) is False
+assert coord.followed_known(rk, "1218潮爸老刘同款店", ["潮爸老刘"]) is False
 # A 双账号100秒 / 普通轮排他
 peer = {"ts": now, "guard": {"room": "贾乃亮", "draw_epoch": now + 90}, "queue": [], "claims": []}
 a, d, _ = coord.decide(rk, "贾乃亮12.18早.", "iPhone18Pro", now + 90, [], peer, now, double_room=True)
