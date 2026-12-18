@@ -5,8 +5,8 @@
  "all_prizes": false,
  "device": "192.168.31.200:5555",
  "bridge": "http://127.0.0.1:8766",
- "return_lead_s": 180,
- "join_at_s": 180,
+ "return_lead_s": 120,
+ "join_at_s": 120,
  "icon_wait_s": 30,
  "skip_rooms": [
   "森觅美学"
