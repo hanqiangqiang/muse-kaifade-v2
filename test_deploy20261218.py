@@ -60,3 +60,7 @@ m = maint.merge_config_patch({"return_lead_s": 120, "focus_rooms": ["a"]},
                              {"return_lead_s": 180, "focus_rooms": ["b"]})
 assert m["return_lead_s"] == 120 and m["focus_rooms"] == ["b"]  # 不覆盖120
 print("batch C ok")
+
+# D 退房X已优先(静态) + 券弹窗2次失败强停 + 核验避券槽
+assert "点退房X" in src and "关2次失败, 强停抖音升级" in src and "COUPON_SLOTS" in src
+print("batch D ok")

@@ -125,6 +125,7 @@ def elog():
 queue = []
 GUARD = None  # {room, draw_epoch, prize, state}
 LAST_PANEL_SLOT = None  # 最近打开福袋面板的图标槽位(x,y), 核验关/重开点同一槽位
+COUPON_SLOTS = set()  # 误开优惠券的槽位x, 核验重开避开(D批)
 stats = {"discovered": 0, "joined": 0, "join_remaining": [], "stay_secs": [], "missed": [], "rounds": []}
 visited_at = {}
 _last_focus_scroll = {}  # 底行重点房上滑限频: 同房10分钟最多滑一次防打转
@@ -738,7 +739,7 @@ def close_popup(room, d, allow_back=False):
             x = max(xs, key=lambda l: l["y"]); tap(x["x"], x["y"])
         else:
             fx, fy = dict((k, v) for k, _, v in POPUPS)[kind]; tap(fx, fy)
-    time.sleep(2); d2 = ocr_safe()
+    time.sleep(1.2); d2 = ocr_safe()
     gone = d2 is not None and popup_kind(" ".join(texts(d2))) != kind
     if not gone and allow_back:
         key(4); time.sleep(2); d2 = ocr_safe()
@@ -1016,6 +1017,22 @@ def exit_room(room):
         tap(675, 100); time.sleep(1.2); d = ocr_safe()
         if d is not None and is_live_list(d):
             alog(room, "退房", f"点退房X(675,100)第{i+1}次回列表", t0, tap={"x": 675, "y": 100}); return d
+        if d is not None and popup_kind(" ".join(texts(d))):
+            _pk = popup_kind(" ".join(texts(d)))
+            d = close_popup(room, d) or d
+            if is_live_list(d):
+                alog(room, "退房", "关弹窗后已回列表", t0); return d
+            if popup_kind(" ".join(texts(d))) == _pk:
+                _coupon_fails = globals().get("_exit_coupon_fails", 0) + 1
+                globals()["_exit_coupon_fails"] = _coupon_fails
+                if _coupon_fails >= 2:
+                    globals()["_exit_coupon_fails"] = 0
+                    alog(room, "退房", f"{_pk}弹窗关2次失败, 强停抖音升级回列表(D批, 不再耗200秒)", t0)
+                    recover_app(room); d = navigate_to_list()
+                    if d is not None:
+                        alog(room, "退房", "强停重开后回列表", t0); return d
+            else:
+                globals()["_exit_coupon_fails"] = 0
         if d is not None and any("我的关注" in t for t in texts(d)): break
     key(4); time.sleep(2); d = ocr_safe()
     if d is not None and is_live_list(d):
@@ -1193,6 +1210,7 @@ def open_panel(room, hit, prefer_slot=None):
             return None
         if popup_kind(alltxt):
             kind = popup_kind(alltxt)
+            COUPON_SLOTS.add(round(cx / 40))
             alog(room, "点图标", f"{method}({cx},{cy})误开{kind}弹窗，按X关闭不领取，关后换边", t0,
                  tap={"x": cx, "y": cy, "method": method})
             d2 = close_popup(room, d)  # 房内不用返回键, 会退房; 返回关后复读屏
@@ -1214,6 +1232,7 @@ def open_panel(room, hit, prefer_slot=None):
             time.sleep(3); d = ocr(); txt, _ = panel(d)
             if popup_kind(" ".join(texts(d))):
                 kind = popup_kind(" ".join(texts(d)))
+                COUPON_SLOTS.add(round(cx / 40))
                 alog(room, "点图标", f"{method}({cx},{cy})复读误开{kind}弹窗，按X关闭不领取，关后换边", t0,
                      tap={"x": cx, "y": cy, "method": method})
                 d2 = close_popup(room, d)
@@ -1404,7 +1423,7 @@ def reopen_panel_verify(room, d):
         # 没重开面板绝不记成功(Codex三轮): 沿用核验未知守房, 不追加读屏
         alog(room, "确认", "再点开核验: 未定位到关闭入口, 未重开面板, 核验未知守房不记成功", t0)
         return None
-    time.sleep(2); d2 = ocr_safe()
+    time.sleep(1.2); d2 = ocr_safe()
     if d2 is None:
         alog(room, "确认", "再点开核验: 关面板后读屏失败, 状态不明冻结不拿旧画面确认", t0)
         return None
@@ -1426,7 +1445,7 @@ def reopen_panel_verify(room, d):
         else:
             alog(room, "确认", "再点开核验: 两次关不掉面板, 未重开, 核验未知守房不记成功", t0)
             return None
-    hits2 = icon_hits(d2)
+    hits2 = [h for h in icon_hits(d2) if LAST_PANEL_SLOT and abs(h["x"] - LAST_PANEL_SLOT[0]) < 40 or round(h["x"] / 40) not in COUPON_SLOTS]
     try:
         d_open = open_panel(room, hits2, prefer_slot=LAST_PANEL_SLOT) if (hits2 or LAST_PANEL_SLOT) else None
     except Exception as e:  # 重开内ocr超时别抛到外层回列表(Codex五轮): 核验未知守房, 不重试
@@ -1576,7 +1595,7 @@ def _join_panel_inner(room, d, secs, prize):
         tap(btn[0]["x"], btn[0]["y"]); clicked_kinds.add(btn_kind(btn[0]["text"]))
         alog(room, "参加", f"第{attempt+1}次延迟{delay:.1f}秒点{btn[0]['text']}({btn[0]['x']},{btn[0]['y']})参加时剩余约{secs}秒",
              t0, tap={"x": btn[0]["x"], "y": btn[0]["y"]}, countdown_s=secs, prize=prize)
-        time.sleep(3); d = ocr_safe()
+        time.sleep(1.5); d = ocr_safe()
         if d is None:  # 点击后读屏异常绝不回列表(Codex三轮): 状态不明守房
             alog(room, "参加", "点击后读屏异常, 状态不明留房守到开奖不退房")
             res = stay(room, clicked_draw, prize)
