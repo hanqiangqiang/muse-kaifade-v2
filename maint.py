@@ -56,7 +56,7 @@ def runner_pids():
     r = subprocess.run(["powershell", "-NoProfile", "-Command",
                         "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
                         "Where-Object { $_.CommandLine -match 'runner\\\\runner\\.py' -and "
-                        f"$_.CommandLine -match '{os.path.basename(ROOT)}' }} | "
+                        f"$_.CommandLine -like '*{ROOT}\\' }} | "
                         "ForEach-Object { $_.ProcessId }"],
                        capture_output=True, timeout=30)
     return [int(x) for x in r.stdout.decode(errors="ignore").split() if x.strip().isdigit()]
