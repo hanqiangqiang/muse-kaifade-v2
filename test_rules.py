@@ -103,10 +103,11 @@ assert not d(21, 0, 100000) and not d(2, 0, 100000) and not d(15, 0, 100000)
 assert not d(23, 100000 - 899, 100000) and d(23, 100000 - 900, 100000)
 assert not d(23, 0, 100000, queue_next_draw=100000 + 600)
 assert d(23, 0, 100000, queue_next_draw=100000 + 601)
-assert "scan_for_trio()" in src and "翻屏4屏未见陈泽/陈伯/旭旭宝宝" in src
+assert "scan_for_trio()" in src and "翻屏4屏见到三人" in src  # 2026-12-18诚实日志: 见到谁写谁
 # 2026-12-14晚实测回放: 首屏只有陈伯时旧逻辑每轮重置计时, 整晚没翻屏找陈泽/旭旭宝宝
 fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "trio_all_present")
 ns2["REDPACKET"] = {"陈伯", "陈泽", "旭旭宝宝"}
+import coord as _coord; ns2["canon_room"] = _coord.strict_room_key  # 2026-12-18单一身份解析
 exec(compile(ast.Module([fn], []), "runner.py", "exec"), ns2)
 assert not ns2["trio_all_present"](["陈伯(全能王)", "彩虹夫妇"])  # 只有陈伯, 必须继续翻屏找另外两人
 assert not ns2["trio_all_present"](["陈伯(全能王)", "陈泽"])
@@ -153,7 +154,7 @@ assert "7200" not in src, "非目标2小时冷却必须改掉"
 assert "状态不明守房40分钟仍无" not in src and "绝不自动退房" in src
 assert "10分钟告警" in src and "25分钟升级告警" in src and "40分钟重大异常告警" in src
 assert "if not clicked_kinds and not save_possibly_joined(room, prize, clicked_draw)" in src  # 点击前先落盘, 失败不点
-_jp = src[src.index("def join_panel"):src.index("def prize_segment")]
+_jp = src[src.index("def _join_panel_inner"):src.index("def prize_segment")]  # 2026-12-18修正过期指向(wrapper无点击)
 assert _jp.index("save_possibly_joined(room, prize, clicked_draw)") < _jp.index('tap(btn[0]["x"], btn[0]["y"])')
 assert "room_next_scan(name) > time.time()" in src  # 重点房不绕过冷却
 assert "record_non_target(room, prize)" in src and "普通/重点共用15/30/45" in src
