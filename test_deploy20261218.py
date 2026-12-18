@@ -10,12 +10,26 @@ now = time.time()
 assert coord.followed_known(rk, "贾乃亮12.18早.", ["贾乃亮"]) is True
 assert coord.followed_known(rk, "贾乃亮12.1...", ["贾乃亮"]) is True
 assert coord.followed_known(rk, "贾乃亮同款店", ["贾乃亮"]) is False
-assert coord.followed_known(rk, "贾乃亮早", ["贾乃亮"]) is False
+assert coord.followed_known(rk, "贾乃亮早", ["贾乃亮"]) is True  # 核心名变体放宽
 assert coord.followed_known(rk, "陈伯(全能王)", ["陈伯"]) is True
 assert coord.followed_known(rk, "潮爸老刘间", ["潮爸老刘"]) is True
 assert coord.followed_known(rk, "1218·潮爸老刘", ["潮爸老刘"]) is True
 assert coord.followed_known(rk, "潮爸老刘同款店", ["潮爸老刘"]) is False
 assert coord.followed_known(rk, "1218潮爸老刘同款店", ["潮爸老刘"]) is False
+# 核心名变体放宽(2026-12-18): 核心名匹配关注名单即放行, 同款/旗舰/店仿冒仍拦
+assert coord.followed_known(rk, "刘媛媛·海参20.", ["刘媛媛"]) is True
+assert coord.followed_known(rk, "刘媛媛·海", ["刘媛媛"]) is True
+assert coord.followed_known(rk, "刘媛媛同款店", ["刘媛媛"]) is False
+assert coord.followed_known(rk, "刘媛媛旗舰店", ["刘媛媛"]) is False
+assert coord.followed_known(rk, "国岳同款店", ["国岳"]) is False
+assert coord.followed_known(rk, "国岳旗舰店", ["国岳"]) is False
+assert coord.followed_known(rk, "陈三废海参", ["陈三废"]) is True
+assert coord.core_match("刘媛媛·海参20.", "刘媛媛") and coord.core_match("贾乃亮早", "贾乃亮")
+assert coord.core_match("刘媛媛·海", "刘媛媛·媛之有物")
+assert not coord.core_match("国岳同款店", "国岳") and not coord.core_match("国岳", "国岳同款店")
+assert coord.same_room_strict("刘媛媛·海参20.", "刘媛媛") and coord.same_room_strict("贾乃亮早", "贾乃亮")
+assert not coord.same_room_strict("贾乃亮同款店", "贾乃亮")
+print("core variant ok")
 # A 双账号100秒 / 普通轮排他
 peer = {"ts": now, "guard": {"room": "贾乃亮", "draw_epoch": now + 90}, "queue": [], "claims": []}
 a, d, _ = coord.decide(rk, "贾乃亮12.18早.", "iPhone18Pro", now + 90, [], peer, now, double_room=True)
