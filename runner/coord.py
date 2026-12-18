@@ -194,7 +194,7 @@ def browse_stagger(peer, now, my_due_at):
 
 # 参加资格严格键(Codex二轮): room_key前缀归一只做巡房去重/冷却, 不能做关注判定
 # (国岳同款店曾被room_key归一成国岳误放行)。这里只剥日期/标点/人数/号数尾巴,
-# 别名只认实测账号名全称, 仿冒汉字后缀一律不放行。
+# 核心名+变体后缀放行(刘媛媛海参/贾乃亮早), 同款/旗舰/店类仿冒后缀拦截。
 _FOLLOW_ALIAS = {"陈伯全能王": "陈伯", "宜婴红山茶花": "孙铱", "陈三废": "陈三废姐弟", "高眭眭": "高芋芋",
                  "白鸽搬新家了": "张白鸽", "巴图博谷": "巴图", "刘媛媛媛之有物": "刘媛媛",
                  "潮爸老刘间": "潮爸老刘", "潮爸老刘播时间": "潮爸老刘",
@@ -218,6 +218,26 @@ def strict_room_key(name):
         if k.startswith(prefix) and re.fullmatch(r"[0-9号月日来]*", k[len(prefix):]):
             return canon
     return k
+def _core_suffix_ok(suffix):
+    return bool(suffix) and "同款" not in suffix and "旗舰" not in suffix and not suffix.endswith("店")
+def core_match(candidate, target):
+    """核心名变体匹配: 一方是另一方核心名+变体后缀(刘媛媛海参/贾乃亮早)即同房;
+    同款/旗舰/店类仿冒后缀不匹配(国岳同款店)。关注/重点/双守/返房找房共用。"""
+    ck, tk = strict_room_key(candidate), strict_room_key(target)
+    if not ck or not tk:
+        return False
+    if ck == tk:
+        return True
+    if len(tk) >= 2 and ck.startswith(tk):
+        return _core_suffix_ok(ck[len(tk):])
+    if len(ck) >= 2 and tk.startswith(ck):
+        return _core_suffix_ok(tk[len(ck):])
+    for full, canon in _FOLLOW_ALIAS.items():
+        for a, b in ((ck, tk), (tk, ck)):
+            if canon == a and len(full) >= 2 and b.startswith(full) and _core_suffix_ok(b[len(full):]):
+                return True
+    return any(canon == ck and full.startswith(tk) and len(tk) >= 4
+               for full, canon in _FOLLOW_ALIAS.items())
 def followed_known(room_key, room, followed_rooms):
     """本账号是否已知关注该主播。followed_rooms为空=名单未知, fail-closed
     返回False不放行(Codex四轮: 空名单曾当不限制); 非空按严格键精确匹配
@@ -229,9 +249,12 @@ def followed_known(room_key, room, followed_rooms):
         nk = strict_room_key(name)
         if nk and (rk == nk or (len(rk) >= 4 and nk.startswith(rk))):
             return True
-        # 队列截断名带号数尾巴(国岳17号数字...): 关注名后只跟数字/号/数字二字才放行,
-        # 仿冒汉字后缀(国岳同款店)余下含汉字不放行
-        if nk and rk.startswith(nk) and re.fullmatch(r"[0-9号数字码月日]*", rk[len(nk):]):
+        # 核心名变体放行(2026-12-18): 关注核心名+任意变体后缀(刘媛媛海参/贾乃亮早/
+        # 国岳17号数字)即放行; 同款/旗舰/店类仿冒后缀(国岳同款店)仍拦截
+        if nk and len(nk) >= 2 and rk.startswith(nk) and _core_suffix_ok(rk[len(nk):]):
+            return True
+        if any(canon == nk and len(full) >= 2 and rk.startswith(full)
+               and _core_suffix_ok(rk[len(full):]) for full, canon in _FOLLOW_ALIAS.items()):
             return True
         # 截断的账号全称(实测队列房名"刘媛媛·媛"): 是已知别名全称的前缀
         if len(rk) >= 4 and any(canon == nk and full.startswith(rk) for full, canon in _FOLLOW_ALIAS.items()):
@@ -241,7 +264,9 @@ def followed_known(room_key, room, followed_rooms):
 def same_room_strict(candidate, target):
     """列表实际候选与队列目标是否同房(Codex三轮): 点击前那一行严格匹配,
     国岳同款店排在国岳前也不能点。候选截断(候选是目标前缀>=4字)放行;
-    候选多汉字后缀不放行; 别名全称/截断按严格键归一后相等放行。"""
+    核心名+变体后缀放行, 同款/旗舰/店仿冒不放行; 别名全称/截断按严格键归一后相等放行。"""
+    if core_match(candidate, target):
+        return True
     ck, tk = strict_room_key(candidate), strict_room_key(target)
     if ck and ck == tk:
         return True

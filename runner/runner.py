@@ -447,7 +447,7 @@ ROOM_ALIAS = {"澳门cocc": "澳门coco", "王都来": "王都归来",
 # 标题后缀截断变体: 前缀命中即归到同一房(遥发服装降温来.../怡丽丝尔面霜居..等)
 ROOM_PREFIX_ALIAS = (("高眭眭", "高芋芋"), ("遥发服装", "遥发服装"), ("怡丽丝尔", "怡丽丝尔"),
                      ("佰澳朗德", "佰澳朗德儿童"), ("百澳朗德", "佰澳朗德儿童"),
-                     ("植然方适", "植然方适"), ("宜婴红山茶花", "孙铱"), ("孙铱", "孙铱"), ("国岳", "国岳"), ("刘媛媛", "刘媛媛"), ("琦儿", "琦儿"), ("孙坚", "孙坚"), ("巴图", "巴图"))
+                     ("植然方适", "植然方适"), ("宜婴红山茶花", "孙铱"), ("孙铱", "孙铱"), ("国岳", "国岳"), ("刘媛媛", "刘媛媛"), ("琦儿", "琦儿"), ("孙坚", "孙坚"), ("巴图", "巴图"), ("贾乃亮", "贾乃亮"))
 def room_key(name):
     # OCR房名变体归一做冷却/去重键: 同房不同读法必须同键, 否则别名绕冷却重复进房。
     # 2026-12-15实测拆键: 1215潮爸老刘/潮爸老刘、遥发服装降温来2万/4万/遥发服装、
@@ -484,10 +484,13 @@ def canon_room(name):
     return room_key(name)
 def is_focus(name):
     # 重点房: followed/focus/翻屏共用同一身份解析(2026-12-18贾乃亮变体/陈伯别名)
+    if COORD is not None and hasattr(COORD, "core_match"):
+        return any(COORD.core_match(name, f) for f in CFG.get("focus_rooms", []))
     return any(canon_room(name) == canon_room(f) or room_key(name) == room_key(f)
                for f in CFG.get("focus_rooms", []))
 def is_double_room(name):
-    return canon_room(name) in DOUBLE_ROOMS
+    return any(COORD.core_match(name, d) if COORD is not None and hasattr(COORD, "core_match")
+               else canon_room(name) == d for d in DOUBLE_ROOMS)
 def qualification_table():
     """top3+重点房资格表(只出表不改关注): 双台各自关注/focus/变体解析。"""
     rooms = list(dict.fromkeys(["国岳", "刘媛媛", "陈三废"] + list(CFG.get("focus_rooms", []))))
@@ -2530,7 +2533,9 @@ def main():
                 continue
             FOCUS_ORDER = ["陈泽", "陈伯", "旭旭宝宝", "彩虹夫妇", "琦儿", "陈三废", "高芋芋", "秦磊", "国岳", "潮爸老刘", "刘媛媛", "贾乃亮", "孙铱", "孙坚", "巴图"]
             def _ord(name):
-                fi = next((i for i, a in enumerate(FOCUS_ORDER) if canon_room(name) == canon_room(a)), 50)
+                fi = next((i for i, a in enumerate(FOCUS_ORDER)
+                       if (COORD.core_match(name, a) if COORD is not None and hasattr(COORD, "core_match")
+                           else canon_room(name) == canon_room(a))), 50)
                 ai = next((i for i, a in enumerate(A) if a in name), 99)
                 return (fi, ai)
             if focus_window():
