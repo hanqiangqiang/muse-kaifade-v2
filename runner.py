@@ -1253,8 +1253,9 @@ def open_panel(room, hit, prefer_slot=None):
         alog(room, "点图标", f"{method}图标中心({cx},{cy})，页面{'打开' if ok else '未打开'}", t0,
              tap={"x": cx, "y": cy, "method": method}, ocr_ms=d.get("ocr_ms"), shot_ms=d.get("shot_ms"))
         wrong_panel = is_redpacket(room) and \
-            not any(k in txt for k in ("去发表评论", "人已参加", "超级福袋")) and \
+            not any(k in txt for k in ("去发表评论", "人已参加", "超级福袋", "参与条件")) and \
             (any(k in txt for k in ("需1钻", "随机开奖", "可抢红包", "送人气票")) or
+             classify_panel(txt) == "discount" or
              ("陈伯" in room and ("会员红包" in txt or "送你会员" in txt)))
         if wrong_panel:
             # 陈伯三个图标只有一个是福袋, 其余是会员满减券/人气红包页;
@@ -1331,7 +1332,7 @@ def prize_of(txt):
 
 REDPACKET = {"陈伯", "陈泽", "旭旭宝宝"}
 
-def shot(room):
+def shot(room, confirmed=True):
     t0 = time.time()
     safe_room = re.sub(r'[<>:"/\\|?*]', "_", room)
     fn = os.path.join(SHOT_DIR, f"{safe_room}-{now_dt().strftime('%H%M%S')}.png")
@@ -1339,11 +1340,11 @@ def shot(room):
         b = _req("/shot", timeout=15)
         if isinstance(b, bytes) and len(b) > 50000 and b[:4] == b"\x89PNG":
             open(fn, "wb").write(b)
-            alog(room, "参加成功截图", f"{fn} {len(b)}字节 有效PNG", t0)
+            alog(room, "参加成功截图" if confirmed else "守房截图未确认", f"{fn} {len(b)}字节 有效PNG", t0)
             return fn
-        alog(room, "参加成功截图", f"截图无效 {len(b) if isinstance(b, bytes) else type(b)}", t0)
+        alog(room, "参加成功截图" if confirmed else "守房截图未确认", f"截图无效 {len(b) if isinstance(b, bytes) else type(b)}", t0)
     except Exception as e:
-        alog(room, "参加成功截图", f"失败 {e}", t0)
+        alog(room, "参加成功截图" if confirmed else "守房截图未确认", f"失败 {e}", t0)
     return None
 
 def stay(room, draw_epoch, prize="", confirmed=False):
@@ -1351,7 +1352,7 @@ def stay(room, draw_epoch, prize="", confirmed=False):
     t0 = time.time()
     GUARD = {"room": room, "draw_epoch": draw_epoch, "prize": prize, "state": "joined" if confirmed else "unconfirmed"}
     write_status(room, "守房等开奖", "参加成功" if confirmed else "已点参加未确认守房")
-    shot(room)
+    shot(room, confirmed)
     end = draw_epoch + 8  # 先等到开奖+8, 下面再轮询到+30读结果弹窗
     while time.time() < end:
         write_status(room, "守房等开奖", "参加成功" if confirmed else "已点参加未确认守房")
@@ -1395,7 +1396,13 @@ def panel_pending_tasks(panel_txt, line_texts):
     if any(any(k in t for k in COMMENT_KEYS) and "已达成" not in t for t in line_texts): tasks.append("comment")
     if "fan" in tasks and any(k in txt for k in ("已加入粉丝团", "已点亮", "粉丝团任务已完成")):
         tasks.remove("fan")
-    if tasks and txt.count("已达成") >= len(tasks):
+    # 三人面板"点亮粉丝团 已达成"常被OCR拆行, 上面逐行判定误报fan待办
+    # (2026-12-18陈泽22:16核验待办[fan,comment], 粉丝团其实已达成)
+    if "fan" in tasks and re.search(r"(?:点亮粉丝团|加入粉丝团|点亮粉丝灯牌|点亮灯牌|加入购物粉丝团)\s*已达成", txt):
+        tasks.remove("fan")
+    if "comment" in tasks and re.search(r"(?:发送评论|发表评论)[^未]{0,12}已达成", txt):
+        tasks.remove("comment")
+    if tasks and "未达成" not in txt and txt.count("已达成") >= len(tasks):
         tasks = []
     if any("参与抽奖" in t for t in line_texts):
         tasks.append("other")
@@ -1565,6 +1572,23 @@ def _join_panel_inner(room, d, secs, prize):
                                      "join_remaining": None, "result": res, "confirmed": False})
             return False
         btn = [b for b in btn if "并关注" not in b["text"] and "关注主播" not in b["text"]]  # 新增关注按钮不点, 无按钮不回落固定坐标(Codex四轮)
+        # 按面板待办选任务: 粉丝团已达成只剩评论未达成时绝不再点粉丝团
+        # (2026-12-18陈泽21:49/22:16两轮粉丝团已达成仍先点粉丝团, 评论没发/晚发)
+        _txt0, _ = panel(d)
+        _pending = panel_pending_tasks(_txt0, texts(d))
+        if _pending and any(k in _txt0 for k in ("参与条件", "已达成", "未达成")):
+            btn = [b for b in btn if btn_kind(b["text"]) in _pending or btn_kind(b["text"]) == "other"]
+        if attempt == 0 and not clicked_kinds and secs and join_confirmed(_txt0, " ".join(texts(d)), texts(d)):
+            # 进房面板已全部达成(此前已参加): 不再点任何任务, 直接确认守房截图
+            draw_epoch = time.time() + secs
+            save_possibly_joined(room, prize, draw_epoch, state="joined", paid_total=paid_total)
+            stats["joined"] += 1; stats["join_remaining"].append(secs)
+            alog(room, "确认", f"面板已全部达成, 参加成功 {prize}，真实开奖{iso(draw_epoch)}，守房到开奖",
+                 countdown_s=secs, prize=prize, draw_at=iso(draw_epoch))
+            res = stay(room, draw_epoch, prize, confirmed=True)
+            stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(draw_epoch),
+                                     "join_remaining": secs, "result": res, "confirmed": True})
+            return True
         # 粉丝团任务优先(2026-12-13 22:09用户定), 但每种任务只点一次:
         # 核验后只剩已点过的按钮就不重复点, 状态不明守房(choose_join_btn)
         chosen = choose_join_btn(btn, clicked_kinds, secs)
@@ -1587,7 +1611,7 @@ def _join_panel_inner(room, d, secs, prize):
         # payment guard: diamond amount >1 -> stop
         txt, _ = panel(d)
         dm = diamond_fee(txt)
-        if dm is not None and dm + paid_total > 1 and "任务已完成" not in txt:
+        if dm is not None and dm + paid_total > 1 and "任务已完成" not in txt and not is_redpacket(room):
             alog(room, "参加", f"付费{dm}钻石超过1钻石，停下不付：{txt[:150]}")
             if clicked_draw:  # 已点参加补任务超1钻绝不退房(Codex P0)
                 res = stay(room, clicked_draw, prize)
@@ -1620,7 +1644,13 @@ def _join_panel_inner(room, d, secs, prize):
         # diamond confirm dialog: <=1 pay, >1 stop
         dm = diamond_fee(txt2)
         if dm is not None and "任务已完成" not in txt2:
-            if dm + paid_total > 1:
+            if is_redpacket(room) and any(k in txt2 for k in ("余额不足", "钻石不足", "去充值", "充值抖币")):
+                alog(room, "参加", f"三人房付费{dm}钻石但余额不足需充抖币, 停下报用户; 已点参加留房守到开奖: {txt2[:150]}")
+                res = stay(room, clicked_draw, prize)
+                stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
+                                         "join_remaining": None, "result": res, "confirmed": False})
+                return False
+            if dm + paid_total > 1 and not is_redpacket(room):
                 alog(room, "参加", f"付费确认{dm}钻石累计{dm + paid_total}超过1，停下不付；已点参加可能已参加，留房守到开奖")
                 res = stay(room, clicked_draw, prize)
                 stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
@@ -1638,9 +1668,15 @@ def _join_panel_inner(room, d, secs, prize):
                     return False
                 paid_total += dm
                 tap(cbtn[0]["x"], cbtn[0]["y"]); time.sleep(3); d = ocr_safe() or d; txt2, _ = panel(d)
-                alog(room, "参加", f"付费{dm}钻石已确认(额度已先落盘), 本轮累计{paid_total}钻")
+                alog(room, "参加", f"付费{dm}钻石已确认(额度已先落盘), 本轮累计{paid_total}钻" + ("(三人房超1钻按用户规矩支付)" if is_redpacket(room) and paid_total > 1 else ""))
         # 每次点参加后必须再点开福袋核验(2026-12-17用户重申), 面板开着也要关掉重开
         d = reopen_panel_verify(room, d)
+        if d is None and secs and secs > 40:
+            # 核验重开失败先重试一次再冻结(2026-12-18陈泽21:49三槽位未打开直接冻结, 评论未发)
+            alog(room, "确认", "核验重开失败, 剩余充足重试一次再点福袋图标核验")
+            time.sleep(3); _d = ocr_safe()
+            if _d is not None:
+                d = reopen_panel_verify(room, _d)
         if d is None:
             alog(room, "确认", "核验重开失败, 状态不明冻结守房不确认成功")
             res = stay(room, clicked_draw, prize)
