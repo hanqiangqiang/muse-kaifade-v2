@@ -417,6 +417,40 @@ def resume_dead_runner(found, act_age, brw_age, wait_cap_s=200):
         if age < before: ok = True; break
     alert("log_stale", 3, found, actions, f"log_advancing={ok}", escalate=note_result("log_stale", ok))
     return True
+_last_rate_check = [0]
+def failure_rate_check(now=None):
+    """失败率阈值告警(2026-12-18): 近1小时确认失败率>50%且样本>=6, 或退房强停>=3次,
+    记录+告警报人; 降级=核验失败不重复点/状态不明守房(现行), 不自动改参数。
+    日志停>3分钟自动重启验证由page_review act_age>120既有路径负责。"""
+    now = now or time.time()
+    if now - _last_rate_check[0] < 600:
+        return None
+    _last_rate_check[0] = now
+    today = f"{datetime.datetime.now():%Y%m%d}"
+    path = os.path.join(LOG_DIR, f"actions-{today}.jsonl")
+    ok = bad = forcestop = 0
+    try:
+        for line in open(path, encoding="utf-8"):
+            try:
+                r = json.loads(line)
+                ts = datetime.datetime.fromisoformat(r.get("ts_end", "")).timestamp()
+            except Exception:
+                continue
+            if now - ts > 3600:
+                continue
+            res = str(r.get("result", ""))
+            if r.get("action") == "确认" and "参加成功" in res: ok += 1
+            if r.get("action") == "确认" and "未确认" in res: bad += 1
+            if "强停" in res and r.get("action") in ("退房", "通道断恢复"): forcestop += 1
+    except Exception:
+        return None
+    total = ok + bad
+    if (total >= 6 and bad / total > 0.5) or forcestop >= 3:
+        alert("failure_rate", 3, iso(), [f"confirm_ok={ok} confirm_bad={bad} forcestop_1h={forcestop}"],
+              "记录+降级核验不重复点, 报人确认", escalate=True)
+        return {"ok": ok, "bad": bad, "forcestop": forcestop}
+    return {"ok": ok, "bad": bad, "forcestop": forcestop}
+
 def page_review():
     global _last_sig, _sig_since, _pending_after_guard
     today = f"{datetime.datetime.now():%Y%m%d}"
@@ -424,6 +458,8 @@ def page_review():
     if not in_active_window(browse_age_s=brw_age, guard=guarding()):
         return  # off-hours: no alerts, do not touch phone
     guard = guarding(); runner_active = act_age < 90
+    try: failure_rate_check()
+    except Exception: pass
     if act_age > 120 and brw_age > 120 and not guard:
         # 程序已停: 先拉起, 不让读屏失败/维护锁挡住拉起(08:59停8分43秒;
         # 2026-12-15 10:35队列临近开奖维护锁被拒, 死runner无人拉起)
