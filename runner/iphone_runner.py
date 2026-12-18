@@ -319,9 +319,14 @@ class WDAClient:
             raise RuntimeError("候选房锁期间禁止切应用")
         s = self.call("POST", "/session", {"capabilities": {"alwaysMatch": {
             "appium:bundleId": bundle or DOUYIN, "appium:shouldTerminateApp": False,
-            "appium:waitForQuiescence": False}}}, timeout=30)  # 无前缀waitForQuiescence被忽略, 抖音feed建会话挂死(23:21实测5.3s vs 30s超时)
+            "appium:waitForQuiescence": False}}}, timeout=45)  # 无前缀waitForQuiescence被忽略, 抖音feed建会话挂死(23:21实测5.3s vs 30s超时)
         self.bundle = bundle or DOUYIN
         self.sid = s.get("sessionId") or s.get("value", {}).get("sessionId")
+        try:
+            self.call("POST", f"/session/{self.sid}/appium/settings",
+                      {"settings": {"waitForQuiescence": False}}, timeout=10)
+        except Exception:
+            pass
         try: open(r"C:\iphone-wda\session.txt", "w").write(self.sid or "")
         except Exception: pass
         return self.sid
@@ -338,19 +343,18 @@ class WDAClient:
         self.bundle = bundle
         return r
     def tap(self, x, y, dur=80):
+        # 坐标点按走touchAndHold: W3C actions在抖音feed挂死20s+(23:26实测),
+        # touchAndHold 2s成功; 设置页两者皆可。
         for attempt in range(2):
             sid = self.ensure_session(allow_create=not nav_forbidden())
             try:
-                return self.call("POST", f"/session/{sid}/actions", {"actions": [{
-                    "type": "pointer", "id": "f1", "parameters": {"pointerType": "touch"},
-                    "actions": [{"type": "pointerMove", "duration": 0, "x": int(x), "y": int(y)},
-                                {"type": "pointerDown", "button": 0},
-                                {"type": "pause", "duration": dur},
-                                {"type": "pointerUp", "button": 0}]}]}, timeout=15)
+                return self.call("POST", f"/session/{sid}/wda/touchAndHold",
+                                 {"x": int(x), "y": int(y),
+                                  "duration": max(0.05, dur / 1000.0)}, timeout=20)
             except Exception:
                 if nav_forbidden() or attempt == 1:
                     raise
-                self.sid = None  # 会话失效404, 非guard重建绑抖音重试一次
+                self.sid = None
                 time.sleep(1)
     def swipe(self, x1, y1, x2, y2, dur=300):
         if nav_forbidden():
