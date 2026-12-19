@@ -139,7 +139,7 @@ def period(now):
     if 8 * 60 <= m < 15 * 60: return "golden_day"
     if 15 * 60 <= m < 20 * 60: return "gap"
     if m >= 20 * 60 or m < 90: return "golden_night"
-    if m < 3 * 60: return "late_unknown"   # 01:30-03:00 口径待确认
+    if m < 3 * 60: return "night_gap"      # 01:30-03:00用户定不抽待命到03:00整理
     return "organize"                       # 03:00-08:00
 
 
@@ -158,7 +158,7 @@ def anomalies(d, now):
         for (dev, f), v in d["files"].items():
             if dev == "huawei" and "actions-" in f:
                 hw_actions_age = age_secs(v, now)
-    golden = per in ("golden_day", "golden_night") or (per == "late_unknown" and not hw_standby)
+    golden = per in ("golden_day", "golden_night")
     # 恢复窗口宽限：20:00-20:10 / 08:00-08:10 不判停更，之后仍待命=恢复失败
     resume_grace = (20 * 60 <= m < 20 * 60 + 10) or (8 * 60 <= m < 8 * 60 + 10)
     just_resumed = (20 * 60 + 10 <= m < 20 * 60 + 40) or (8 * 60 + 10 <= m < 8 * 60 + 40)
@@ -174,7 +174,7 @@ def anomalies(d, now):
         # 中间/整理/待确认待命：只查状态心跳与刷视频槽位
         if hw_status_age is not None and hw_status_age > 900:
             out.append(("huawei_standby_stale", "华为%s状态记录停更 %d 秒 doing=%s" % (per, hw_status_age, hw_doing)))
-        if per == "gap" and 15 * 60 + 45 <= m < 19 * 60 + 55:
+        if (per == "gap" and 15 * 60 + 45 <= m < 19 * 60 + 55) or (per == "night_gap" and 2 * 60 + 15 <= m < 2 * 60 + 55):
             gap_age = age_secs(d["files"].get(("huawei", "state\\gap_browse_state.json")), now)
             if gap_age is not None and gap_age > 2700:
                 out.append(("huawei_gap_browse_stale", "中间时段刷视频记录 %d 秒未更新" % gap_age))
