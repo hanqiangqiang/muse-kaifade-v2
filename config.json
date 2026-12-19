@@ -77,7 +77,7 @@
  "gap_end": "20:00",
  "device_id": "huawei",
  "bridge_token_script": "C:\\fudai-bridge\\start-bridge.ps1",
- "low_value_gate": false,
+ "low_value_gate": true,
  "four_conditions": false,
  "display_profile": false,
  "gap_browse": true,
