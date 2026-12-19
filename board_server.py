@@ -678,6 +678,21 @@ def valid_rooms(now_dt, clean_room_fn, clean_prize_fn=None):
             "generated_at": now_dt.isoformat(timespec="seconds"),
             "items": items}
 
+def history_calendar(now):
+    """历史战绩日历汇总由 board_preprocess 生成在 board-data.json
+    (只统计已确认参加); 读不到/过期如实 available=False, 不编造。"""
+    try:
+        with open(r"C:\fudai-board\board-data.json", encoding="utf-8") as f:
+            data = json.load(f)
+        hc = data.get("history_calendar")
+        gen = parse_iso((hc or {}).get("generated_at"))
+        if isinstance(hc, dict) and hc.get("available") and gen \
+                and abs((now - gen).total_seconds()) <= 180:
+            return hc
+    except Exception:
+        pass
+    return {"available": False, "days": {}}
+
 def board_data():
     now = datetime.datetime.now(TZ)
     devices = [device_board(k, label, root, now) for k, label, root in DEVICES]
@@ -686,6 +701,7 @@ def board_data():
             "boardTask": "看板1217",
             "prizeSituation": prize_situation(now, clean_round_room),
             "validRooms": valid_rooms(now, clean_round_room, clean_prize),
+            "historyCalendar": history_calendar(now),
             "servedAt": now.isoformat(timespec="seconds")}
 
 PAGE = r"""<!DOCTYPE html>
@@ -706,6 +722,8 @@ body{background:var(--bg);color:var(--text);font-family:-apple-system,"PingFang 
 .trunc{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cd{font-weight:700;line-height:1;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
 ul{list-style:none}
+.cols{display:grid;grid-template-columns:57fr 43fr;gap:8px;align-items:start}
+@media(max-width:720px){.cols{grid-template-columns:1fr}}
 li+li{border-top:1px solid var(--border)}
 </style></head><body>
 <div id="app"><p style="padding-top:24px;font-size:14px;color:var(--dim)">正在读记录…</p></div>
@@ -713,7 +731,7 @@ li+li{border-top:1px solid var(--border)}
 "use strict";
 var STALE_MS=3*60*1000;
 var NORMAL_MS=15000,BACKOFF_MS=[5000,10000,20000,30000],FETCH_TIMEOUT_MS=8000;
-var state={view:"overview",scope:"iphone",data:null,error:false,refreshing:false,fetchSeq:0,lastFetchOkAt:null,serverOffsetMs:0,failCount:0,nextFetchAt:null,timerId:null,fallbackShown:false};
+var state={view:"overview",scope:"iphone",histView:false,histMode:"count",histMonth:0,data:null,error:false,refreshing:false,fetchSeq:0,lastFetchOkAt:null,serverOffsetMs:0,failCount:0,nextFetchAt:null,timerId:null,fallbackShown:false};
 function pad(n){return String(n).padStart(2,"0")}
 function countdownText(ms){var s=Math.max(0,Math.floor(ms/1000)),h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h>0?h+":"+pad(m)+":"+pad(s%60):pad(m)+":"+pad(s%60)}
 function ageText(ms){var s=Math.max(0,Math.floor(ms/1000));if(s<10)return"不到 10 秒";if(s<60)return s+" 秒";var m=Math.floor(s/60);if(m<60)return m+" 分钟";return Math.floor(m/60)+" 小时 "+(m%60)+" 分钟"}
@@ -1043,6 +1061,91 @@ function prizeSection(){
   return h+"</section>";
 }
 
+function histTodayKey(){
+  var hc=state.data&&state.data.historyCalendar;
+  if(hc&&hc.today)return hc.today;
+  var d=new Date(Date.now()+state.serverOffsetMs);
+  return d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate());
+}
+window.setHistView=function(v){state.histView=!!v;render()};
+window.setHistMode=function(v){state.histMode=v;render()};
+window.shiftHistMonth=function(n){state.histMonth+=n;render()};
+function prizePills(prizes,cap){
+  var ks=Object.keys(prizes||{}).sort(function(a,b){return prizes[b]-prizes[a]});
+  var h=ks.slice(0,cap).map(function(k){
+    return '<span class="pill" style="background:var(--wait-soft);color:var(--wait);padding:1px 6px;margin:1px 2px 1px 0">'+esc(k)+' ×'+prizes[k]+'</span>';
+  }).join("");
+  if(ks.length>cap)h+='<span style="font-size:10.5px;color:var(--faint)">另有'+(ks.length-cap)+'种</span>';
+  return h;
+}
+function scoreSection(){
+  var hc=state.data&&state.data.historyCalendar;
+  var today=histTodayKey();
+  var day=(hc&&hc.days&&hc.days[today])||null;
+  var h='<section class="card" style="flex-shrink:0;padding:8px 10px">';
+  if(!state.histView){
+    h+='<div style="display:flex;height:24px;align-items:baseline;justify-content:space-between;gap:8px"><h2 style="font-size:14px;font-weight:600">今日战绩</h2>'
+      +'<button type="button" onclick="setHistView(true)" style="border:0;background:transparent;color:var(--accent);font-size:12px;font-weight:600;cursor:pointer">历史</button></div>';
+    if(!hc||!hc.available||!day){
+      h+='<p style="padding:2px 0 4px;font-size:12px;color:var(--dim)">今日战绩暂时读不到</p>';
+    }else{
+      h+='<p style="font-size:12px;line-height:1.7">确认参加 <b>'+day.confirmed+'</b>'
+        +(day.devices&&day.devices.huawei!=null?' · 华为 '+day.devices.huawei:'')
+        +(day.devices&&day.devices.xiaomi!=null?' · 小米 '+day.devices.xiaomi:'')+'</p>';
+      h+='<p style="line-height:1.9">'+prizePills(day.prizes,6)+'</p>';
+      h+='<p style="font-size:11px;color:var(--faint)">仅已确认参加，不含状态不明</p>';
+    }
+    return h+"</section>";
+  }
+  // 历史战绩日历: 只统计已确认参加; 无原始数据的日期空着, 未来日期空着。
+  var base=new Date(today.slice(0,4)+"-"+today.slice(4,6)+"-01T00:00:00+08:00");
+  base.setMonth(base.getMonth()+state.histMonth);
+  var y=base.getFullYear(),mo=base.getMonth();
+  var firstDow=(new Date(y,mo,1).getDay()+6)%7; // 周一=0
+  var dim=new Date(y,mo+1,0).getDate();
+  h+='<div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><h2 style="font-size:14px;font-weight:600">历史战绩</h2>'
+    +segHtml([{value:"count",label:"按次数"},{value:"prize",label:"按奖品"}],state.histMode,"setHistMode")
+    +'<button type="button" onclick="setHistView(false)" style="border:0;background:transparent;color:var(--accent);font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap">返回今日</button></div>';
+  h+='<div style="display:flex;align-items:center;justify-content:center;gap:14px;padding:6px 0">'
+    +'<button type="button" onclick="shiftHistMonth(-1)" style="border:0;background:transparent;color:var(--dim);font-size:16px;cursor:pointer">‹</button>'
+    +'<span style="font-size:13px;font-weight:600">'+y+'年'+(mo+1)+'月</span>'
+    +'<button type="button" onclick="shiftHistMonth(1)" style="border:0;background:transparent;color:var(--dim);font-size:16px;cursor:pointer">›</button></div>';
+  if(!hc||!hc.available){
+    h+='<p style="padding:2px 0 4px;font-size:12px;color:var(--dim)">历史战绩暂时读不到</p></section>';
+    return h;
+  }
+  h+='<div style="display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center;font-size:11px;color:var(--faint)">'
+    +["一","二","三","四","五","六","日"].map(function(w){return '<div>'+w+'</div>'}).join("")+'</div>';
+  h+='<div style="display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-top:4px">';
+  for(var i=0;i<firstDow;i++)h+='<div></div>';
+  for(var dnum=1;dnum<=dim;dnum++){
+    var key=y+"-"+pad(mo+1)+"-"+pad(dnum);
+    var dd=hc.days?hc.days[key]:null;
+    var isToday=key===today;
+    h+='<div style="min-height:52px;border-radius:8px;padding:3px 4px;background:var(--gray-soft);'
+      +(isToday?'outline:2px solid var(--accent);outline-offset:-2px;':'')
+      +'font-size:11px;line-height:1.45;overflow:hidden">';
+    h+='<div style="font-weight:600;color:'+(dd?'var(--text)':'var(--faint)')+'">'+dnum+'</div>';
+    if(dd){
+      if(state.histMode==="count"){
+        h+='<div style="font-weight:700">确认 '+dd.confirmed+'</div>';
+        if(dd.devices&&dd.devices.huawei!=null)h+='<div style="color:var(--dim)"><span style="color:var(--good)">●</span> 华为 '+dd.devices.huawei+'</div>';
+        if(dd.devices&&dd.devices.xiaomi!=null)h+='<div style="color:var(--dim)"><span style="color:var(--amber)">●</span> 小米 '+dd.devices.xiaomi+'</div>';
+      }else{
+        h+='<div style="line-height:1.7">'+prizePills(dd.prizes,3)+'</div>';
+        h+='<div style="color:var(--faint)">华 '+(dd.devices&&dd.devices.huawei!=null?dd.devices.huawei:"—")+' · 小 '+(dd.devices&&dd.devices.xiaomi!=null?dd.devices.xiaomi:"—")+'</div>';
+      }
+    }
+    h+='</div>';
+  }
+  h+='</div>';
+  h+='<p style="margin-top:6px;font-size:11px;color:var(--faint)">'
+    +(state.histMode==="count"?"仅已确认参加，不含状态不明":"按当日已确认参加的奖品汇总，不含状态不明")
+    +' · 无记录的日期空着</p>';
+  return h+"</section>";
+}
+
+
 function todaySection(devices,multi){
   if(state.oldDay)devices=[];
   var rows=[];
@@ -1142,14 +1245,14 @@ function renderInner(){
       h+="</p>";
     }
     h+='<div style="padding:8px 0"><div style="display:flex;flex-direction:column;gap:8px">';
-    h+='<div style="display:grid;grid-template-columns:57fr 43fr;gap:8px;align-items:start">';
+    h+='<div class="cols">';
     h+='<div style="display:flex;min-width:0;flex-direction:column;gap:8px">';
     if(activeView==="overview")devices.forEach(function(d){h+=deviceCard(d,now,false,shared.length,null)});
     else if(activeDevice)h+=deviceCard(activeDevice,now,true,shared.length,shared[0]||null);
-    h+="</div>";
-    h+='<div style="min-width:0">'+sharedSection(shared,now)+"</div>";
-    h+="</div>";
     h+=validSection(now);
+    h+="</div>";
+    h+='<div style="display:flex;min-width:0;flex-direction:column;gap:8px">'+sharedSection(shared,now)+scoreSection()+"</div>";
+    h+="</div>";
     h+=prizeSection();
     h+=todaySection(todayDevices,multi);
     h+="</div></div>";

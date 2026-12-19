@@ -18,7 +18,7 @@
 失败只写日志、不影响抽奖；云端采集读不到/过期自动回退直读。
 回滚：停计划任务 FudaiBoardPreprocess 并删 board-data.json，云端自动回退。
 """
-import datetime, hashlib, json, os, re, sys, time
+import datetime, glob, hashlib, json, os, re, sys, time
 
 TZ = datetime.timezone(datetime.timedelta(hours=8))
 DEVICES = [("huawei", "华为", r"C:\fudai"), ("xiaomi", "小米", r"C:\fudai-xiaomi"),
@@ -502,6 +502,118 @@ def valid_rooms(now_dt, clean_room_fn, clean_prize_fn=None):
             "generated_at": now_dt.isoformat(timespec="seconds"),
             "items": items}
 
+# 历史战绩日历(2026-12-19用户): 按日期汇总已确认参加次数/分设备/奖品构成。
+# 只统计核验确认(confirmed is True), 状态不明不算; 奖品名清洗与今日战绩
+# 同一 clean_prize。原始 actions 文件不存在的日期不填数(页面空着),
+# 文件存在但0确认如实记0。过去日期文件不变, 结果缓存 history-cache.json
+# (按文件mtime+size+建议表哈希失效), 今天用 build 已合并轮次实时算。
+HISTORY_CACHE = r"C:\fudai-board\history-cache.json"
+
+def _history_prize(r):
+    """历史奖品名: 与今日战绩同一 clean_prize 基础上合并截断碎片
+    (红米/、红米/R、红米/Red 都是红米; iPhone17256 是 iPhone17 256GB;
+    小米专卖店等店名不是奖品, 归奖品没读清, 不编造)。"""
+    raw = str(r.get("prize") or "").replace(" ", "")
+    m = re.search(r"iPhone(1[0-9]|2[0-9])(ProMax|Pro|Plus)?", raw, re.I)
+    if m:
+        return "iPhone" + m.group(1) + (m.group(2) or "")
+    m = re.search(r"苹果(Duo|Air|\d+(?:ProMax|Pro)?)", raw)
+    if m:
+        return "苹果" + m.group(1)
+    if re.search(r"iPad", raw, re.I):
+        return "iPad"
+    if re.search(r"MacBook", raw, re.I):
+        return "MacBook"
+    if "平板" in raw:
+        return "平板"
+    m = re.search(r"红米(?:/Redmi|Redmi)?([0-9]+[A-Za-z]*)?", raw, re.I)
+    if m:
+        return "红米" + (m.group(1) or "")
+    m = re.search(r"Redmi([0-9]+[A-Za-z]*)", raw, re.I)
+    if m:
+        return "红米" + m.group(1)
+    if "会员红包" in raw:
+        return "会员红包"
+    return "奖品没读清"
+
+def _confirmed_summary(merged):
+    prizes = {}
+    confirmed = 0
+    for r in merged or []:
+        if r.get("confirmed") is not True:
+            continue
+        confirmed += 1
+        p = _history_prize(r)
+        prizes[p] = prizes.get(p, 0) + 1
+    return confirmed, prizes
+
+def history_calendar(today, devices, suggestions):
+    sug_hash = hashlib.sha1(json.dumps(suggestions, sort_keys=True,
+                                       ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
+    cache = load_json(HISTORY_CACHE)
+    if not isinstance(cache, dict):
+        cache = {}
+    cache_dirty = False
+    days = {}
+    coverage = {}
+    for key, label, root in DEVICES:
+        if key == "iphone":
+            continue
+        coverage[key] = []
+        pattern = os.path.join(root, "logs", "actions-*.jsonl")
+        for path in sorted(glob.glob(pattern)):
+            m = re.search(r"actions-(\d{4})(\d{2})(\d{2})\.jsonl$", path)
+            if not m:
+                continue
+            ymd = "".join(m.groups())
+            date = "%s-%s-%s" % m.groups()
+            if ymd > today:
+                continue  # 未来日期文件不算数, 页面必须空着
+            coverage[key].append(date)
+            if ymd == today:
+                merged = (devices.get(key) or {}).get("merged_rounds") or []
+                confirmed, prizes = _confirmed_summary(merged)
+            else:
+                try:
+                    st = os.stat(path)
+                    sig = [int(st.st_mtime), st.st_size, sug_hash, "histprize-v3"]
+                except Exception:
+                    continue
+                ck = "%s|%s" % (key, ymd)
+                hit = cache.get(ck)
+                if isinstance(hit, dict) and hit.get("sig") == sig:
+                    confirmed = int(hit.get("confirmed") or 0)
+                    prizes = dict(hit.get("prizes") or {})
+                else:
+                    parsed = parse_actions(root, key, ymd)
+                    if parsed is None:
+                        continue
+                    rounds, _missed, _shots, _ushots, guard_rounds = parsed
+                    merged, _score = merge_and_score(rounds, [], suggestions,
+                                                     guard_rounds)
+                    confirmed, prizes = _confirmed_summary(merged)
+                    cache[ck] = {"sig": sig, "confirmed": confirmed,
+                                 "prizes": prizes}
+                    cache_dirty = True
+            day = days.setdefault(date, {"confirmed": 0, "devices": {},
+                                         "prizes": {}})
+            day["confirmed"] += confirmed
+            day["devices"][key] = confirmed
+            for p, n in prizes.items():
+                day["prizes"][p] = day["prizes"].get(p, 0) + n
+    if cache_dirty:
+        try:
+            tmp = HISTORY_CACHE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(cache, f, ensure_ascii=False)
+            os.replace(tmp, HISTORY_CACHE)
+        except Exception:
+            pass
+    return {"available": True, "generated_at": iso(now()),
+            "today": "%s-%s-%s" % (today[:4], today[4:6], today[6:8]),
+            "days": days, "coverage": coverage}
+
+
 def build(today):
     suggestions = {}
     sug = load_json(SUGGEST)
@@ -566,6 +678,7 @@ def build(today):
             "valid_rooms": valid_rooms(
                 now(), lambda r: clean_room(r, suggestions),
                 lambda p: clean_prize(p, suggestions)),
+            "history_calendar": history_calendar(today, devices, suggestions),
             "qwen_suggestions_used": len(suggestions)}
 
 
