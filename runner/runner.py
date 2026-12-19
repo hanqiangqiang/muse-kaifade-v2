@@ -2445,7 +2445,7 @@ def biz_alert_check(now=None):
         entered = [t for t in ENTERED_FOCUS.get(canon, []) if now - t < 3600]
         if len(recent) >= 3 and not entered and now - _BIZ_ALERTED.get(canon, 0) > 3600:
             _BIZ_ALERTED[canon] = now
-            alog(canon, "业务告警", f"重点房1小时内列表见到{len(recent)}次但0进房, 变体候选已记录, 别名放行须报人确认不自动放行")
+            alog(canon, "业务告警", f"重点房1小时内列表见到{len(recent)}次但0进房, " + ("本账号已关注, 查去重/退避/对方认领为何没进" if is_followed(canon) else "本账号未关注/变体候选, 别名放行须报人确认不自动放行"))
             _append("alerts", {"ts": iso(), "kind": "focus_seen_no_enter", "room": canon,
                                "seen_1h": len(recent), "escalate": True, "src": "runner"})
     for ev in list(YIELD_EVENTS):
@@ -2742,7 +2742,9 @@ def main():
                     scroll_to_top(); swipe(360, 500, 360, 1300); time.sleep(5)
                     swipes = 0; last_list_sig = None; continue
                 _max_swipes, _patrol_wait = patrol_plan([q["draw"] for q in queue], time.time(), CFG["return_lead_s"])
-                if swipes < _max_swipes:
+                # 2026-12-19全巡实录: 关注主播在列表顶部直播中区, 本屏已无关注房说明已翻进推荐区,
+                # 再上滑只读服装店(小米106屏进房4次)。只在本屏仍有关注房(直播区未翻完)时才上滑找更多。
+                if swipes < _max_swipes and any(is_followed(n) for n, _x, _y in rooms):
                     # 远期队列空档优先巡房多翻屏找关注房(2026-12-18用户), 近轮只翻1屏防耽误返房;
                     # 推荐服装店被关注判定过滤不进, 只花读屏时间
                     last_list_sig = sig
