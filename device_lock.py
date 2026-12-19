@@ -12,7 +12,7 @@
 """
 import json, os, subprocess, time, uuid
 
-ROOT = r"C:\fudai"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATE_DIR = os.path.join(ROOT, "state")
 LOCK_PATH = os.path.join(STATE_DIR, "device_lock.json")
 STATUS_PATH = os.path.join(STATE_DIR, "status-now.json")
@@ -40,7 +40,33 @@ def read_lock(path=LOCK_PATH):
         return None
 
 
-def pid_alive(pid):
+def _process_create_epoch(pid):
+    """Windows进程创建时间(epoch秒); 查不到返回None。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return None
+        try:
+            c, e, kern, user = (wintypes.FILETIME() for _ in range(4))
+            if not k.GetProcessTimes(h, ctypes.byref(c), ctypes.byref(e),
+                                     ctypes.byref(kern), ctypes.byref(user)):
+                return None
+            ticks = (c.dwHighDateTime << 32) | c.dwLowDateTime
+            return ticks / 1e7 - 11644473600  # FILETIME -> epoch
+        finally:
+            k.CloseHandle(h)
+    except Exception:
+        return None
+
+
+def pid_alive(pid, started_at=None):
+    """持锁进程是否还活着。2026-12-16实测PID复用: 小米runner pid9252
+    死后被SecurityHealthService.exe复用, 只查PID存在会永远误判活着、
+    看门狗永不接管。须同时满足: 映像名是python/pythonw, 且(给了
+    started_at时)进程创建时间不晚于持锁时间+120秒。"""
     try:
         pid = int(pid)
     except Exception:
@@ -49,9 +75,22 @@ def pid_alive(pid):
         return False
     if os.name == "nt":
         try:
-            r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"],
+            r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}",
+                                "/FO", "CSV", "/NH"],
                                capture_output=True, timeout=10)
-            return str(pid).encode() in r.stdout
+            import csv, io
+            rows = list(csv.reader(io.StringIO(
+                r.stdout.decode(errors="replace"))))
+            alive = any(len(row) >= 2 and row[1].strip() == str(pid)
+                        and row[0].strip().lower() in
+                        ("python.exe", "pythonw.exe") for row in rows)
+            if not alive:
+                return False
+            if started_at:
+                created = _process_create_epoch(pid)
+                if created and created > float(started_at) + 120:
+                    return False  # PID已被新进程复用
+            return True
         except Exception:
             return True  # 查不清就不接管, 防双写
     try:
@@ -102,7 +141,7 @@ def acquire_decision(lock, owner, pid, now, guard_blocked, maintenance=False):
     if age <= STALE_S:
         return False, f"{lock.get('owner')}持锁中(心跳{age:.0f}秒前)"
     # 心跳过期: 原进程还活着就不接管; 守房状态不因锁过期释放
-    if pid_alive(lock.get("pid")):
+    if pid_alive(lock.get("pid"), lock.get("started_at")):
         return False, f"{lock.get('owner')}心跳过期但进程仍在, 不接管"
     if lock.get("guard_state") and owner != "runner":
         return False, "原持锁者在守房, 锁过期不释放守房, 只有runner可接管续守"

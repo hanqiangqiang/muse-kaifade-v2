@@ -199,7 +199,8 @@ def browse_stagger(peer, now, my_due_at):
 # 核心名+变体后缀放行(刘媛媛海参/贾乃亮早), 同款/旗舰/店类仿冒后缀拦截。
 _FOLLOW_ALIAS = {"陈伯全能王": "陈伯", "宜婴红山茶花": "孙铱", "陈三废": "陈三废姐弟", "高眭眭": "高芋芋",
                  "白鸽搬新家了": "张白鸽", "巴图博谷": "巴图", "刘媛媛媛之有物": "刘媛媛",
-                 "潮爸老刘间": "潮爸老刘"}  # 2026-12-18用户确认变体允许, 实测样本精确别名
+                 "潮爸老刘间": "潮爸老刘", "潮爸老刘播时间": "潮爸老刘",
+                 "潮爸老刘插时间": "潮爸老刘", "潮爸老刘播时": "潮爸老刘"}  # 2026-12-18用户确认变体允许, 实测样本精确别名
 _FOLLOW_PREFIX_ALIAS = (("宜婴红山茶花", "孙铱"), ("遥发服装降温", "遥发服装"))
 def strict_room_key(name):
     k = re.sub(r"^\d{1,2}月\d{1,2}日?", "", str(name or "").strip())
@@ -440,7 +441,8 @@ def pick_divided(room_key, qs, peer, now, lead=300, prio=None, double_rooms=()):
     cands = [q for q in due if abs(q["draw"] - earliest["draw"]) < 180]
     free = [q for q in cands
             if not peer_claimed(room_key, q.get("room"), q["draw"], peer, now)
-            or (strict_room_key(q.get("room")) in double_rooms and q["draw"] - now <= 100)]
+            or (strict_room_key(q.get("room")) in double_rooms and q["draw"] - now <= 100)
+            or q.get("shared_from") == "user"]  # 用户点名轮双台可同抽, 不被对方认领挡(2026-12-19)
     if not free:
         return None  # 对方已认领/已守全部到期轮: 不重复返房, 巡未覆盖房, 条目保留待释放接管
     return min(free, key=lambda q: (prio(q), q["draw"]))

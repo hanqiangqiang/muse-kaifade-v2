@@ -13,19 +13,23 @@ Every incident: alerts-YYYYMMDD.jsonl {found_ts, kind, level, actions, verify, e
 Never tap pay/confirm-payment. Never interrupt guarding （守房等开奖）.
 """
 import json, time, os, subprocess, urllib.request, re, datetime, hashlib
-ROOT = r"C:\fudai"; LOG_DIR = os.path.join(ROOT, "logs"); RUNNER_DIR = os.path.join(ROOT, "runner")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); LOG_DIR = os.path.join(ROOT, "logs"); RUNNER_DIR = os.path.join(ROOT, "runner")
 STATE_DIR = os.path.join(ROOT, "state")
 os.makedirs(LOG_DIR, exist_ok=True); os.makedirs(STATE_DIR, exist_ok=True)
 PAY_KEYS = ["立即支付", "放弃支付", "继续支付", "实付", "收银台", "确认付款",
             "找亲友帮忙付", "立即抢购", "确定放弃最佳优惠"]
 ABANDON_KEYS = ["放弃支付", "确定放弃", "放弃优惠"]
 PKG = "com.ss.android.ugc.aweme"
-VERSION = "graded-v11-channel-heal-attempt2-bridge-alive-20261215"
+VERSION = "shared-v1-20261219"
 import sys as _sys; _sys.path.insert(0, RUNNER_DIR)
 try:
     from device_lock import DeviceLock, read_lock, guard_block, pid_alive
 except Exception:
     DeviceLock = None
+try:
+    import display_profile
+except Exception:
+    display_profile = None
 # --- 2026-12-19用户: 03:00-08:00整理阶段watchdog不拉起抽奖/不读屏/不修通道, 守房收尾除外 ---
 def _hhmm_min(s, default):
     try:
@@ -56,7 +60,7 @@ def _pj_future():
     except Exception:
         return False
 def organize_blocks_resume():
-    return in_organize_window() and not guarding() and not _pj_future()
+    return (in_organize_window() or (in_gap_window() and not cfg().get("gap_browse"))) and not guarding() and not _pj_future()
 def in_active_window(now=None, browse_age_s=None, guard=False):
     """Active = golden drawing window (08:00-15:00, 20:00-01:30),
     browse session (browse log advanced within 10 min), or guarding a
@@ -91,13 +95,13 @@ def alert(kind, level, found_ts, actions, verify, escalate=False):
             json.dump(row, f, ensure_ascii=False)
     return row
 def cfg():
-    c = {"device": "192.168.31.219:5555", "bridge": "http://127.0.0.1:8765"}
+    c = {"device": "", "bridge": ""}
     try: c.update(json.load(open(os.path.join(RUNNER_DIR, "config.json"), encoding="utf-8")))
     except Exception: pass
     return c
 def token():
     try:
-        s = open(r"C:\fudai-bridge\start-bridge.ps1", encoding="utf-8", errors="ignore").read()
+        s = open(cfg().get("bridge_token_script") or os.path.join(ROOT, "bridge", "start-bridge.ps1"), encoding="utf-8", errors="ignore").read()
         m = re.search(r"BRIDGE_TOKEN\s*=\s*'([^']+)'", s)
         return m.group(1) if m else ""
     except Exception: return ""
@@ -108,7 +112,6 @@ def req(path, data=None, timeout=40):
     with urllib.request.urlopen(r, timeout=timeout) as f:
         b = f.read(); return json.loads(b) if b[:1] == b"{" else b
 def req_safe(path, data=None, timeout=40):
-    # bridge 502/超时接住不崩看门狗(动作是否执行未知, 交读屏核实)
     try:
         return req(path, data, timeout=timeout)
     except Exception as e:
@@ -145,8 +148,10 @@ def heal_channel(ok_adb, ok_bridge, attempt):
     found = iso(); actions = []
     if not ok_adb:
         if attempt >= 2:
-            # 双台共用adb server: 另一台在线时kill-server会打断对方(2026-12-18实锤),
-            # 只disconnect/connect本机; 无其他在线设备才允许kill/start
+            # 双台共用adb server: 另一台在线时kill-server会打断对方
+            # (华为看门狗2026-12-18已修, 小米漏同步; 2026-12-19凌晨小米
+            # 每约12分钟kill一次, 华为紧跟识图502)。只disconnect/connect
+            # 本机; 无其他在线设备才允许kill/start
             _others = []
             try:
                 _r = subprocess.run(["adb", "devices"], capture_output=True, timeout=10)
@@ -169,16 +174,36 @@ def heal_channel(ok_adb, ok_bridge, attempt):
         except Exception as e:
             actions.append(f"adb reconnect err:{e}")
     if not ok_bridge:
-        try:
-            r = subprocess.run(["schtasks", "/run", "/tn", "FudaiBridge"], capture_output=True, timeout=20)
-        except Exception as e:
-            actions.append(f"FudaiBridge task err:{e}")
+        r = subprocess.run(["schtasks", "/run", "/tn", cfg().get("bridge_task", "FudaiBridge")], capture_output=True, timeout=20)
         actions.append("FudaiBridge task run")
         time.sleep(5)
     a, b, _ = probe()
     ok = a and b
     alert("channel", 4, found, actions, f"probe adb={a} bridge={b}", escalate=note_result("channel", ok) if not ok else False)
     return ok
+def quiet_reconnect(ok_adb, ok_bridge):
+    """小米没在抽(日志停更且不守房: 已归还停抽, 或还没插电/连WiFi)时
+    通道探活失败不是故障: 只安静重连本机adb/拉bridge等四条件满足,
+    不报L4升级告警, 绝不kill-server(共用adb会打断华为)。
+    2026-12-19凌晨实锤: 旧写法整夜每约70秒一条escalate告警
+    (00:00-05:41共291条), 每约12分钟kill-server一次共29次,
+    华为每次紧跟识图502要重连。真在抽时断线仍走heal_channel告警。"""
+    actions = []
+    if not ok_adb:
+        try:
+            subprocess.run(["adb", "disconnect", cfg()["device"]], capture_output=True, timeout=15)
+            r = subprocess.run(["adb", "connect", cfg()["device"]], capture_output=True, timeout=15)
+            actions.append("adb reconnect: " + (r.stdout + r.stderr).decode(errors="ignore").strip()[:120])
+        except Exception as e:
+            actions.append(f"adb reconnect err:{e}")
+    if not ok_bridge:
+        try:
+            subprocess.run(["schtasks", "/run", "/tn", cfg().get("bridge_task", "FudaiBridge")], capture_output=True, timeout=20)
+            actions.append("bridge task run")
+        except Exception as e:
+            actions.append(f"bridge task err:{e}")
+    clog("channel_quiet_reconnect", f"not drawing, quiet probe only actions={actions}")
+    return actions
 def log_age(name):
     try: return time.time() - os.path.getmtime(os.path.join(LOG_DIR, name))
     except Exception: return 1e9
@@ -225,25 +250,95 @@ def stop_is_stale():
     except Exception:
         pass
     return os.path.exists(os.path.join(STATE_DIR, "stop")) and browse_task_disabled()
+def adb_device_ok():
+    """拉起前四条件全查(仅four_conditions设备), 与runner共用判定。"""
+    if not cfg().get("four_conditions"):
+        return True
+    if display_profile is None:
+        clog("xiaomi_gate", "display_profile模块缺失不启动"); return False
+    try:
+        subprocess.run([r"C:\platform-tools\adb.exe","connect",cfg()["device"]],capture_output=True,timeout=10)
+    except Exception:
+        pass
+    ok, reason, _adb_ok = display_profile.gate_check(cfg()["device"])
+    if not ok:
+        clog("xiaomi_gate", f"四条件不满足不启动: {reason}")
+    return ok
+
+def maybe_restore_original():
+    """停抽/拔电/归还恢复原版设置的兜底(2026-12-16用户)。
+
+    runner正常退出路径自己恢复; 这里覆盖runner硬死、手机当时连不上、
+    开奖后才失效等runner没来得及恢复的情况。每30秒巡检:
+    - 正在等开奖: 不碰, 开奖后再说
+    - 有活着的程序持设备锁(runner/维护): 不抢, 对方退出路径处理
+    - 四条件仍满足且无stop: 手机还在抽奖状态, 不恢复, 等拉起续抽
+    - 条件失效或stop停抽: 恢复原版1080x2400/密度440/120Hz/动画1.0并读回核对;
+      手机连不上时把待恢复落盘, 连上后下一轮巡检补恢复, 不假装已恢复
+    """
+    if not cfg().get("display_profile") or display_profile is None or guarding():
+        return
+    try:
+        lk = read_lock() if DeviceLock is not None else None
+    except Exception:
+        lk = None
+    if lk and pid_alive and pid_alive(lk.get("pid"), lk.get("started_at")):
+        return
+    stop_present = os.path.exists(os.path.join(STATE_DIR, "stop")) and not stop_is_stale()
+    ok, reason, adb_ok = display_profile.gate_check(cfg()["device"])
+    if ok and not stop_present:
+        return
+    state = display_profile.load_profile_state(STATE_DIR)
+    if state.get("profile") == "original" and not state.get("pending"):
+        return
+    why = "stop文件停抽" if stop_present else f"四条件失效: {reason}"
+    if not adb_ok:
+        if state.get("desired_profile") != "original" or not state.get("pending"):
+            display_profile.mark_pending(STATE_DIR, "original", why, error=reason)
+            clog("display_profile", f"待恢复原版已落盘(手机连不上, 连上后补恢复) reason={why}")
+        return
+    def _restore():
+        done, data = display_profile.apply_display_profile(
+            cfg()["device"], "original", f"watchdog兜底 {why}", STATE_DIR,
+            log=clog, attempts=1)
+        clog("display_profile",
+             f"watchdog恢复原版{'已读回核对' if done else '未成待重试'} reason={why} "
+             f"readback={data.get('readback')} error={data.get('error')}")
+        return done
+    if DeviceLock is not None:
+        lk2 = DeviceLock("watchdog", maintenance=True)
+        got, why_not = lk2.acquire(wait_s=0)
+        if not got:
+            clog("display_profile", f"恢复原版等设备锁({why_not}), 下一轮巡检重试 reason={why}")
+            return
+        try:
+            _restore()
+        finally:
+            lk2.release()
+    else:
+        _restore()
+
 def resume_task(actions):
+    """返回True=已拉起程序; False=四条件不满足/整理阶段正常不启动(不是故障)。"""
+    if organize_blocks_resume():
+        actions.append("organize_window_no_resume"); return False
+    if not adb_device_ok():
+        actions.append("xiaomi_gate_not_met_no_start")
+        return False
     """Resume owning program: stop-file present = browse mode, else runner.
     Stale stop (browse task disabled): clear stop files, resume runner."""
-    if organize_blocks_resume():
-        actions.append("organize_window_no_resume"); return
     if stop_is_stale():
         for name in ("stop", "browse-stop"):
             try: os.remove(os.path.join(STATE_DIR, name))
             except OSError: pass
         actions.append("stale_stop_cleared_browse_disabled")
-    try:
-        if os.path.exists(os.path.join(STATE_DIR, "stop")):
-            r = subprocess.run(["schtasks", "/run", "/tn", "FudaiBrowse"], capture_output=True, timeout=20)
-            actions.append("resume FudaiBrowse")
-        else:
-            r = subprocess.run(["schtasks", "/run", "/tn", "FudaiRunner"], capture_output=True, timeout=20)
-            actions.append("resume FudaiRunner")
-    except Exception as e:
-        actions.append(f"resume task err:{e}")
+    if os.path.exists(os.path.join(STATE_DIR, "stop")):
+        r = subprocess.run(["schtasks", "/run", "/tn", cfg().get("browse_task") or "FudaiBrowse"], capture_output=True, timeout=20)
+        actions.append("resume FudaiBrowse")
+    else:
+        r = subprocess.run(["schtasks", "/run", "/tn", cfg().get("runner_task", "FudaiRunner")], capture_output=True, timeout=20)
+        actions.append("resume FudaiRunner")
+    return True
 def goto_target(actions):
     """Back/tap 首页 until feed or live page. Returns page type."""
     for i in range(4):
@@ -346,7 +441,7 @@ def maintenance_lock_active(lk, now=None):
         _cloud = int(lk.get("pid") or 0) <= 0
     except Exception:
         _cloud = True
-    if not _cloud and not pid_alive(lk.get("pid")):
+    if not _cloud and not pid_alive(lk.get("pid"), lk.get("started_at")):
         return False
     try:
         hb_age = now - float(lk.get("heartbeat_at") or 0)
@@ -377,7 +472,7 @@ def resume_dead_runner(found, act_age, brw_age, wait_cap_s=200):
         lk = read_lock() if DeviceLock is not None else None
     except Exception:
         lk = None
-    if lk and lk.get("owner") == "runner" and pid_alive(lk.get("pid")):
+    if lk and lk.get("owner") == "runner" and pid_alive(lk.get("pid"), lk.get("started_at")):
         return False  # runner还活着只是日志停更, 走原维护锁路径读屏处理
     if maintenance_lock_active(lk):
         # 维护持锁期间不拉起(拉起也拿不到设备锁只会空转误报), 等锁释放后立刻拉起,
@@ -398,14 +493,17 @@ def resume_dead_runner(found, act_age, brw_age, wait_cap_s=200):
                  f"owner={lk.get('owner')} pid={lk.get('pid')} waited={waited}s; resume next review")
             return True
         clog("maintenance_lock_released_resume_now", f"waited={waited}s; resume runner now")
-        if lk and lk.get("owner") == "runner" and pid_alive(lk.get("pid")):
+        if lk and lk.get("owner") == "runner" and pid_alive(lk.get("pid"), lk.get("started_at")):
             return False  # 等待期间runner已被人拉起, 不重复拉
     actions = [f"actions_age={int(act_age)}s browse_age={int(brw_age)}s",
                "runner_dead_resume_no_maintenance_lock"]
     today = f"{datetime.datetime.now():%Y%m%d}"
     stop = os.path.exists(os.path.join(STATE_DIR, "stop")) and not stop_is_stale()
     before = log_age(f"browse-{today}.jsonl") if stop else log_age(f"actions-{today}.jsonl")
-    resume_task(actions)
+    if not resume_task(actions):
+        # 四条件不满足=母亲手机正常归还停抽, 日志停更是预期, 不报log_stale告警
+        clog("xiaomi_gate", "四条件不满足, 正常归还停抽, 不报日志停更告警")
+        return True
     ok = False
     for _ in range(9):
         time.sleep(5)
@@ -452,13 +550,12 @@ def page_review():
     today = f"{datetime.datetime.now():%Y%m%d}"
     act_age = log_age(f"actions-{today}.jsonl"); brw_age = log_age(f"browse-{today}.jsonl")
     if in_gap_window() and not guarding() and not _pj_future():
-        # 中间时段华为runner待命+每半小时刷视频, 日志间隔长属正常不读屏不告警;
-        # runner真死了才拉起(拉起后仍是中间时段待命不抽)
+        # 中间/待命时段runner待命(+刷视频设备), 日志间隔长正常不读屏不告警; 真死了才拉起待命
         try:
             lk = read_lock() if DeviceLock is not None else None
         except Exception:
             lk = None
-        if act_age > 180 and not (lk and lk.get("owner") == "runner" and pid_alive(lk.get("pid"))):
+        if act_age > 180 and not (lk and lk.get("owner") == "runner" and pid_alive(lk.get("pid"), lk.get("started_at"))):
             resume_dead_runner(iso(), act_age, brw_age)
         return
     if not in_active_window(browse_age_s=brw_age, guard=guarding()):
@@ -500,6 +597,10 @@ if __name__ == "__main__":
     last = None; fails = 0; heals = 0; last_review = 0
     clog("watchdog_start", f"pid={os.getpid()} {VERSION} graded L1payment L2stuck L3logstale L4channel L5guard-record review=60s")
     while True:
+        try:
+            maybe_restore_original()
+        except Exception as e:
+            clog("display_profile_err", str(e))
         ok_adb, ok_bridge, detail = probe(); state = (ok_adb, ok_bridge)
         if state != last:
             clog("probe_state", f"adb={ok_adb} bridge={ok_bridge} {detail}"); last = state
@@ -512,9 +613,11 @@ if __name__ == "__main__":
         else:
             # 通道探活失败时page_review不跑, 停更拉起不能被通道故障挡住
             _t = f"{datetime.datetime.now():%Y%m%d}"
-            if log_age(f"actions-{_t}.jsonl") > 180 and not guarding():
+            _act_age = log_age(f"actions-{_t}.jsonl")
+            _drawing = _act_age <= 180 or guarding()
+            if _act_age > 180 and not guarding():
                 # 走resume_dead_runner统一入口: 维护持锁时等释放再拉, 不许探活失败分支绕锁反复拉起
-                resume_dead_runner(iso(), log_age(f"actions-{_t}.jsonl"), log_age(f"browse-{_t}.jsonl"))
+                resume_dead_runner(iso(), _act_age, log_age(f"browse-{_t}.jsonl"))
                 clog("stale_resume_probe_fail", "probe fail + log stale>180, via resume_dead_runner")
             fails += 1
             _today = f"{datetime.datetime.now():%Y%m%d}"
@@ -527,6 +630,11 @@ if __name__ == "__main__":
             elif fails >= 2 and guarding():
                 clog("heal_deferred_guarding", f"adb={ok_adb} bridge={ok_bridge}; 守房中不重启通道, 开奖后再修")
                 fails = 0
+            elif fails >= 2 and not _drawing and cfg().get("four_conditions"):
+                # 没在抽=正常归还/等四条件, 安静重连等插电, 不告警不kill-server
+                try: quiet_reconnect(ok_adb, ok_bridge)
+                except Exception as e: clog("quiet_reconnect_err", str(e))
+                fails = 0; last = None
             elif fails >= 2:
                 heals += 1
                 try: heal_channel(ok_adb, ok_bridge, attempt=heal_attempt_for(heals))
