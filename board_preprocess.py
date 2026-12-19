@@ -510,31 +510,35 @@ def valid_rooms(now_dt, clean_room_fn, clean_prize_fn=None):
 HISTORY_CACHE = r"C:\fudai-board\history-cache.json"
 
 def _history_prize(r):
-    """历史奖品名: 与今日战绩同一 clean_prize 基础上合并截断碎片
-    (红米/、红米/R、红米/Red 都是红米; iPhone17256 是 iPhone17 256GB;
-    小米专卖店等店名不是奖品, 归奖品没读清, 不编造)。"""
+    """历史奖品名归一(2026-12-19 15:21用户): iPhone写i17/i17pro/i18/
+    iduo, 华为/红米/小米不分型号统一写品牌, iPad/MacBook/平板保持原名;
+    奖品没读清返回None, 该轮不进日历(按次数按奖品都不放)。"""
     raw = str(r.get("prize") or "").replace(" ", "")
     m = re.search(r"iPhone(1[0-9]|2[0-9])(ProMax|Pro|Plus)?", raw, re.I)
     if m:
-        return "iPhone" + m.group(1) + (m.group(2) or "")
-    m = re.search(r"苹果(Duo|Air|\d+(?:ProMax|Pro)?)", raw)
+        return "i" + m.group(1) + (m.group(2).lower() if m.group(2) else "")
+    m = re.search(r"苹果(Duo|Air|1[0-9]|2[0-9])(ProMax|Pro)?", raw)
     if m:
-        return "苹果" + m.group(1)
+        if m.group(1) == "Duo":
+            return "iduo"
+        if m.group(1) == "Air":
+            return "iair"
+        return "i" + m.group(1) + (m.group(2).lower() if m.group(2) else "")
     if re.search(r"iPad", raw, re.I):
         return "iPad"
     if re.search(r"MacBook", raw, re.I):
         return "MacBook"
     if "平板" in raw:
         return "平板"
-    m = re.search(r"红米(?:/Redmi|Redmi)?([0-9]+[A-Za-z]*)?", raw, re.I)
-    if m:
-        return "红米" + (m.group(1) or "")
-    m = re.search(r"Redmi([0-9]+[A-Za-z]*)", raw, re.I)
-    if m:
-        return "红米" + m.group(1)
+    if re.search(r"红米|Redmi", raw, re.I):
+        return "红米"
+    if "华为" in raw or re.search(r"荣耀|HUAWEI", raw, re.I):
+        return "华为"
+    if "小米" in raw and "专卖店" not in raw and "官方授权店" not in raw:
+        return "小米"
     if "会员红包" in raw:
         return "会员红包"
-    return "奖品没读清"
+    return None
 
 def _confirmed_summary(merged):
     prizes = {}
@@ -542,8 +546,10 @@ def _confirmed_summary(merged):
     for r in merged or []:
         if r.get("confirmed") is not True:
             continue
-        confirmed += 1
         p = _history_prize(r)
+        if p is None:
+            continue  # 奖品没读清不进日历, 两个模式都不放
+        confirmed += 1
         prizes[p] = prizes.get(p, 0) + 1
     return confirmed, prizes
 
@@ -576,7 +582,7 @@ def history_calendar(today, devices, suggestions):
             else:
                 try:
                     st = os.stat(path)
-                    sig = [int(st.st_mtime), st.st_size, sug_hash, "histprize-v3"]
+                    sig = [int(st.st_mtime), st.st_size, sug_hash, "histprize-v4"]
                 except Exception:
                     continue
                 ck = "%s|%s" % (key, ymd)
