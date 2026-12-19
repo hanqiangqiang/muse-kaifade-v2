@@ -544,6 +544,48 @@ def save_queue():
     # 与room_state/browse_state共用_atomic_json(重试+直写兜底+不抛异常),
     # 不再自带一份无保护replace(2026-12-15 15:29崩溃根因)
     _atomic_json(os.path.join(STATE_DIR, "queue.json"), queue)
+
+def import_user_queue():
+    """用户提醒轮次入口: 外部写 state/user_queue.json [{room,prize,draw,found_at}],
+    主循环每轮导入合并(同房开奖差<90秒去重, 已有条目只补来源标), 导入后清空文件。
+    来源 shared_from=user, 看板显示用户提醒, 不冒充本机发现。"""
+    path=os.path.join(STATE_DIR,"user_queue.json")
+    try:
+        items=json.load(open(path,encoding="utf-8"))
+    except Exception:
+        return
+    if not isinstance(items,list) or not items:
+        return
+    now=time.time(); changed=False
+    for it in items:
+        try:
+            room=str(it["room"]); draw=float(it["draw"])
+        except Exception:
+            continue
+        if draw<=now+20:
+            alog(room,"用户提醒",f"提醒轮次已过期({iso(draw)}开奖), 不导入")
+            continue
+        hit=None
+        for q in queue:
+            if room_key(q.get("room",""))==room_key(room) and abs(q.get("draw",0)-draw)<90:
+                hit=q; break
+        if hit is not None:
+            if hit.get("shared_from")!="user":
+                hit["shared_from"]="user"; hit["source"]="user"; changed=True
+                alog(room,"用户提醒",f"已有队列条目补来源标用户提醒 {iso(draw)}开奖")
+            continue
+        queue.append({"room":room,"prize":it.get("prize") or "iPhone","draw":draw,
+                      "found_at":it.get("found_at"),"shared_from":"user","source":"user",
+                      "page_kind":"target","followed_known":True})
+        changed=True
+        alog(room,"用户提醒",f"用户提醒轮次导入队列 {it.get('prize')} {iso(draw)}开奖")
+    try:
+        _atomic_json(path,[])
+    except Exception:
+        pass
+    if changed:
+        queue.sort(key=lambda x:x["draw"]); save_queue()
+
 def load_queue():
     global queue
     try:
@@ -2494,6 +2536,7 @@ def main():
                 alog("汇总", "达到max_joins", f"已参加{stats['joined']}轮，停止验证")
                 break
             queue[:] = [q for q in queue if q["draw"] > time.time() + 20]
+            import_user_queue()
             save_queue()
             COORD_BROWSE_DUE[0] = next_browse_at
             coord_sync(); coord_publish()
