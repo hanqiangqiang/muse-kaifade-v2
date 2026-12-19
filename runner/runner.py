@@ -547,6 +547,51 @@ def save_queue():
     # 与room_state/browse_state共用_atomic_json(重试+直写兜底+不抛异常),
     # 不再自带一份无保护replace(2026-12-15 15:29崩溃根因)
     _atomic_json(os.path.join(STATE_DIR, "queue.json"), queue)
+def import_user_queue():
+    """用户提醒轮次入口(2026-12-19补小米: 此前只有华为有, 小米写user_queue永远看不见,
+    13:09用户点名小米先去陈三废同轮漏掉)。外部写 state/user_queue.json
+    [{room,prize,draw,found_at}], 主循环顶部+巡房每屏导入合并(同房开奖差<90秒去重),
+    导入后清空。来源shared_from=user=用户点名双台可同抽, 不被peer认领拦。
+    本账号未关注的房followed_known=False不返房(只抽已关注, 待关注办完再抽)。
+    返回True=队列已有到返房时间的急轮, 巡房应中断回主循环顶部返房。"""
+    path=os.path.join(STATE_DIR,"user_queue.json")
+    try:
+        items=json.load(open(path,encoding="utf-8"))
+    except Exception:
+        items=[]
+    if isinstance(items,list) and items:
+        now=time.time(); changed=False
+        for it in items:
+            try:
+                room=str(it["room"]); draw=float(it["draw"])
+            except Exception:
+                continue
+            if draw<=now+20:
+                alog(room,"用户提醒",f"提醒轮次已过期({iso(draw)}开奖), 不导入")
+                continue
+            hit=None
+            for q in queue:
+                if room_key(q.get("room",""))==room_key(room) and abs(q.get("draw",0)-draw)<90:
+                    hit=q; break
+            if hit is not None:
+                if hit.get("shared_from")!="user":
+                    hit["shared_from"]="user"; hit["source"]="user"; changed=True
+                    alog(room,"用户提醒",f"已有队列条目补来源标用户提醒 {iso(draw)}开奖")
+                continue
+            _fol=is_followed(room)
+            queue.append({"room":room,"prize":it.get("prize") or "iPhone","draw":draw,
+                          "found_at":it.get("found_at"),"shared_from":"user","source":"user",
+                          "page_kind":"target","followed_known":bool(_fol)})
+            changed=True
+            alog(room,"用户提醒",f"用户提醒轮次导入队列 {it.get('prize') or 'iPhone'} {iso(draw)}开奖 本账号已关注={_fol}" + ("" if _fol else " 未关注不返房待关注办完"))
+        try:
+            _atomic_json(path,[])
+        except Exception:
+            pass
+        if changed:
+            queue.sort(key=lambda x:x["draw"]); save_queue()
+    lead=CFG.get("return_lead_s",120)
+    return any(q.get("draw",0)-time.time()<=lead and q.get("followed_known") is not False for q in queue)
 def load_queue():
     global queue
     try:
@@ -1968,7 +2013,7 @@ def handle_panel(room, d, _retry=0, expected=None):
             queue.append({"room": room, "prize": prize, "draw": time.time() + secs, "found_at": iso(), "page_kind": _kind})
             queue.sort(key=lambda q: q["draw"]); save_queue()
         return "readonly"
-    _allow_double = [False]
+    _allow_double = [any(q.get("shared_from") == "user" and room_key(q.get("room","")) == room_key(room) and abs(q.get("draw",0) - (time.time() + secs)) < 90 for q in queue)]
     # 双台协同判定(参加前): 同批次分工/更近iPhone两台都去/跨台撞时间让位
     if COORD is not None and CFG.get("mode") == "live":
         try:
@@ -1976,7 +2021,7 @@ def handle_panel(room, d, _retry=0, expected=None):
             _act, _detail, _tq = COORD.decide(room_key, room, prize, time.time() + secs,
                                               queue, COORD_PEER[0], time.time(),
                                               can_join=is_followed,
-                                              double_room=is_double_room(room))
+                                              double_room=is_double_room(room) or _allow_double[0])
             if _act != "join":
                 # 让位闭环(2026-12-18): 先用本机身份验证目标可执行并建接管任务才让位, 建不了不让位
                 _takeover = None
@@ -2048,7 +2093,7 @@ def check_room(room, ax, ay, claimed=False, expected=None):
     # 所有进房入口先扫描认领(P0-4); return_to已参加认领时claimed=True不重复拦
     if COORD is not None and not claimed and hasattr(COORD, "try_scan_claim"):
         _within = 120 if is_focus(room) else 300
-        _ok, _cd = COORD.try_scan_claim(COORD_ID, room_key, room, _within, bypass_peer_guard=is_double_room(room))
+        _ok, _cd = COORD.try_scan_claim(COORD_ID, room_key, room, _within, bypass_peer_guard=is_double_room(room) or any(q.get("shared_from") == "user" and room_key(q.get("room","")) == room_key(room) for q in queue))
         alog(room, "协同", f"claim_attempt scan result={_ok} reason={_cd.get('reason')} owner={_cd.get('owner')} peer_age={_cd.get('peer_age')} within_used={_cd.get('within_used')}")
         if not _ok:
             return "skip_claimed"
@@ -2188,7 +2233,7 @@ def return_to(q):
     if COORD is not None and hasattr(COORD, "try_join_claim"):
         _ok, _cd = COORD.try_join_claim(COORD_ID, room_key, room, q["draw"],
                                         prefer_peer=(COORD_ID == "xiaomi"), account=COORD_ID,
-                                        allow_double=is_double_room(room) and q["draw"] - time.time() <= 100)
+                                        allow_double=(is_double_room(room) and q["draw"] - time.time() <= 100) or q.get("shared_from") == "user")
         alog(room, "协同", f"claim_attempt return_to result={_ok} reason={_cd.get('reason')} owner={_cd.get('owner')} peer_age={_cd.get('peer_age')}")
         if not _ok:
             return "skip_claimed"
@@ -2538,6 +2583,7 @@ def main():
                 alog("汇总", "达到max_joins", f"已参加{stats['joined']}轮，停止验证")
                 _exit_reason="max_joins"
                 break
+            import_user_queue()
             queue[:] = [q for q in queue if q["draw"] > time.time() + 20]
             save_queue()
             COORD_BROWSE_DUE[0] = next_browse_at
@@ -2616,6 +2662,9 @@ def main():
                 alog("列表页", "查房", "未在列表页，回列表")
                 if navigate_to_list() is None:
                     time.sleep(10)
+                continue
+            if import_user_queue():
+                alog("列表页","用户提醒","巡房中导入到返房时间的急轮, 中断巡房回主循环返房")
                 continue
             A = CFG["a_rooms"]
             rooms = [r for r in rooms if not is_pseudo_room(r[0]) and len(r[0]) >= 2 and "没有更多" not in r[0]]
@@ -2706,11 +2755,22 @@ def main():
                     # 每等60秒再上滑一屏, 越翻越深进服装店区, 返房前还要花约40秒爬回顶部)
                     scroll_to_top()
                     wait_s = patrol_plan([q["draw"] for q in queue], time.time(), CFG["return_lead_s"])[1]
-                    time.sleep(wait_s + 1); swipes = 0
+                    _waited = 0
+                    while _waited < wait_s + 1:
+                        if import_user_queue(): break
+                        time.sleep(min(2, wait_s + 1 - _waited)); _waited += 2
+                    swipes = 0
+                    if import_user_queue(): continue
                     navigate_to_list(); continue
                 alog("列表页", "查房", "无新房间，回顶部等15秒刷新巡房")
                 scroll_to_top()
-                time.sleep(12); navigate_to_list(); swipes = 0; continue
+                _waited = 0
+                while _waited < 12:
+                    if import_user_queue(): break
+                    time.sleep(2); _waited += 2
+                if import_user_queue():
+                    swipes = 0; continue
+                navigate_to_list(); swipes = 0; continue
             name, ax, ay = cand
             visited_at[room_key(name)] = time.time()
             try:

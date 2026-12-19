@@ -438,7 +438,8 @@ def pick_divided(room_key, qs, peer, now, lead=300, prio=None, double_rooms=()):
     cands = [q for q in due if abs(q["draw"] - earliest["draw"]) < 180]
     free = [q for q in cands
             if not peer_claimed(room_key, q.get("room"), q["draw"], peer, now)
-            or (strict_room_key(q.get("room")) in double_rooms and q["draw"] - now <= 100)]
+            or (strict_room_key(q.get("room")) in double_rooms and q["draw"] - now <= 100)
+            or q.get("shared_from") == "user"]  # 用户点名轮双台可同抽, 不被对方认领挡(2026-12-19)
     if not free:
         return None  # 对方已认领/已守全部到期轮: 不重复返房, 巡未覆盖房, 条目保留待释放接管
     return min(free, key=lambda q: (prio(q), q["draw"]))
