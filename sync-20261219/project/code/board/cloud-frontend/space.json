@@ -1,0 +1,20 @@
+{
+  "description": "A live dashboard showing which Douyin live rooms currently have an iPhone lucky-bag draw and how long until each draw.",
+  "entry": "client/dist/index.html",
+  "name": "手机抽奖",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "iphone-fu-dai-kan-ban",
+  "targets": [
+    "mobile",
+    "desktop",
+    "widget"
+  ],
+  "widgets": [
+    {
+      "id": "next-draw",
+      "name": "最近一轮 iPhone 福袋",
+      "refreshMinutes": 2
+    }
+  ]
+}

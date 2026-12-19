@@ -1,0 +1,118 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1797217755603,
+      "tag": "0001_initial",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1797217755603,
+      "tag": "0002_board_snapshots_replace_entries",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797218198589,
+      "tag": "0003_add_today_source_to_snapshots",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1797220552397,
+      "tag": "0004_add_fetched_at_and_poll_error_to_snapshots",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797393646630,
+      "tag": "0005_add_device_columns_to_snapshots",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1797469766743,
+      "tag": "0006_add_shared_from_and_claim_by_to_queue_rounds",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797511593382,
+      "tag": "0007_board_collection_and_device_evidence",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1797511771421,
+      "tag": "0008_add_actions_date_to_snapshots",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1797556329125,
+      "tag": "0009_add_join_screenshot_refs",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1797570058029,
+      "tag": "0010_add_run_state_to_snapshots",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1797603049472,
+      "tag": "0011_add_no_record_to_snapshots",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1797658259003,
+      "tag": "0012_add_unconfirmed_screenshot_refs",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1797660366017,
+      "tag": "0013_add_prize_situation_to_board_collection",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1797662078200,
+      "tag": "0014_add_valid_rooms_to_board_collection",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1797664334558,
+      "tag": "0015_add_history_calendar_to_board_collection",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "6",
+      "when": 1797664731574,
+      "tag": "0016_add_score_confirmed_to_snapshots",
+      "breakpoints": true
+    }
+  ]
+}

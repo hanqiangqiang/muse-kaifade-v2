@@ -1,0 +1,89 @@
+/* Web-font slot: uncomment the line below and put your font there. A web-font
+   @import must come before the Tailwind import — an @import placed after any
+   other rule is a build error, and it is reported against a line number in the
+   expanded Tailwind output, far past the end of this file, so the message
+   cannot point you at the mistake. */
+/* @import url('https://fonts.googleapis.com/css2?family=Your+Font:wght@400..700&display=swap'); */
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+  --text-4xl: 36px;
+  --text-4xl--line-height: 40px;
+  --text-5xl: 48px;
+  --text-5xl--line-height: 52px;
+}
+
+/* 双机监控仪表盘配色：状态色固定不混用——等开奖蓝、发现未参加琥珀、
+   停更红、已开奖未中灰、已中奖绿。 */
+:root {
+  color-scheme: light dark;
+  --bg: #f3f5f8;
+  --surface: #ffffff;
+  --text: #17212f;
+  --dim: #667085;
+  --faint: #98a2b3;
+  --border: #e6eaf0;
+  --accent: #2563eb;
+  --on-accent: #ffffff;
+  --track: #e8ecf2;
+  --wait: #1d4ed8;
+  --wait-soft: #eff6ff;
+  --amber: #b45309;
+  --amber-soft: #fffbeb;
+  --good: #027a48;
+  --good-soft: #ecfdf3;
+  --bad: #b42318;
+  --bad-soft: #fef3f2;
+  --gray-soft: #f2f4f7;
+  --radius: 12px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1219;
+    --surface: #151d28;
+    --text: #e8eef6;
+    --dim: #9aa8bc;
+    --faint: #6e7d92;
+    --border: #243041;
+    --accent: #3b82f6;
+    --on-accent: #ffffff;
+    --track: #1c2635;
+    --wait: #60a5fa;
+    --wait-soft: rgba(59, 130, 246, 0.14);
+    --amber: #f5b04c;
+    --amber-soft: rgba(245, 176, 76, 0.13);
+    --good: #32d583;
+    --good-soft: rgba(50, 213, 131, 0.13);
+    --bad: #f97066;
+    --bad-soft: rgba(249, 112, 102, 0.13);
+    --gray-soft: #1c2635;
+  }
+}
+
+/* Phone tap targets: at least 32px tall. */
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2rem;
+  }
+}
