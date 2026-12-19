@@ -13,7 +13,7 @@
 | 抖音福袋凌晨四家AI复盘 | 每2天 01:40（下次2026-12-21） | 定时叫醒 | 凌晨把全天原始事实材料包给四家 AI 开放讨论找问题（Gemini 停用缺席），汇总优化结论；材料只给事实不给看法。 | [douyin-fudai-nightly-four-ai-review.md](douyin-fudai-nightly-four-ai-review.md) |
 | 抖音福袋待查结果凌晨检查 | 每天 03:00 | 定时叫醒（整理时段） | 整理时段查抖音通知给待查轮次定性（中奖才报用户），顺手做华为抖音每日重启。 | [douyin-fudai-result-check-3am.md](douyin-fudai-result-check-3am.md) |
 | 抖音福袋8点前收尾核对 | 每天 07:30 | 定时叫醒（整理时段） | 08:00 恢复抽奖前把前一天全天+当天凌晨轮次全部核对收尾，待查不许无期限留着，查不完写明剩什么卡在哪。 | [douyin-fudai-morning-wrapup-0730.md](douyin-fudai-morning-wrapup-0730.md) |
-| 手机抽奖看板刷新 | 每 2 分钟 | 脚本定时（不叫醒 AI，基本不费 token） | 脚本刷新云端手机抽奖看板数据，不操作手机。 | [iphone-fudai-kanban-refresh.md](iphone-fudai-kanban-refresh.md) |
+| 手机抽奖看板刷新 | 黄金时段每 2 分钟，时段外禁用不触发 | 脚本定时（不叫醒 AI，基本不费 token） | 脚本刷新云端手机抽奖看板数据，不操作手机。 | [iphone-fudai-kanban-refresh.md](iphone-fudai-kanban-refresh.md) |
 | 每周 Gmail 摘要 | 每周一上午 | 定时叫醒 | 每周汇总过去 7 天 Gmail，去重后只报新增、变化或需处理事项。 | [weekly-gmail-summary.md](weekly-gmail-summary.md) |
 | Muse 心跳 | 每 30 分钟 | 系统心跳（无正文） | Muse 系统心跳，无任务正文；福袋存活检查已改脚本探活 fudai-probe，不靠这个。 | [heartbeat.md](heartbeat.md) |
 | 福袋脚本探活（hook） | 每 2 分钟脚本只读检查 | 异常才叫醒（正常安静不费 token） | 脚本查双台日志停更、stop 残留、恢复失败、看板数字不一致等，正常不叫醒，异常才叫醒按原心跳闭环处理。 | [hook-fudai-probe.md](hook-fudai-probe.md) |
