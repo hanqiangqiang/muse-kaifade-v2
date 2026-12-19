@@ -279,7 +279,7 @@ def prize_period_end(now_epoch=None):
 # 明确不抽的产品词表: 必须能明确识别出是什么产品才整时段跳过;
 # 没读清/截断乱码不在此列, 维持非目标冷却15/30/45, 防识图误读误跳整时段。
 EXPLICIT_NON_TARGET_PRODUCTS = (
-    "电瓶车", "电动车", "摩托车", "拍立得", "一次成像", "洗衣凝珠", "洗衣液",
+    "电动自行车", "电瓶车", "电动车", "自行车", "摩托车", "Osmo", "大疆", "拍立得", "一次成像", "洗衣凝珠", "洗衣液",
     "凝珠", "手机壳", "保护壳", "保护套", "儿童手表", "扫地机器人", "大疆相机",
     "相机", "耳机", "手环", "充电器", "数据线", "钢化膜", "表带", "支架",
     "空调", "冰箱", "洗衣机", "电视机", "音箱", "音响", "键盘", "鼠标")
@@ -287,7 +287,7 @@ def explicit_non_target_product(seg):
     """奖品段明确读到不抽的产品名才返回该产品, 否则None(纯函数可单测)。"""
     t = normalize_prize_text(seg or "") if "normalize_prize_text" in globals() else (seg or "")
     for p in EXPLICIT_NON_TARGET_PRODUCTS:
-        if p in t:
+        if p.lower() in t.lower():
             return p
     return None
 def clean_prize_name(prize, product=None):
@@ -295,6 +295,11 @@ def clean_prize_name(prize, product=None):
     if product:
         return product
     t = normalize_prize_text(prize or "") if "normalize_prize_text" in globals() else (prize or "")
+    if re.search(r"osmo\s*pocket\s*3", t, re.I):
+        return "Osmo Pocket 3"
+    _tab = re.search(r"(\d+(?:\.\d+)?)\s*英寸[^，。]{0,16}?平", t)
+    if _tab and "平板" not in t:
+        return _tab.group(1) + "英寸平板"
     p = explicit_non_target_product(t)
     m = re.search(r"(iPhone\s*\d*\s*(?:Pro\s*Max|Pro|Plus)?|iPad[^\s，。]*|MacBook[^\s，。]*|"
                   r"苹果\s*(?:Duo|Air|1[678])[^\s，。]*|(?:红米|Redmi)[\s/]*(?:Redmi\s*)?\d{1,2}[A-Za-z]?|"
@@ -508,6 +513,17 @@ def record_non_target(room, prize, product=None):
     if skip_until:
         coord_publish("奖品变不抽产品本时段跳过", force=True)
     return int(st["next_scan_at"] - now), st["non_target_streak"]
+def record_uncertain_cooldown(room, secs):
+    """奖品判不确定(审计2026-12-19深夜9次重进占382秒): 同一轮只读一次,
+    冷却到本轮开奖后30秒再巡; 倒计时未读到给10分钟。不启动非目标计数,
+    不整时段跳过(没读清不能误跳), 下一轮重新判断。"""
+    rk, st = _rstate(room); now = time.time()
+    until = now + secs + 30 if secs else now + 600
+    st["uncertain_until"] = until
+    st["next_scan_at"] = max(st.get("next_scan_at", 0) or 0, until,
+                             st.get("period_skip_until") or 0)
+    nobag_until[rk] = st["next_scan_at"]; save_room_state()
+    return int(st["next_scan_at"] - now)
 # 可能已参加状态持久化: 点击参加前先落盘, 崩溃重启不丢, 绝不因状态不明自动退房
 POSSIBLY_JOINED_PATH = os.path.join(STATE_DIR, "possibly_joined.json")
 def save_possibly_joined(room, prize, draw_epoch, state="possibly_joined", paid_total=None):
@@ -599,6 +615,8 @@ def room_key(name):
     k = ocr_fix(str(name)).strip()
     k = re.sub(r"^\d{1,2}月\d{1,2}日?", "", k)          # 日期前缀 12月15日潮爸老刘
     k = re.sub(r"\d{1,2}月\d{1,2}.*$", "", k)           # 日期后缀 琦儿12月15.
+    k = re.sub(r"月\d{1,2}日.*$", "", k)                  # 深夜徐老师月19日 -> 深夜徐老师(审计:双条目重复进房)
+    k = re.sub(r"\d{1,2}日.*$", "", k)                    # 郭小胖19日4块多 -> 郭小胖
     k = re.sub(r"^(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?=[\u4e00-\u9fff])", "", k)  # 1215潮爸老刘
     k = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", k)     # 去标点/省略号/括号
     k = k.lower()                                          # 拉丁大小写变体同键
@@ -795,6 +813,10 @@ def classify_panel(txt, seg="", room=None):
     target=真福袋目标; nontarget=明确非目标; uncertain=不确定有限重读不冷却。
     真会员特殊放行默认关(CFG member_special_allow), 无样本宁漏不错。"""
     t = normalize_prize_text(txt or ""); sg = normalize_prize_text(seg or "")
+    if "福袋奖品" in t and "prize_segment" in globals():
+        _full = normalize_prize_text(prize_segment(t))
+        if len(_full) > len(sg):
+            sg = _full
     has_bag = any(k in t for k in ("福袋奖品", "超级福袋", "人已参加", "参与条件", "一键发表评论", "去发表评论"))
     discount = bool(re.search(r"满\s*\d+\s*钻\s*减\s*\d+\s*钻", t)
                     or ("会员红包" in t and re.search(r"[Vv]?满\s*\d+|减\s*\d+\s*钻", t))
@@ -814,7 +836,7 @@ def is_target_prize(seg, room=None, txt=""):
     (iPhone17手机壳/华为耳机曾进参加); 陈泽/旭旭宝宝会员红包=iPhone
     只认会员红包标记, 不整房放行(陈伯房洗衣液曾进参加)。"""
     clean = _ACCESSORY_RE.sub("", normalize_prize_text(seg or ""))
-    if re.search(r"iPhone|iPad|平板|MacBook|苹果\s*(?:1[678]|Duo)|红米|Redmi|(?:小米|华为|荣耀|OPPO|vivo|三星|Samsung|一加|OnePlus|真我|realme)\s*\d|手机(?!壳)", clean, re.I):  # 品牌不能单独当手机(Codex五轮)
+    if re.search(r"\d+(?:\.\d+)?\s*英寸[^，。]{0,16}?平|iPhone|iPad|平板|MacBook|苹果\s*(?:1[678]|Duo)|红米|Redmi|(?:小米|华为|荣耀|OPPO|vivo|三星|Samsung|一加|OnePlus|真我|realme)\s*\d|手机(?!壳)", clean, re.I):  # 品牌不能单独当手机(Codex五轮)
         return True
     if CFG.get("member_special_allow") and room and any(x in str(room) for x in ("陈泽", "旭旭宝宝")) \
        and "会员红包" in (txt or seg or "") \
@@ -2099,6 +2121,9 @@ def handle_panel(room, d, _retry=0, expected=None):
     t0 = time.time(); txt, _ = panel(d); secs = find_cd(d)
     seg = ocr_fix(prize_segment(txt))
     prize = prize_of(seg)
+    _clean = clean_prize_name(seg)
+    if _clean and ("平板" in _clean or explicit_non_target_product(seg)):
+        prize = _clean
     drawt = iso(time.time() + secs) if secs else "未读到"
     alog(room, "读奖品倒计时", f"{txt[:150]}；倒计时约{secs}秒，真实开奖{drawt}，决策={join_decision(secs, CFG['join_at_s'], CFG['return_lead_s'])}", t0,
          countdown_s=secs, prize=prize, draw_at=drawt if secs else None,
@@ -2130,7 +2155,10 @@ def handle_panel(room, d, _retry=0, expected=None):
         if False:  # 整房放行已删(Codex四轮): 会员红包只在is_target_prize认标记, 陈伯洗衣液等非目标照常跳过
             pass
         elif _kind == "uncertain":
-            alog(room, "跳过", "页面分类=不确定(奖品未明确/总钻石无型号), 不参加不启动非目标冷却"); return "fail"
+            if expected or _is_trio_room(room):
+                alog(room, "跳过", "页面分类=不确定(队列返房/三人房), 不参加不冷却保留重试"); return "fail"
+            _uw = record_uncertain_cooldown(room, secs)
+            alog(room, "跳过", f"页面分类=不确定(奖品未明确), 本轮只读一次, 冷却{_uw//60}分钟到开奖后再巡, 不整时段跳过"); return "fail"
         else:
             qt = queued_target_after(queue, room, time.time(), secs, CFG["return_lead_s"]) if _retry == 0 else None
             if qt:
