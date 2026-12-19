@@ -1,6 +1,0 @@
-C06 本地导入模块: runner.py 导入 coord.py(C02)/device_lock.py/display_profile.py(小米,华为config关闭时容错); watchdog.py 导入 device_lock/display_profile。browse/maint/ocrpage/stats_coverage 为同目录辅助(刷视频/维护/OCR页/统计)一并给出。
-识图/OCR本体是Windows本地桥服务(PP-OCRv6 small, HTTP 127.0.0.1:8765华为/8766小米), runner经urllib调用; 桥源码不在本包=缺项。倒计时解析find_cd/页面操作/队列/状态机/日志持久化都在runner.py内。
-C07 启动: launch_runner.py + Windows计划任务(runner/watchdog/bridge, 任务XML未导出=缺项)。
-C08 依赖: Python 3.12.10标准库为主, 无requirements.txt=目前没有; OCR桥依赖在桥侧未随包。
-快照2026-12-19 17:04-17:06, 双台runner/coord同版(合并一份逻辑+每台config差异)。本地合批修复当时部署中, 快照已含low_value_gate/find_cd3600/claim-release/返房截止/核验重试新改动, 见05_runtime。
-脱敏: 设备地址/WiFi名/桥启动脚本路径已替换, 逻辑与状态字段未删, 无token值。
