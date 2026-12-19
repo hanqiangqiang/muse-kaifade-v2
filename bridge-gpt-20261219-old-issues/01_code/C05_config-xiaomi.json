@@ -1,0 +1,100 @@
+{
+ "mode": "live",
+ "run_minutes": 10080,
+ "max_joins": 9999,
+ "all_prizes": false,
+ "device": "DEVICE_ADDR",
+ "bridge": "http://127.0.0.1:8766",
+ "return_lead_s": 120,
+ "join_at_s": 120,
+ "icon_wait_s": 30,
+ "skip_rooms": [
+  "森觅美学"
+ ],
+ "browse_interval_s": 3600,
+ "focus_rooms": [
+  "陈泽",
+  "陈伯",
+  "旭旭宝宝",
+  "彩虹夫妇",
+  "琦儿",
+  "陈三废",
+  "高芋芋",
+  "四火姐姐",
+  "秦磊",
+  "国岳",
+  "潮爸老刘",
+  "刘媛媛",
+  "孙铱",
+  "贾乃亮"
+ ],
+ "followed_rooms": [
+  "陈泽",
+  "陈伯",
+  "旭旭宝宝",
+  "王一楠",
+  "郭小胖",
+  "陈三废",
+  "琦儿",
+  "四火姐姐",
+  "彩虹夫妇",
+  "高芋芋",
+  "秦磊",
+  "国岳",
+  "潮爸老刘",
+  "刘媛媛",
+  "孙铱",
+  "贾乃亮"
+ ],
+ "icon_wait_ordinary_s": 30,
+ "icon_wait_focus_s": 32,
+ "icon_wait_trio_s": 42,
+ "icon_wait_extend_s": 0,
+ "organize_start": "03:00",
+ "organize_end": "08:00",
+ "gap_start": "15:00",
+ "gap_end": "20:00",
+ "device_id": "xiaomi",
+ "bridge_token_script": "<bridge-start-script>",
+ "low_value_gate": true,
+ "four_conditions": true,
+ "display_profile": true,
+ "gap_browse": false,
+ "prefer_peer": true,
+ "bridge_task": "FudaiXiaomiBridge",
+ "runner_task": "FudaiXiaomiRunner",
+ "geometry": {
+  "live_title_y": 200,
+  "live_tab_y": 280,
+  "live_tab2_y": [
+   300,
+   520
+  ],
+  "room_min_y": 560,
+  "exit_xy": [
+   677,
+   168
+  ],
+  "icon_y": [
+   280,
+   380
+  ],
+  "icon_fallback_xy": [
+   60,
+   300
+  ],
+  "popup_unresponsive_xy": [
+   247,
+   1328
+  ],
+  "popup_coupon_xy": [
+   360,
+   1199
+  ],
+  "popup_result_xy": [
+   360,
+   1150
+  ]
+ },
+ "browse_task": ""
+}
