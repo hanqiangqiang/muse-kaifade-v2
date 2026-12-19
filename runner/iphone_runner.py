@@ -358,9 +358,15 @@ class WDAClient:
                       {"settings": {"waitForIdleTimeout": 0, "animationCoolOffTimeout": 0}}, timeout=10)
         except Exception:
             pass
+        self.bundle = None
         if target != "com.apple.Preferences":
-            self.call("POST", f"/session/{self.sid}/wda/apps/launch",
-                      {"bundleId": target}, timeout=45)
+            try:
+                self.call("POST", f"/session/{self.sid}/wda/apps/launch",
+                          {"bundleId": target}, timeout=45)
+            except Exception:
+                # sid保留(绑设置会话本身有效), bundle未知; 上层等ready后用同一sid重试launch,
+                # 不弃sid重建(在途请求未完重建必堵)。残留状态=bundle None可查。
+                raise
             time.sleep(2)
         self.bundle = target
         try: open(r"C:\iphone-wda\session.txt", "w").write(self.sid or "")
@@ -382,13 +388,22 @@ class WDAClient:
         except Exception:
             d = self.call("GET", "/screenshot", timeout=6)
             return base64.b64decode(d["value"])
+    def wait_ready(self, secs=60):
+        """超时后等WDA把在途请求做完(status恢复)才许弃会话/发新请求;
+        在途未完就弃sid重建=新请求全堵死(07:56/08:06实测挂死循环)。"""
+        end = time.time() + secs
+        while time.time() < end:
+            if self.status():
+                return True
+            time.sleep(3)
+        return False
     def launch(self, bundle=DOUYIN):
         """闪退回主屏后拉起抖音(非guard/非候选房才可)。"""
         if nav_forbidden() or CANDIDATE is not None:
             raise RuntimeError("守房/候选房锁期间禁止拉起应用")
         sid = self.ensure_session()
         r = self.call("POST", f"/session/{sid}/wda/apps/launch",
-                      {"bundleId": bundle}, timeout=35)
+                      {"bundleId": bundle}, timeout=45)
         self.bundle = bundle
         return r
     def tap(self, x, y, dur=80):
@@ -416,7 +431,11 @@ class WDAClient:
                              {"fromX": int(x1), "fromY": int(y1),
                               "toX": int(x2), "toY": int(y2),
                               "duration": max(0.3, dur / 1000.0)}, timeout=45)
-        except Exception:
+        except Exception as e:
+            if isinstance(e, (TimeoutError,)) or "timed out" in str(e).lower():
+                # drag在途未完: 立刻发actions兜底=弃在途请求同tap旧bug, 等ready后抛给上层读屏确认
+                self.wait_ready(60)
+                raise
             steps = [{"type": "pointerMove", "duration": 0, "x": int(x1), "y": int(y1)},
                      {"type": "pointerDown", "button": 0},
                      {"type": "pause", "duration": 120}]
@@ -567,10 +586,14 @@ def goto_follow_feed():
     if nav_forbidden() or CANDIDATE is not None: return None
     # 07:07根因: sid已存在时ensure_session直接返回不拉抖音, 手机停设置/主屏循环unknown。
     # 进导航先明确launch抖音; launch失败则弃旧会话重建(绑设置建会话+launch抖音)。
+    _goto_deadline = time.time() + 240  # 状态机总出口: 8次x(launch45+tap45)无上限曾挂6分钟
     try:
         wda.launch(); time.sleep(3)
     except Exception as e:
-        alog("列表页", "回关注页", f"拉起抖音失败 {e}, 重建会话")
+        alog("列表页", "回关注页", f"拉起抖音失败 {e}, 等ready后重建会话")
+        if not wda.wait_ready(60):
+            alog("列表页", "回关注页", "等ready60秒未恢复, 本轮导航退出不弃在途会话")
+            return None
         wda.sid = None
         try:
             wda.ensure_session(); time.sleep(2)
@@ -582,6 +605,9 @@ def goto_follow_feed():
                 except Exception as e3: alog("列表页", "回关注页", f"恢复后建会话仍失败 {e3}")
     fails = 0
     for attempt in range(8):
+        if time.time() > _goto_deadline:
+            alog("列表页", "回关注页", "导航总时限240秒到, 退出本轮巡房")
+            return None
         d = read_safe()
         if d is None:
             fails += 1
@@ -622,7 +648,10 @@ def goto_follow_feed():
         try:
             wda.launch(); time.sleep(3)
         except Exception as e:
-            alog("列表页", "回关注页", f"拉起抖音异常 {e}, 重建会话")
+            alog("列表页", "回关注页", f"拉起抖音异常 {e}, 等ready后重建会话")
+            if not wda.wait_ready(60):
+                alog("列表页", "回关注页", "等ready未恢复, 导航退出不弃在途会话")
+                return None
             wda.sid = None
             try: wda.ensure_session(); time.sleep(2)
             except Exception: time.sleep(2)
@@ -656,7 +685,12 @@ def enter_room(name, x, frame=None):
         return None
     t0 = time.time()
     CANDIDATE = {"room": name, "since": iso()}  # 一级锁: 进候选房起禁回主屏/切应用/重启巡房
-    wda.tap(x, 135)  # 头像中心
+    try:
+        wda.tap(x, 135)  # 头像中心
+    except Exception as e:
+        CANDIDATE = None  # 点按异常未确认进房: 解一级锁防残留锁死后续导航
+        alog(name, "进房", f"点头像异常 {e}, 未确认进房解候选锁")
+        return None
     for i in range(6):
         time.sleep(1.2)
         d = read_safe()
@@ -769,15 +803,18 @@ def reopen_verify(room, d):
         alog(room, "确认", "再点开核验失败, 核验未知守房不记成功")
     return d3
 
-def shot_success(room, confirmed=True):
+LAST_SHOT = [None]
+def shot_success(room, confirmed=True, draw_epoch=None, prize=None):
     safe = re.sub(r'[<>:\"/\\|?*]', "_", room)
     fn = os.path.join(SHOT_DIR, f"{safe}-{now_dt().strftime('%H%M%S')}.png")
     try:
         png = wda.screenshot_png()
         if len(png) > 50000 and png[:4] == b"\x89PNG":
             open(fn, "wb").write(png)
+            LAST_SHOT[0] = fn
             alog(room, "参加成功截图" if confirmed else "守房截图未确认",
-                 f"{fn} {len(png)}字节 有效PNG")
+                 f"{fn} {len(png)}字节 有效PNG", shot=fn, prize=prize,
+                 draw_at=iso(draw_epoch) if draw_epoch else None, confirmed=confirmed)
             return fn
     except Exception as e:
         alog(room, "参加成功截图", f"失败 {e}")
@@ -790,8 +827,9 @@ def stay(room, draw_epoch, prize, confirmed):
     GUARD = {"room": room, "draw_epoch": draw_epoch, "prize": prize,
              "state": "joined" if confirmed else "unconfirmed", "confirmed": confirmed}
     write_status(room, "守房等开奖", "参加成功" if confirmed else "已点参加未确认守房")
+    LAST_SHOT[0] = None
     if confirmed:
-        shot_success(room, True)
+        shot_success(room, True, draw_epoch, prize)
     end = draw_epoch + 8
     while time.time() < end:
         write_status(room, "守房等开奖", "参加成功" if confirmed else "已点参加未确认守房")
@@ -920,7 +958,7 @@ def join_panel(room, d, secs, prize):
     res = stay(room, draw_epoch, prize, confirmed)
     stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(draw_epoch),
                             "join_remaining": secs, "result": res, "confirmed": confirmed,
-                            "paid_diamonds": paid})
+                            "paid_diamonds": paid, "shot": LAST_SHOT[0] if confirmed else None})
     alog(room, "轮次汇总", f"{prize} 开奖{iso(draw_epoch)} 参加时剩余{secs}秒 结果:{res}",
          prize=prize, draw_at=iso(draw_epoch), confirmed=confirmed)
     return res
