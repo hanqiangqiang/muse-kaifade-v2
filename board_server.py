@@ -491,12 +491,75 @@ def device_board(key, label, root, now):
         dev["actionsFetchedAt"] = now.isoformat(timespec="seconds")
     return dev
 
+# 福袋情况(2026-12-19用户): 本时段巡房发现的奖品变化, 位置在手机状态与今日记录之间。
+# 时段边界与 runner 一致: 08-15/15-20/20-次日01:30/01:30-03:00/03-08整理。
+def prize_period(now_dt):
+    mins = now_dt.hour * 60 + now_dt.minute
+    base = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+    if mins < 90:
+        return base - datetime.timedelta(hours=4), base + datetime.timedelta(minutes=90), "20:00–次日01:30"
+    for lo, hi, label in [(480, 900, "08:00–15:00"), (900, 1200, "15:00–20:00"),
+                          (1200, 1530, "20:00–次日01:30"), (90, 180, "01:30–03:00"),
+                          (180, 480, "03:00–08:00整理")]:
+        if lo <= mins < hi:
+            return (base + datetime.timedelta(minutes=lo),
+                    base + datetime.timedelta(minutes=hi), label)
+    return base, base + datetime.timedelta(days=1), "全天"
+
+def prize_situation(now_dt, clean_room_fn):
+    """读双台 room_state 的 prize_change, 只留本时段发现, 每间取最新一条。
+    没有就空列表(页面如实写本时段还没发现), 不拿旧时段数据充数。"""
+    p_start, p_end, p_label = prize_period(now_dt)
+    latest = {}
+    for key, label, root in DEVICES:
+        if key == "iphone":
+            continue
+        try:
+            with open(os.path.join(root, "state", "room_state.json"), encoding="utf-8") as f:
+                rooms = json.load(f)
+        except Exception:
+            continue
+        if not isinstance(rooms, dict):
+            continue
+        for st in rooms.values():
+            if not isinstance(st, dict):
+                continue
+            ev = st.get("prize_change") if isinstance(st.get("prize_change"), dict) else None
+            if not ev:
+                # 只有本时段跳过记录没有变化事件时, 只写当前产品不编旧奖品
+                skip_to = st.get("period_skip_until") or 0
+                if st.get("period_skip_product") and skip_to > now_dt.timestamp():
+                    at = st.get("period_skip_at") or now_dt.timestamp()
+                    ev = {"room": st.get("name"), "old_prize": None,
+                          "new_prize": st.get("period_skip_product"),
+                          "ts": datetime.datetime.fromtimestamp(at, TZ).isoformat(timespec="seconds"),
+                          "skip_until": datetime.datetime.fromtimestamp(skip_to, TZ).isoformat(timespec="seconds")}
+                else:
+                    continue
+            ts_dt = parse_iso(ev.get("ts"))
+            if not ts_dt or not (p_start <= ts_dt < p_end):
+                continue
+            room_disp = clean_room_fn(ev.get("room")) or str(ev.get("room") or "房间没读清")
+            item = {"ts": ev.get("ts"), "room": ev.get("room"), "room_display": room_disp,
+                    "old_prize": ev.get("old_prize"), "new_prize": ev.get("new_prize"),
+                    "device": key, "device_label": label,
+                    "skip_until": ev.get("skip_until")}
+            cur = latest.get(room_disp)
+            if cur is None or item["ts"] > cur["ts"]:
+                latest[room_disp] = item
+    items = sorted(latest.values(), key=lambda x: x["ts"], reverse=True)[:10]
+    return {"available": True, "period_label": p_label,
+            "period_start": p_start.isoformat(timespec="seconds"),
+            "period_end": p_end.isoformat(timespec="seconds"),
+            "generated_at": now_dt.isoformat(timespec="seconds"), "items": items}
+
 def board_data():
     now = datetime.datetime.now(TZ)
     devices = [device_board(k, label, root, now) for k, label, root in DEVICES]
     # 只加字段不删不改名：改版前已打开的旧页面继续读 /api/board 也能用。
     return {"devices": devices, "fromCache": False, "schemaVersion": 2, "apiVersion": 2,
             "boardTask": "看板1217",
+            "prizeSituation": prize_situation(now, clean_round_room),
             "servedAt": now.isoformat(timespec="seconds")}
 
 PAGE = r"""<!DOCTYPE html>
@@ -796,6 +859,33 @@ function shotHtml(shot,confirmed,h){
   if(shot)return '<a href="/shot?id='+encodeURIComponent(shot.id)+'" target="_blank" rel="noopener" title="参加核验截图 '+esc(shot.tsHms||"")+'"><img src="/shot?id='+encodeURIComponent(shot.id)+'" alt="参加核验截图" style="height:'+h+'px;width:auto;border-radius:4px;border:1px solid var(--border);vertical-align:middle"></a>';
   return '<span style="flex-shrink:0;font-size:11px;color:var(--faint)">'+(confirmed===false?"暂无成功截图":"暂无截图")+'</span>';
 }
+function prizeSection(){
+  var ps=state.data&&state.data.prizeSituation;
+  var h='<section class="card" style="flex-shrink:0;padding:8px 10px">';
+  h+='<div style="display:flex;height:24px;align-items:baseline;justify-content:space-between;gap:8px"><h2 style="flex-shrink:0;font-size:14px;font-weight:600">福袋情况</h2>'
+    +'<p class="trunc" style="font-size:11.5px;color:var(--faint)">'+esc(ps&&ps.period_label?("本时段 "+ps.period_label+" · 巡房发现的奖品变化"):"巡房发现的奖品变化")+"</p></div>";
+  if(!ps||!ps.available){
+    h+='<p style="padding:2px 0 4px;font-size:12px;color:var(--dim)">福袋情况暂时读不到</p>';
+  }else if(!ps.items||!ps.items.length){
+    h+='<p style="padding:2px 0 4px;font-size:12px;color:var(--dim)">本时段还没发现奖品变化</p>';
+  }else{
+    h+="<ul>";
+    ps.items.slice(0,4).forEach(function(it){
+      var hm=it.ts?String(it.ts).slice(11,16):"";
+      h+='<li style="display:flex;min-height:24px;align-items:center;gap:8px;font-size:12px;padding:2px 0">';
+      h+='<span style="width:38px;flex-shrink:0;font-variant-numeric:tabular-nums;color:var(--faint)">'+esc(hm)+"</span>";
+      h+='<span class="trunc" style="flex:1;min-width:0;font-weight:500">'+esc(it.room_display||it.room||"")+"</span>";
+      h+='<span class="trunc" style="flex-shrink:0;color:var(--dim)">'
+        +(it.old_prize?esc(it.old_prize)+" → ":"")+esc(it.new_prize||"")+"</span>";
+      if(it.skip_until)h+='<span class="pill" style="background:var(--amber-soft);color:var(--amber);padding:1px 6px;flex-shrink:0">本时段跳过巡房</span>';
+      h+="</li>";
+    });
+    h+="</ul>";
+    if(ps.items.length>4)h+='<p style="font-size:11px;color:var(--faint)">另有 '+(ps.items.length-4)+' 间</p>';
+  }
+  return h+"</section>";
+}
+
 function todaySection(devices,multi){
   if(state.oldDay)devices=[];
   var rows=[];
@@ -901,6 +991,7 @@ function renderInner(){
     h+="</div>";
     h+='<div style="min-height:0;min-width:0">'+sharedSection(shared,now)+"</div>";
     h+="</div>";
+    h+=prizeSection();
     h+=todaySection(todayDevices,multi);
     h+="</div></div>";
   }

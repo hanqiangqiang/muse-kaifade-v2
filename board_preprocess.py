@@ -315,6 +315,68 @@ def merge_and_score(today_rounds, stats_rounds, suggestions, guard_rounds=None):
     return merged, score
 
 
+# 福袋情况(2026-12-19用户): 本时段巡房发现的奖品变化, 位置在手机状态与今日记录之间。
+# 时段边界与 runner 一致: 08-15/15-20/20-次日01:30/01:30-03:00/03-08整理。
+def prize_period(now_dt):
+    mins = now_dt.hour * 60 + now_dt.minute
+    base = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+    if mins < 90:
+        return base - datetime.timedelta(hours=4), base + datetime.timedelta(minutes=90), "20:00–次日01:30"
+    for lo, hi, label in [(480, 900, "08:00–15:00"), (900, 1200, "15:00–20:00"),
+                          (1200, 1530, "20:00–次日01:30"), (90, 180, "01:30–03:00"),
+                          (180, 480, "03:00–08:00整理")]:
+        if lo <= mins < hi:
+            return (base + datetime.timedelta(minutes=lo),
+                    base + datetime.timedelta(minutes=hi), label)
+    return base, base + datetime.timedelta(days=1), "全天"
+
+def prize_situation(now_dt, clean_room_fn):
+    """读双台 room_state 的 prize_change, 只留本时段发现, 每间取最新一条。
+    没有就空列表(页面如实写本时段还没发现), 不拿旧时段数据充数。"""
+    p_start, p_end, p_label = prize_period(now_dt)
+    latest = {}
+    for key, label, root in DEVICES:
+        if key == "iphone":
+            continue
+        try:
+            with open(os.path.join(root, "state", "room_state.json"), encoding="utf-8") as f:
+                rooms = json.load(f)
+        except Exception:
+            continue
+        if not isinstance(rooms, dict):
+            continue
+        for st in rooms.values():
+            if not isinstance(st, dict):
+                continue
+            ev = st.get("prize_change") if isinstance(st.get("prize_change"), dict) else None
+            if not ev:
+                # 只有本时段跳过记录没有变化事件时, 只写当前产品不编旧奖品
+                skip_to = st.get("period_skip_until") or 0
+                if st.get("period_skip_product") and skip_to > now_dt.timestamp():
+                    at = st.get("period_skip_at") or now_dt.timestamp()
+                    ev = {"room": st.get("name"), "old_prize": None,
+                          "new_prize": st.get("period_skip_product"),
+                          "ts": datetime.datetime.fromtimestamp(at, TZ).isoformat(timespec="seconds"),
+                          "skip_until": datetime.datetime.fromtimestamp(skip_to, TZ).isoformat(timespec="seconds")}
+                else:
+                    continue
+            ts_dt = parse_iso(ev.get("ts"))
+            if not ts_dt or not (p_start <= ts_dt < p_end):
+                continue
+            room_disp = clean_room_fn(ev.get("room")) or str(ev.get("room") or "房间没读清")
+            item = {"ts": ev.get("ts"), "room": ev.get("room"), "room_display": room_disp,
+                    "old_prize": ev.get("old_prize"), "new_prize": ev.get("new_prize"),
+                    "device": key, "device_label": label,
+                    "skip_until": ev.get("skip_until")}
+            cur = latest.get(room_disp)
+            if cur is None or item["ts"] > cur["ts"]:
+                latest[room_disp] = item
+    items = sorted(latest.values(), key=lambda x: x["ts"], reverse=True)[:10]
+    return {"available": True, "period_label": p_label,
+            "period_start": p_start.isoformat(timespec="seconds"),
+            "period_end": p_end.isoformat(timespec="seconds"),
+            "generated_at": now_dt.isoformat(timespec="seconds"), "items": items}
+
 def build(today):
     suggestions = {}
     sug = load_json(SUGGEST)
@@ -374,6 +436,8 @@ def build(today):
         devices[key] = dev
     return {"schema": "board-data-1", "generated_at": iso(now()),
             "date": today, "devices": devices,
+            "prize_situation": prize_situation(
+                now(), lambda r: clean_room(r, suggestions)),
             "qwen_suggestions_used": len(suggestions)}
 
 
