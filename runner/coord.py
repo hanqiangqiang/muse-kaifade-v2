@@ -63,7 +63,7 @@ def _write_state(st):
         json.dump(st, fh, ensure_ascii=False)
     os.replace(tmp, STATE_PATH)
 
-def publish(device_id, queue, guard, recent_checks, browse_due_at, doing="", nobag=None):
+def publish(device_id, queue, guard, recent_checks, browse_due_at, doing="", nobag=None, prize_skips=None):
     f = _lock()
     if f is None:
         return False
@@ -75,7 +75,8 @@ def publish(device_id, queue, guard, recent_checks, browse_due_at, doing="", nob
                          "guard": guard, "recent_checks": dict(recent_checks or {}),
                          "browse_due_at": browse_due_at, "doing": doing,
                          "claims": claims,
-                         "nobag": {k: v for k, v in (nobag or {}).items() if v > time.time()}}
+                         "nobag": {k: v for k, v in (nobag or {}).items() if v > time.time()},
+                         "prize_skips": {k: v for k, v in (prize_skips or {}).items() if v > time.time()}}
         _write_state(st); return True
     except Exception:
         return False
@@ -450,3 +451,10 @@ def peer_nobag_until(room_key, room, peer, now):
     if not peer:  # 离线后nobag到期时间戳仍有效, 到期自动失效
         return 0
     return float((peer.get("nobag") or {}).get(room_key(room or ""), 0) or 0)
+
+def peer_prize_skip_until(room_key, room, peer, now):
+    """对方发现奖品明确变不抽产品(电瓶车等)的本时段跳过到期时间;
+    对方离线后时间戳仍有效, 到期自动失效, 下个时段重新巡(2026-12-19用户)。"""
+    if not peer:
+        return 0
+    return float((peer.get("prize_skips") or {}).get(room_key(room or ""), 0) or 0)

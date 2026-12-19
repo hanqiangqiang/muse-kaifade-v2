@@ -198,7 +198,7 @@ def coord_publish(doing="", force=False):
         return
     _coord_pub_at[0] = time.time()
     try:
-        COORD.publish(COORD_ID, queue, GUARD, COORD_RECENT, COORD_BROWSE_DUE[0], doing, nobag=dict(nobag_until))
+        COORD.publish(COORD_ID, queue, GUARD, COORD_RECENT, COORD_BROWSE_DUE[0], doing, nobag=dict(nobag_until), prize_skips=dict(prize_skip_until))
     except Exception:
         pass
 def coord_sync():
@@ -253,6 +253,93 @@ FOCUS_BACKOFF_PRODUCTIVE = [300, 600, 1200, 1800]   # 有产出: 5/10/20/30分�
 FOCUS_BACKOFF_ZERO = [600, 1800, 3600]               # 零产出: 10/30/60分钟
 NON_TARGET_COOLDOWN = [900, 1800, 2700]              # 非目标统一: 15/30/45分钟
 room_state = {}
+
+# --- 福袋情况+本时段跳过(2026-12-19用户13:53: 奖品明确换成不抽的产品,
+# 如电瓶车, 同一黄金时段内双台不再巡这间; 看板标注旧奖品->新奖品) ---
+# 时段边界: 08:00-15:00 / 15:00-20:00 / 20:00-次日01:30 / 01:30-03:00;
+# 03:00-08:00整理阶段跳过到08:00, 下个时段重新巡一次再判断。
+PRIZE_PERIODS = [(8 * 60, 15 * 60, "08:00–15:00"), (15 * 60, 20 * 60, "15:00–20:00"),
+                 (20 * 60, 24 * 60 + 90, "20:00–次日01:30"), (90, 180, "01:30–03:00"),
+                 (180, 480, "03:00–08:00整理")]
+def prize_period(now_epoch=None):
+    """返回(时段开始epoch, 时段结束epoch, 时段名)纯函数可单测。"""
+    dt = datetime.datetime.fromtimestamp(now_epoch or time.time(), datetime.timezone(datetime.timedelta(hours=8)))
+    mins = dt.hour * 60 + dt.minute
+    base = dt.replace(hour=0, minute=0, second=0, microsecond=0)
+    if mins < 90:  # 00:00-01:30 属于昨晚20:00开始的时段
+        start = base - datetime.timedelta(hours=4)
+        return start.timestamp(), (base + datetime.timedelta(minutes=90)).timestamp(), "20:00–次日01:30"
+    for lo, hi, label in PRIZE_PERIODS:
+        if lo <= mins < hi:
+            return (base + datetime.timedelta(minutes=lo)).timestamp(), \
+                   (base + datetime.timedelta(minutes=hi)).timestamp(), label
+    return base.timestamp(), (base + datetime.timedelta(days=1)).timestamp(), "全天"
+def prize_period_end(now_epoch=None):
+    return prize_period(now_epoch)[1]
+# 明确不抽的产品词表: 必须能明确识别出是什么产品才整时段跳过;
+# 没读清/截断乱码不在此列, 维持非目标冷却15/30/45, 防识图误读误跳整时段。
+EXPLICIT_NON_TARGET_PRODUCTS = (
+    "电瓶车", "电动车", "摩托车", "拍立得", "一次成像", "洗衣凝珠", "洗衣液",
+    "凝珠", "手机壳", "保护壳", "保护套", "儿童手表", "扫地机器人", "大疆相机",
+    "相机", "耳机", "手环", "充电器", "数据线", "钢化膜", "表带", "支架",
+    "空调", "冰箱", "洗衣机", "电视机", "音箱", "音响", "键盘", "鼠标")
+def explicit_non_target_product(seg):
+    """奖品段明确读到不抽的产品名才返回该产品, 否则None(纯函数可单测)。"""
+    t = normalize_prize_text(seg or "") if "normalize_prize_text" in globals() else (seg or "")
+    for p in EXPLICIT_NON_TARGET_PRODUCTS:
+        if p in t:
+            return p
+    return None
+def clean_prize_name(prize, product=None):
+    """奖品显示名清洗: 明确产品写产品名; 目标奖品提取型号; 读不清返回None不编。"""
+    if product:
+        return product
+    t = normalize_prize_text(prize or "") if "normalize_prize_text" in globals() else (prize or "")
+    p = explicit_non_target_product(t)
+    m = re.search(r"(iPhone\s*\d*\s*(?:Pro\s*Max|Pro|Plus)?|iPad[^\s，。]*|MacBook[^\s，。]*|"
+                  r"苹果\s*(?:Duo|Air|1[678])[^\s，。]*|(?:红米|Redmi)[\s/]*(?:Redmi\s*)?\d{1,2}[A-Za-z]?|"
+                  r"(?:小米|华为|荣耀|OPPO|vivo|三星|一加|真我|realme)\s*[A-Za-z0-9][A-Za-z0-9]{0,10}|平板)", t, re.I)
+    if m and not re.search(r"手机壳|保护壳|保护套", t[m.end():m.end() + 8]):
+        return re.sub(r"\s+", " ", m.group(1)).strip()
+    if p:
+        return p
+    if "会员红包" in t:
+        return "会员红包"
+    return None
+def prize_category(name):
+    """变化判定按类别: iPhone17->iPhone18不算换产品, iPhone->红米/电瓶车才算。"""
+    t = str(name or "")
+    if re.search(r"iPhone|苹果", t, re.I): return "iPhone"
+    if re.search(r"MacBook", t, re.I): return "MacBook"
+    if re.search(r"iPad|平板", t, re.I): return "iPad/平板"
+    if re.search(r"红米|Redmi|小米|华为|荣耀|OPPO|vivo|三星|一加|真我|realme", t, re.I): return "其他手机"
+    return t or None
+prize_skip_until = {}  # room_key -> 本时段跳过到期epoch, 共享给对方台
+def _is_trio_room(room):
+    return any(x in str(room or "") for x in ("陈泽", "陈伯", "旭旭宝宝"))
+def _record_prize_seen(room, st, new_name, skip_until=None):
+    """记录本次明确读到的奖品; 类别变了记prize_change(旧->新/时间/发现手机)。
+    旧奖品未知时: 明确不抽产品才记一条(只写当前奖品), 目标奖品首次见到不冒充变化。"""
+    if not new_name:
+        return None
+    now = time.time()
+    old_name = clean_prize_name(st.get("last_prize_type"))
+    changed = bool(old_name and prize_category(old_name) != prize_category(new_name))
+    ev = None
+    if changed or (not old_name and skip_until):
+        _ps, _pe, _pl = prize_period(now)
+        ev = {"room": room, "old_prize": old_name if changed else None,
+              "new_prize": new_name, "ts": iso(now), "device": COORD_ID,
+              "period_label": _pl, "period_start": iso(_ps), "period_end": iso(_pe),
+              "skip_until": iso(skip_until) if skip_until else None}
+        st["prize_change"] = ev
+    st["last_prize_type"] = new_name
+    st["prize_seen_at"] = now
+    return ev
+def period_skip_active(room, now=None):
+    now = now or time.time()
+    st = room_state.get(room_key(room), {})
+    return max(st.get("period_skip_until") or 0, prize_skip_until.get(room_key(room), 0)) > now
 def _atomic_json(path, obj):
     # 写状态文件绝不许崩掉抽奖: 2026-12-15 15:29 save_queue的os.replace被占用
     # PermissionError整进程退出, 队列轮次险丢(同日15:13日志写占用已修, 此处漏修)。
@@ -306,13 +393,20 @@ def _merge_room_state(raw):
             merged[rk] = dict(st)
             continue
         for f in ("next_scan_at", "consecutive_no_icon", "non_target_streak",
-                  "last_visit", "last_target_at"):
+                  "last_visit", "last_target_at", "period_skip_until", "prize_seen_at"):
             try:
                 cur[f] = max(cur.get(f) or 0, st.get(f) or 0)
             except Exception:
                 pass
         if st.get("zero_output"):
             cur["zero_output"] = True
+        _pc, _cc = st.get("prize_change") or {}, cur.get("prize_change") or {}
+        if _pc.get("ts", "") > _cc.get("ts", ""):
+            cur["prize_change"] = _pc
+        if (st.get("prize_seen_at") or 0) >= (cur.get("prize_seen_at") or 0) and st.get("last_prize_type"):
+            cur["last_prize_type"] = st["last_prize_type"]
+        if (st.get("period_skip_until") or 0) >= (cur.get("period_skip_until") or 0):
+            cur["period_skip_product"] = st.get("period_skip_product")
     return merged
 def load_room_state():
     global room_state
@@ -334,6 +428,8 @@ def _sync_nobag_until():
     for rk, st in room_state.items():
         if st.get("next_scan_at"):
             nobag_until[rk] = max(nobag_until.get(rk, 0), st["next_scan_at"])
+        if (st.get("period_skip_until") or 0) > time.time():
+            prize_skip_until[rk] = st["period_skip_until"]
 def _rstate(room):
     rk = room_key(room)
     st = room_state.setdefault(rk, {"name": room, "consecutive_no_icon": 0,
@@ -370,29 +466,48 @@ def record_no_icon(room, complete=True):
         wait_s = 900
     else:
         wait_s = 480
-    st["next_scan_at"] = now + wait_s
+    st["next_scan_at"] = max(now + wait_s, st.get("period_skip_until") or 0)
     nobag_until[rk] = st["next_scan_at"]; save_room_state()
-    return wait_s, st["consecutive_no_icon"]
+    return int(st["next_scan_at"] - now), st["consecutive_no_icon"]
 def record_icon_found(room):
     rk, st = _rstate(room)
     st["consecutive_no_icon"] = 0; nobag_count[rk] = 0
     st["last_visit"] = time.time(); save_room_state()
 def record_target_prize(room, prize):
-    """读到目标奖品: 清无图标/非目标计数, 记有产出。"""
+    """读到目标奖品: 清无图标/非目标计数, 记有产出+奖品变化(看板福袋情况)。"""
     rk, st = _rstate(room)
     st["consecutive_no_icon"] = 0; st["non_target_streak"] = 0
-    st["last_target_at"] = time.time(); st["last_prize_type"] = prize
+    st["last_target_at"] = time.time()
+    _record_prize_seen(room, st, clean_prize_name(prize))
     if st.get("next_scan_at", 0) <= time.time():
         st["next_scan_at"] = 0; nobag_until.pop(rk, None)
     save_room_state()
-def record_non_target(room, prize):
-    """明确读到非目标奖品: 普通/重点共用15/30/45分钟冷却, 重点房不得绕过。"""
+def record_non_target(room, prize, product=None):
+    """非目标奖品(2026-12-19用户): 明确识别出不抽的产品(电瓶车/拍立得等)
+    本时段内双台不再巡这间, 跳到时段结束; 三人房会员红包是iPhone单独入口,
+    不整时段跳过防误伤。没读清维持15/30/45分钟冷却, 不误跳整时段。"""
     rk, st = _rstate(room); now = time.time()
     st["non_target_streak"] = st.get("non_target_streak", 0) + 1
     wait_s = non_target_cooldown_s(st["non_target_streak"])
-    st["next_scan_at"] = now + wait_s; st["last_prize_type"] = prize
+    skip_until = None
+    if product and not _is_trio_room(room):
+        skip_until = prize_period_end(now)
+        st["period_skip_until"] = skip_until
+        st["period_skip_product"] = product
+        st["period_skip_at"] = now
+        prize_skip_until[rk] = skip_until
+        _before = len(queue)
+        queue[:] = [q for q in queue if room_key(q.get("room", "")) != rk
+                    or q.get("shared_from") == "user" or q.get("_recover_guard")]
+        if len(queue) != _before:
+            save_queue()
+    _record_prize_seen(room, st, clean_prize_name(prize, product), skip_until=skip_until)
+    st["next_scan_at"] = max(now + wait_s, skip_until or 0,
+                             st.get("period_skip_until") or 0 if (st.get("period_skip_until") or 0) > now else 0)
     nobag_until[rk] = st["next_scan_at"]; save_room_state()
-    return wait_s, st["non_target_streak"]
+    if skip_until:
+        coord_publish("奖品变不抽产品本时段跳过", force=True)
+    return int(st["next_scan_at"] - now), st["non_target_streak"]
 # 可能已参加状态持久化: 点击参加前先落盘, 崩溃重启不丢, 绝不因状态不明自动退房
 POSSIBLY_JOINED_PATH = os.path.join(STATE_DIR, "possibly_joined.json")
 def save_possibly_joined(room, prize, draw_epoch, state="possibly_joined", paid_total=None):
@@ -690,7 +805,7 @@ def classify_panel(txt, seg="", room=None):
         return "target"
     if "福袋奖品" in t and sg.strip():
         # 奖品段明确读到且无目标型号: 明确非目标(配件/洗衣液等)
-        if re.search(r"手机壳|保护壳|耳机|洗衣|拍立得|凝珠|平板|iPad|MacBook|iPhone|苹果|红米|Redmi", sg, re.I):
+        if explicit_non_target_product(sg) or re.search(r"洗衣|平板|iPad|MacBook|iPhone|苹果|红米|Redmi", sg, re.I):
             return "nontarget"
         return "uncertain"
     return "uncertain"
@@ -2025,8 +2140,12 @@ def handle_panel(room, d, _retry=0, expected=None):
                     return handle_panel(room, d2, _retry=1)
                 alog(room, "返房", "等更早非目标批次开奖后面板未读到, 保留队列目标轮重试进房")
                 return "retry_queue"
-            wait_s, streak = record_non_target(room, prize)
-            alog(room, "跳过", f"非目标奖品{prize}，统一冷却{wait_s//60}分钟(连续{streak}批, 普通/重点共用15/30/45)")
+            _product = explicit_non_target_product(seg)
+            wait_s, streak = record_non_target(room, prize, product=_product)
+            if _product and not _is_trio_room(room):
+                alog(room, "跳过", f"奖品明确变成{_product}(不抽的产品), 本时段跳过巡房到{iso(prize_period_end())}, 双台共享跳过; 面板原文{prize}")
+            else:
+                alog(room, "跳过", f"非目标奖品{prize}，统一冷却{wait_s//60}分钟(连续{streak}批, 普通/重点共用15/30/45)")
             return "skip"
     if re.search(r"观看直播\s*\d+\s*分钟", txt) and "已达成" not in txt:
         alog(room, "跳过", "有观看时长要求"); return "skip"
@@ -2281,6 +2400,18 @@ def return_to(q):
         return
     if q["draw"] - time.time() > CFG["return_lead_s"]:
         return "retain"  # 未到返房时间不认领不空等, 主循环巡房(Codex二轮: 原先认领后retain, 重选时自拦丢轮)
+    if q.get("shared_from") != "user" and not q.get("_recover_guard") and not _is_trio_room(room):
+        _skip_to = 0
+        if period_skip_active(room):
+            _skip_to = max(room_state.get(room_key(room), {}).get("period_skip_until") or 0,
+                           prize_skip_until.get(room_key(room), 0))
+        elif COORD is not None and hasattr(COORD, "peer_prize_skip_until"):
+            try: coord_sync()
+            except Exception: pass
+            _skip_to = COORD.peer_prize_skip_until(room_key, room, COORD_PEER[0], time.time())
+        if _skip_to > time.time():
+            alog(room, "跳过", f"本时段奖品已变不抽的产品, 跳过巡房/返房到{iso(_skip_to)}, 队列轮次作废")
+            return
     if COORD is not None and hasattr(COORD, "try_join_claim"):
         _ok, _cd = COORD.try_join_claim(COORD_ID, room_key, room, q["draw"],
                                         prefer_peer=(COORD_ID == "xiaomi"), account=COORD_ID,
@@ -2771,6 +2902,8 @@ def main():
                 if room_next_scan(name) > time.time(): continue  # 双轨退避/非目标冷却, 重点房不绕过
                 if COORD is not None and hasattr(COORD, "peer_nobag_until") and COORD.peer_nobag_until(room_key, name, COORD_PEER[0], time.time()) > time.time():
                     continue  # 对方无图标退避共享期内不重复进房查(E批秦磊)
+                if COORD is not None and hasattr(COORD, "peer_prize_skip_until") and COORD.peer_prize_skip_until(room_key, name, COORD_PEER[0], time.time()) > time.time():
+                    continue  # 对方发现奖品变不抽产品, 本时段双台都不巡这间(2026-12-19用户)
                 if COORD is not None and COORD.peer_recently_checked(room_key, name, COORD_PEER[0], time.time(), within=120 if is_focus(name) else 300):
                     continue  # 协同查房去重: 对方120秒内刚查过, 我去别的房
                 if known_far_round(name, time.time()): continue  # 本机/对方共享已知远期同房不重复进(Codex五轮)
