@@ -43,6 +43,16 @@ OUT = "/home/hatch/workspace/goals/douyin-lucky-bag-drawing/hidden_files/board-s
 OUT2 = "/home/hatch/workspace/ts-spaces/iphone-fu-dai-kan-ban/board-snapshot.json"
 CLOUD = "/home/hatch/workspace/douyin-fudai/cloud-status.json"
 LOCK = "/home/hatch/workspace/douyin-fudai/board_poller.lock"
+# 手动刷新触发文件：看板「重新获取」写入当前时间戳，非黄金时段采集
+# 只在触发文件比上次采集新时拉一次（2026-12-19 用户定：黄金时段结束
+# 后不用 2 分钟刷新，手动点才刷新）。
+TRIGGERS = ("/home/hatch/workspace/douyin-fudai/board-refresh-trigger",
+            # 看板服务端文件系统视图只到空间目录，手动刷新触发写这份
+            "/home/hatch/workspace/ts-spaces/iphone-fu-dai-kan-ban/board-refresh-trigger",
+            # 看板服务端 privileged 写文件落不了宿主机，但手动刷新写
+            # app.db 落宿主机（wal mtime 前进）；定时 refreshBoard 非
+            # 黄金时段不写 DB，故 wal 前进即手动刷新信号。
+            "/home/hatch/workspace/ts-spaces/iphone-fu-dai-kan-ban/app.db-wal")
 SSH = ["ssh", "-i", "/home/hatch/.ssh/id_ed25519", "-p", "15564",
        "-o", "ConnectTimeout=8", "-o", "BatchMode=yes",
        "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
@@ -69,6 +79,23 @@ SUCCESS_RE = re.compile(r"^参加成功 .*真实开奖(\S+?)，")
 
 def now_dt():
     return datetime.datetime.now(TZ)
+
+
+def is_golden(dt):
+    """黄金时段 08:00–15:00、20:00–次日01:30 自动刷新；其余时段
+    （15:00–20:00、01:30–08:00）自动刷新跳过，手动点才拉一次。"""
+    mins = dt.hour * 60 + dt.minute
+    return (8 * 60 <= mins < 15 * 60) or mins >= 20 * 60 or mins < 90
+
+
+def trigger_mtime():
+    best = 0.0
+    for path in TRIGGERS:
+        try:
+            best = max(best, os.path.getmtime(path))
+        except OSError:
+            pass
+    return best
 
 
 def iso(dt):
@@ -1125,8 +1152,19 @@ def main():
     failures = int((last_good or {}).get("consecutive_failures") or 0)
     actions_cache = seed_actions_cache(last_good, now_dt().strftime("%Y%m%d"))
     start_shot_worker()
+    last_fetch_epoch = trigger_mtime()
+    gated_logged = False
     while True:
         attempt_dt = now_dt()
+        if not is_golden(attempt_dt) and trigger_mtime() <= last_fetch_epoch:
+            if not gated_logged:
+                print(iso(attempt_dt), "off-golden auto refresh skipped; "
+                      "manual refresh only", flush=True)
+                gated_logged = True
+            time.sleep(5)
+            continue
+        gated_logged = False
+        last_fetch_epoch = time.time()
         today = attempt_dt.strftime("%Y%m%d")
         try:
             fetched_dt = now_dt()

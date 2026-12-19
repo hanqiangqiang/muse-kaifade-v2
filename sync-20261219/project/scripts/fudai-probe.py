@@ -217,7 +217,12 @@ SNAPSHOT = os.path.expanduser("~/workspace/ts-spaces/iphone-fu-dai-kan-ban/board
 
 def board_anomalies(d, now, st):
     """看板对账：云端快照 vs Windows board-data 同一份定性结果。
-    不一致先自动重拉（重启采集器一次），连续2轮仍不一致才叫醒。"""
+    不一致先自动重拉（重启采集器一次），连续2轮仍不一致才叫醒。
+    非黄金时段看板不自动刷新（2026-12-19 用户定，手动点才刷新），
+    快照停更与数字暂时对不上都属正常，不报警、不重启采集器。"""
+    if period(now) not in ("golden_day", "golden_night"):
+        st["board_mismatch"] = 0
+        return []
     out = []
     try:
         snap = json.load(open(SNAPSHOT))
