@@ -44,6 +44,15 @@ def in_organize_window(now=None):
         return False
     now = now or datetime.datetime.now(); cur = now.hour * 60 + now.minute
     return start <= cur < end if start < end else (cur >= start or cur < end)
+def in_gap_window(now=None):
+    # 2026-12-19用户15:32: 两个黄金时段中间15:00-20:00不抽, 心跳关闭
+    c = cfg()
+    start = _hhmm_min(c.get("gap_start", "15:00"), 900)
+    end = _hhmm_min(c.get("gap_end", "20:00"), 1200)
+    if start == end:
+        return False
+    now = now or datetime.datetime.now(); cur = now.hour * 60 + now.minute
+    return start <= cur < end if start < end else (cur >= start or cur < end)
 def _pj_future():
     try:
         pj = json.load(open(os.path.join(STATE_DIR, "possibly_joined.json"), encoding="utf-8"))
@@ -51,7 +60,7 @@ def _pj_future():
     except Exception:
         return False
 def organize_blocks_resume():
-    return in_organize_window() and not guarding() and not _pj_future()
+    return (in_organize_window() or in_gap_window()) and not guarding() and not _pj_future()
 def in_active_window(now=None, browse_age_s=None, guard=False):
     """Active = golden drawing window (08:00-15:00, 20:00-01:30),
     browse session (browse log advanced within 10 min), or guarding a
@@ -62,6 +71,8 @@ def in_active_window(now=None, browse_age_s=None, guard=False):
     now = now or datetime.datetime.now()
     if in_organize_window(now) and not _pj_future():
         return False  # 2026-12-19整理阶段: 不读屏/不拉起/不修通道, 已参加守房收尾除外
+    if in_gap_window(now) and not _pj_future():
+        return False  # 2026-12-19中间时段15:00-20:00不抽: 不读屏/不告警/不修通道, 已参加守房收尾除外
     return True  # 其余时段持续抽, 全时段活跃
 def iso(): return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 def clog(event, detail):
