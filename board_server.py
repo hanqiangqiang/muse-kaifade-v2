@@ -544,6 +544,7 @@ function roomsCompat(a,b){var na=normRoom(a),nb=normRoom(b);if(!na||!nb)return f
 function sameRound(a,b){if(normPrize(a.prize)!==normPrize(b.prize))return false;if(!roomsCompat(a.room,b.room))return false;return Math.abs(a.drawAtMs-b.drawAtMs)<=2000}
 function resolveMarker(marker,self,devices){
   if(!marker)return[];
+  if(marker==="user")return["用户提醒"];
   if(marker==="peer")return devices.filter(function(d){return d.key!==self.key}).map(function(d){return d.label});
   var hit=devices.filter(function(d){return d.key===marker||d.label===marker})[0];
   return hit?[hit.label]:[];
@@ -645,7 +646,7 @@ function sharedSection(rounds,now){
     rounds.slice(0,visible).forEach(function(r){
       var claimants=r.claimedBy.filter(function(l){return r.joinedBy.indexOf(l)<0});
       var claimText=claimants.length?claimants.join("、")+"认领":(r.joinedBy.length?"等开奖":"未认领");
-      var discText=r.discoveredBy.length>1?"多台都发现":r.discoveredBy.length===1?r.discoveredBy[0]+"发现":"发现来源没记录";
+      var discText=r.discoveredBy.indexOf("用户提醒")>=0?"用户提醒":r.discoveredBy.length>1?"多台都发现":r.discoveredBy.length===1?r.discoveredBy[0]+"发现":"发现来源没记录";
       h+='<li style="height:80px;display:flex;flex-direction:column;justify-content:center;overflow:hidden">';
       h+='<p class="trunc" style="font-size:14px;font-weight:600">'+esc(r.room)+"</p>";
       h+='<div style="display:flex;align-items:center;justify-content:space-between;gap:6px">';

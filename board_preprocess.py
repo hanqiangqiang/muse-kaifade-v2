@@ -308,6 +308,22 @@ def build(today):
             dev["score"] = score
         if key == "xiaomi":
             dev["run_state"] = run_state()
+        if parsed is None:
+            # 整天没跑的台今日 actions 文件不存在是正常状态：
+            # status 停在今天之前且程序已结束/小米已归还时，
+            # 今日就是 0 轮，不报读不到、不拿昨日 stats 冒充。
+            ts_dt = parse_iso((status or {}).get("ts"))
+            doing = str((status or {}).get("doing") or "")
+            ended = ("runner结束" in doing or "程序结束" in doing)
+            rs = dev.get("run_state") or {}
+            returned = (rs.get("profile") == "original"
+                        and rs.get("desired_profile") != "draw")
+            if ts_dt and ts_dt.strftime("%Y%m%d") < today and (ended or returned):
+                dev["today_complete"] = True
+                dev["merged_rounds"] = []
+                dev["score"] = {"joined": 0, "confirmed": 0, "unknown": 0,
+                                "won": 0, "lost": 0, "pending": 0,
+                                "by_prize": {}}
         devices[key] = dev
     return {"schema": "board-data-1", "generated_at": iso(now()),
             "date": today, "devices": devices,
