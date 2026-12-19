@@ -381,11 +381,24 @@ def release_join_claim(device_id, room_key, room, draw, now=None):
         guard = me.get("guard") or {}
         if guard and _same_batch(room_key, room, draw, guard.get("room"), guard.get("draw_epoch")) and guard.get("draw_epoch", 0) > now:
             return False
-        joins = {k: v for k, v in (st.get("join_claims") or {}).items()
-                 if not (v.get("owner") == device_id and _same_batch(room_key, room, draw, v.get("room"), v.get("draw")))}
+        if draw <= now:
+            return False  # 已过开奖旧批次不释放, 防误删同房新认领(2026-12-19合批)
+        # 只删开奖时刻接近(<=45秒)的本机认领: 同房新一轮认领(draw差更大)保留;
+        # 没删到任何认领返回False, 上层不记"明确未点参加"误报日志
+        def _mine(v):
+            return (v.get("owner") == device_id
+                    and room_key(v.get("room") or "") == room_key(room or "")
+                    and abs((v.get("draw") or 0) - draw) <= 45)
+        _before = len(st.get("join_claims") or {})
+        joins = {k: v for k, v in (st.get("join_claims") or {}).items() if not _mine(v)}
         st["join_claims"] = joins
+        _claims_before = len(me.get("claims", []))
         me["claims"] = [x for x in me.get("claims", [])
-                        if not _same_batch(room_key, room, draw, x.get("room"), x.get("draw"))]
+                        if not (room_key(x.get("room") or "") == room_key(room or "")
+                                and abs((x.get("draw") or 0) - draw) <= 45)]
+        deleted = (_before - len(joins)) + (_claims_before - len(me["claims"]))
+        if not deleted:
+            return False
         me["ts"] = now; st[device_id] = me
         _write_state(st)
         return True
