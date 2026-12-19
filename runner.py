@@ -3096,6 +3096,9 @@ def main():
                         DEVICE_LOCK.release()  # 整理查通知/维护可拿锁, 待命不抢手机
                 queue[:] = [q for q in queue if q["draw"] > time.time() + 20]
                 save_queue(); coord_publish("整理阶段待命")
+                # 2026-12-20探活实证: 整理待命每轮刷新status心跳(同中间时段分支),
+                # 否则status停更超900秒误报, 且runner真死与待命无法区分
+                write_status("整理阶段", "停抽待命", f"{CFG.get('organize_start', '03:00')}-{CFG.get('organize_end', '08:00')}不巡房/不参加新轮/不返房/不刷视频, 已参加守房收尾不受影响, {CFG.get('organize_end', '08:00')}自动恢复")
                 time.sleep(30); continue
             _gg = gap_gate(guard=GUARD, pj=load_possibly_joined())
             if _gg == "gap_wait":
