@@ -156,7 +156,7 @@ def import_peer_queue(room_key, my_queue, peer, now, takeover=False, seen=None, 
         return []
     out = []
     for q in peer.get("queue", []):
-        if q.get("draw", 0) <= now + (60 if takeover else 20):
+        if q.get("draw", 0) <= now + 20:  # 接管门槛与影子生成一致(原60秒丢归还后临近轮)
             continue
         batch = (room_key(q.get("room", "")), int(q["draw"]))
         if seen is not None and batch in seen:
@@ -172,7 +172,8 @@ def import_peer_queue(room_key, my_queue, peer, now, takeover=False, seen=None, 
     return out
 
 def peer_recently_checked(room_key, room, peer, now, within=120):
-    if not peer_alive(peer, now):
+    # 对方离线/归还后仍用查房时间戳去重(2026-12-19双台共享审计), 时间戳有within过期
+    if not peer:
         return False
     for name, ts in (peer.get("recent_checks") or {}).items():
         if room_key(name) == room_key(room) and now - ts < within:
@@ -444,6 +445,6 @@ def pick_divided(room_key, qs, peer, now, lead=300, prio=None, double_rooms=()):
 
 def peer_nobag_until(room_key, room, peer, now):
     """对方无图标退避共享(E批秦磊): 对方退避期内不进房查房; 已知队列返房不受影响(调用方只在巡房候选处查)。"""
-    if not peer_alive(peer, now):
+    if not peer:  # 离线后nobag到期时间戳仍有效, 到期自动失效
         return 0
     return float((peer.get("nobag") or {}).get(room_key(room or ""), 0) or 0)

@@ -1459,7 +1459,7 @@ def find_cd(d):
 
 def prize_of(txt):
     txt = normalize_prize_text(txt) if "normalize_prize_text" in globals() else ocr_fix(txt)
-    m = re.search(r"(iPhone\s*\d*\s*(?:Pro|Max)?|iPad[^\s]*|MacBook[^\s]*|苹果\s*(?:Duo|1[678])[^\s]*)", txt, re.I)
+    m = re.search(r"(iPhone\s*\d*\s*(?:Pro|Max)?|iPad[^\s]*|MacBook[^\s]*|苹果\s*(?:Duo|1[678])[^\s]*|(?:红米|Redmi)[\s/]*(?:Redmi\s*)?\d{1,2}[A-Za-z]?|(?:小米|华为|荣耀|OPPO|vivo|三星|一加|真我|realme)\s*[A-Za-z0-9][A-Za-z0-9]{0,10})", txt, re.I)
     return m.group(1) if m else txt[:40]
 
 REDPACKET = {"陈伯", "陈泽", "旭旭宝宝"}
