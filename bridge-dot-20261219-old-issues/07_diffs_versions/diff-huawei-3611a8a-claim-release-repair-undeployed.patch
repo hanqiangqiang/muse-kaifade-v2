@@ -1,0 +1,1118 @@
+commit 3611a8a675c4959e05fb84211ee9fb29e38af626
+Author:     muse-fudai <muse-fudai@local>
+AuthorDate: 2026-12-18 22:17:01 +0800
+Commit:     muse-fudai <muse-fudai@local>
+CommitDate: 2026-12-18 22:17:01 +0800
+
+    Huawei: qualify tap targets, bound retries and verify watchdog recovery
+
+diff --git a/maint.py b/maint.py
+index 455dc80..e02043a 100644
+--- a/maint.py
++++ b/maint.py
+@@ -64,8 +64,54 @@ def runner_pids():
+             cmd = parts[1].replace(chr(92), "/").lower()
+             if f"{os.path.basename(ROOT).lower()}/runner/runner.py" in cmd:
+                 out.append(int(parts[0]))
++    # 低权限进程可能看不到任务的 CommandLine，补查真实操作方的锁。
++    from device_lock import pid_alive
++    lk = _read_json(os.path.join(STATE, "device_lock.json"), {}) or {}
++    pid = lk.get("pid")
++    if lk.get("owner") == "runner" and pid and pid_alive(pid) and pid not in out:
++        out.append(pid)
+     return out
+ 
++def notice(row, state):
++    # 只在 Windows 本机提示，不调用聊天机器人或操作手机。
++    try:
++        target = os.path.join(state,"escalation.json")
++        tmp = target + "." + str(os.getpid())
++        with open(tmp,"w",encoding="utf-8") as f:
++            json.dump(row,f,ensure_ascii=False)
++        os.replace(tmp,target)
++        if os.name=="nt":
++            # S4U 运行在非交互会话，只通知本机同一 Windows 用户。
++            user = os.environ.get("USERNAME")
++            if user and user.lower() != "system":
++                rc = subprocess.run(["msg.exe",user,"/TIME:60","华为福袋 "+str(row["kind"])+" "+str(row["verify"])[:130]],
++                              timeout=5,capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW)
++                if rc.returncode: print("notice_delivery_failed",rc.returncode)
++    except Exception as e:
++        print("notice_error",e)
++
++def progressed(since, state=STATE, logs=LOGS):
++    # 日志文件变大、启动行、资格表和立即退出都不能作为恢复证据。
++    from device_lock import pid_alive
++    lk = _read_json(os.path.join(state,"device_lock.json"),{}) or {}
++    st = _read_json(os.path.join(state,"status-now.json"),{}) or {}
++    if lk.get("owner")!="runner" or not pid_alive(lk.get("pid")): return False
++    try:
++        if datetime.datetime.fromisoformat(st["ts"]).timestamp() <= since: return False
++        if st.get("guard") and st["guard"].get("draw_epoch",0)>time.time(): return True
++        path = os.path.join(logs,f"actions-{datetime.datetime.now():%Y%m%d}.jsonl")
++        with open(path,"rb") as f:
++            f.seek(max(0,os.fstat(f.fileno()).st_size-32768))
++            for line in reversed(f.readlines()):
++                try:
++                    a=json.loads(line)
++                    if datetime.datetime.fromisoformat(a["ts_end"]).timestamp() <= since: break
++                    if a.get("code_ver")==st.get("code_ver") and a["action"] in (
++                        "查房发现","进房","等图标","读奖品倒计时","守房/开奖","返房"): return True
++                except (ValueError,KeyError): continue
++    except (OSError,ValueError,KeyError): pass
++    return False
++
+ def log_mtime():
+     p = os.path.join(LOGS, f"actions-{datetime.datetime.now():%Y%m%d}.jsonl")
+     try:
+@@ -74,55 +120,76 @@ def log_mtime():
+         return 0
+ 
+ def pause(budget_s=600, force=False):
+-    status = _read_json(os.path.join(STATE, "status-now.json"), {})
+-    queue = _read_json(os.path.join(STATE, "queue.json"), [])
+-    cfg = _read_json(os.path.join(HERE, "config.json"), {})
+-    ok, reason = pause_decision(status, queue, time.time(), budget_s,
+-                                cfg.get("return_lead_s", 180))
+-    print(f"pause_decision ok={ok} {reason} config_version={cfg.get('return_lead_s')}/{cfg.get('join_at_s')}")
+-    if not ok and not force:
+-        return 2
+-    task_id = uuid.uuid4().hex[:12]
++    status = _read_json(os.path.join(STATE, "status-now.json"))
++    queue = _read_json(os.path.join(STATE, "queue.json"))
++    cfg = _read_json(os.path.join(HERE, "config.json"))
++    stop = os.path.join(STATE,"stop")
++    if not status or not cfg or queue is None or os.path.exists(stop) or budget_s < 120:
++        print("状态缺失、已有维护或预算不足"); return 2
++    lk = _read_json(os.path.join(STATE,"device_lock.json"),{}) or {}
++    if lk.get("owner") not in (None,"runner") or lk.get("guard_state") or status.get("guard") or any(
++        os.path.exists(os.path.join(STATE,"possibly_joined.json"+ext)) for ext in ("",".bak")):
++        print("其他操作方或守房保护"); return 2
++    ok, reason = pause_decision(status, queue + (status.get("queue") or []), time.time(),
++                                budget_s, cfg["return_lead_s"])
++    print(reason)
++    if not ok: return 2
++    global PAUSE_ID
++    task_id = PAUSE_ID = uuid.uuid4().hex[:12]
+     deadline = time.time() + budget_s
+-    _ps(f"Disable-ScheduledTask -TaskName {WD_TASK} | Out-Null; Stop-ScheduledTask -TaskName {WD_TASK} -ErrorAction SilentlyContinue")
+-    meta = {"task_id": task_id, "reason": "maint pause", "started_at": iso(),
+-            "deadline": iso(deadline), "budget_s": budget_s}
+-    with open(os.path.join(STATE, "stop"), "w", encoding="utf-8") as f:
+-        json.dump(meta, f, ensure_ascii=False)
+-    for _ in range(36):
+-        if not runner_pids():
+-            break
+-        time.sleep(5)
+-    alive = runner_pids()
+-    # 独立超时恢复: 一次性计划任务, 不依赖被禁用的watchdog
+-    when = datetime.datetime.fromtimestamp(deadline).strftime("%H:%M")
+-    r = subprocess.run(["schtasks", "/create", "/tn", f"FudaiMaintResume-{task_id}",
+-                        "/tr", f'"{sys.executable}" "{os.path.join(HERE, "maint.py")}" resume --task-id {task_id}',
+-                        "/sc", "once", "/st", when, "/f"], capture_output=True, timeout=30)
+-    print(f"paused task_id={task_id} deadline={iso(deadline)} runner_alive={alive} "
+-          f"auto_resume_task={'ok' if r.returncode == 0 else r.stderr.decode(errors='ignore')[:200]}")
+-    return 0 if not alive else 3
++    when = datetime.datetime.fromtimestamp(deadline).isoformat(timespec="seconds")
++    if _ps(f"if ((Get-ScheduledTask -TaskName {WD_TASK} -ErrorAction Stop).State -ne 'Running') {{exit 1}}").returncode:
++        print("看门狗非运行状态，拒绝覆盖其他维护"); return 2
++    # 先注册精确日期和秒的独立恢复，再禁用并停看门狗，最后独占写 stop。
++    r = _ps(f"""$ErrorActionPreference='Stop'
++$a=New-ScheduledTaskAction -Execute '{sys.executable}' -Argument '"{__file__}" resume --task-id {task_id}'
++$t=New-ScheduledTaskTrigger -Once -At ([datetime]::Parse('{when}'))
++Register-ScheduledTask -TaskName FudaiMaintResume-{task_id} -Action $a -Trigger $t -Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable) | Out-Null
++Disable-ScheduledTask -TaskName {WD_TASK} | Out-Null
++Stop-ScheduledTask -TaskName {WD_TASK}
++$svc=New-Object -ComObject Schedule.Service
++$svc.Connect()
++if ((Get-ScheduledTask -TaskName {WD_TASK}).State -ne 'Disabled' -or $svc.GetFolder('\\').GetTask('{WD_TASK}').GetInstances(0).Count -ne 0) {{exit 1}}""")
++    if r.returncode:
++        print("暂停前置检查失败，不写stop",r.stderr.decode("gbk",errors="ignore")[:150])
++        _ps(f"Enable-ScheduledTask -TaskName {WD_TASK} | Out-Null; Start-ScheduledTask -TaskName {WD_TASK}")
++        return 3
++    meta = {"task_id": task_id, "reason":"maint pause","started_at":iso(),
++            "deadline":iso(deadline),"budget_s":budget_s}
++    try:
++        with open(stop,"x",encoding="utf-8") as f: json.dump(meta,f)
++    except Exception:
++        if not os.path.exists(stop):
++            _ps(f"Enable-ScheduledTask -TaskName {WD_TASK} | Out-Null; Start-ScheduledTask -TaskName {WD_TASK}")
++        raise
++    print("paused",task_id,iso(deadline),flush=True)
++    while time.time() < deadline-60:
++        if not runner_pids() and _ps(f"if ((Get-ScheduledTask {RUN_TASK} -ErrorAction Stop).State -ne 'Ready') {{exit 1}}").returncode==0:
++            return 0
++        time.sleep(3)
++    resume(task_id)
++    return 3
+ 
+ def resume(task_id=None):
+-    stop_path = os.path.join(STATE, "stop")
+-    meta = _read_json(stop_path, None)
+-    if meta and task_id and meta.get("task_id") not in (None, task_id):
+-        print(f"stop属于新维护{meta.get('task_id')}, 旧恢复任务{task_id}不误删")
+-        return 2
+-    if os.path.exists(stop_path):
+-        os.remove(stop_path)
+-    _ps(f"Enable-ScheduledTask -TaskName {WD_TASK} | Out-Null")
+-    before = log_mtime()
+-    if not runner_pids():
+-        subprocess.run(["schtasks", "/run", "/tn", RUN_TASK], capture_output=True, timeout=30)
+-    subprocess.run(["schtasks", "/run", "/tn", WD_TASK], capture_output=True, timeout=30)
+-    ok = False
+-    for _ in range(12):
++    stop = os.path.join(STATE,"stop")
++    meta = _read_json(stop) or {}
++    if task_id and meta.get("task_id")!=task_id:
++        print("维护已结束或标记不匹配，旧任务不执行"); return 0
++    if os.path.exists(stop) and not meta.get("task_id"): return 2
++    before = time.time()
++    if _ps(f"$ErrorActionPreference='Stop'; Enable-ScheduledTask -TaskName {WD_TASK} | Out-Null").returncode:
++        return 3
++    if os.path.exists(stop): os.remove(stop)
++    # 看门狗统一探活并启动，不在断线时抢跑 runner。
++    if _ps(f"$ErrorActionPreference='Stop'; Start-ScheduledTask -TaskName {WD_TASK}").returncode:
++        notice({"kind":"watchdog_start","ts":iso(),"verify":"看门狗恢复失败，请检查任务"}, STATE)
++        return 3
++    for _ in range(18):
+         time.sleep(5)
+-        if log_mtime() > before and runner_pids():
+-            ok = True; break
+-    print(f"resumed task_id={task_id} unique_runner_pids={runner_pids()} log_advancing={ok}")
+-    return 0 if ok else 3
++        if progressed(before) and len(runner_pids())==1:
++            print("resumed",task_id,"business_progress=True"); return 0
++    notice({"kind":"resume_failed","ts":iso(),"verify":"90秒无真实巡房或守房进展，请检查连接和计划任务"}, STATE)
++    return 3
+ 
+ def config_patch(patch):
+     path = os.path.join(HERE, "config.json")
+diff --git a/runner.py b/runner.py
+index 2048211..8f48a69 100644
+--- a/runner.py
++++ b/runner.py
+@@ -645,7 +645,7 @@ def _req(path, data=None, timeout=15):
+         b = f.read()
+         return json.loads(b) if b[:1] == b"{" else b
+ 
+-def ocr():
++def _raw_frame():
+     t0 = time.time(); last = None
+     for i in range(3):
+         try:
+@@ -659,6 +659,62 @@ def ocr():
+             last = e; time.sleep(2)
+     clog("ocr_fail", str(last))
+     raise last
++_blocked = None
++def system_dialog(d):
++    lines = d.get("lines", [])
++    text = re.sub(r"\s+", "", "".join(texts(d)))
++    if all(k in text for k in ("是否允许", "智慧助手", "访问位置信息")):
++        kind, label, cx = "智慧助手位置", "禁止", 199
++        safe = any(l["text"].strip() == "始终允许" and 440 < l["x"] < 600
++                   and 1300 < l["y"] < 1440 for l in lines)
++    elif all(k in text for k in ("USB连接方式", "传输照片", "传输文件", "仅充电")):
++        kind, label, cx, safe = "USB连接方式", "取消", 360, True
++    elif ("是否允许" in text and ("权限" in text or "访问" in text)
++          and any(l["text"].strip() in ("禁止","拒绝","不允许","始终允许") for l in lines)):
++        return "未知权限", None
++    else:
++        return None, None
++    btn = [l for l in lines if l["text"].strip() == label and abs(l["x"]-cx) < 75
++           and 1300 < l["y"] < 1440 and (l.get("score") or 0) >= .85]
++    return kind, btn[0] if safe and len(btn)==1 and not re.search("支付|充值|领取", text) else None
++
++def dialog_cleared(d):
++    return (len(d.get("lines", [])) >= 5 and not system_dialog(d)[0]
++            and not re.search("始终允许|智慧助手|传输照片|仅充电|是否允许", "".join(texts(d))))
++
++def report_issue(kind, detail):
++    from maint import notice
++    row = {"ts":iso(), "src":"runner", "kind":kind, "verify":detail, "escalate":True}
++    _append("alerts", row)
++    notice(row, STATE_DIR)
++
++def ocr():
++    # 使用已有整帧。仅异常时复核一次。未解决时冻结输入，等待下一张真实整帧。
++    global _blocked
++    d = _raw_frame()
++    kind, btn = system_dialog(d)
++    if not kind and (not _blocked or dialog_cleared(d)):
++        _blocked = None
++        return d
++    if (kind and btn and not _blocked and not GUARD and not load_possibly_joined()
++            and DEVICE_LOCK and DEVICE_LOCK.held and CFG.get("mode") == "live") :
++        _blocked = kind
++        try:
++            _req("/tap", {"x":int(btn["x"]), "y":int(btn["y"])})
++            time.sleep(1.2)
++            d = _raw_frame()
++            if dialog_cleared(d):
++                _blocked = None
++                alog("系统", "关弹窗", f"{kind} 点{btn['text']}后复核消失")
++                return d
++        except Exception as e:
++            clog("dialog_error", str(e))
++    _blocked = kind or _blocked
++    if time.time() - _BIZ_ALERTED.get("system_dialog",0) > 300:
++        _BIZ_ALERTED["system_dialog"] = time.time()
++        report_issue("system_dialog", f"{_blocked}未解除，已冻结输入，请检查华为")
++    raise RuntimeError(f"系统弹窗未解除: {_blocked}")
++
+ def ocr_safe():
+     try: return ocr()
+     except Exception: return None
+@@ -668,9 +724,12 @@ def ocr_region(region):
+ def ocr_region_safe(region):
+     try: return ocr_region(region)
+     except Exception: return None
+-def tap(x, y): return _req("/tap", {"x": int(x), "y": int(y)})
+-def key(c): return _req("/key", {"code": c})
+-def swipe(x1, y1, x2, y2): return _req("/swipe", {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "ms": 400})
++def _input(path, data):
++    if _blocked: raise RuntimeError("系统弹窗未解除，禁止输入")
++    return _req(path, data)
++def tap(x, y): return _input("/tap", {"x": int(x), "y": int(y)})
++def key(c): return _input("/key", {"code": c})
++def swipe(x1, y1, x2, y2): return _input("/swipe", {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "ms": 400})
+ def texts(d): return [l["text"] for l in d.get("lines", [])]
+ def find(d, keys): return [l for l in d.get("lines", []) if any(k in l["text"] for k in keys)]
+ def panel(d):
+@@ -768,8 +827,18 @@ def adb_reconnect():
+     clog("adb_reconnect", out)
+     return out
+ 
++_restarts = []
+ def recover_app(room):
+     t0 = time.time()
++    if GUARD or load_possibly_joined() or _blocked or os.path.exists(os.path.join(STATE_DIR,"stop")):
++        return False
++    _restarts[:] = [ts for ts in _restarts if t0-ts < 600]
++    if len(_restarts) >= 2:
++        if t0-_BIZ_ALERTED.get("restart",0) > 600:
++            _BIZ_ALERTED["restart"] = t0
++            report_issue("restart_limit","10分钟已重开两次，停止重复强停，请检查华为")
++        return False
++    _restarts.append(t0)
+     subprocess.run(["adb", "-s", CFG["device"], "shell", "am", "force-stop", "com.ss.android.ugc.aweme"],
+                    capture_output=True, timeout=15)
+     time.sleep(2)
+@@ -941,16 +1010,19 @@ def navigate_to_list():
+         if d is not None:
+             _nav_fail_streak[0] = 0
+             return d
++        if _blocked: return None
+         _nav_fail_streak[0] += 1
+         # 连续回列表失败3次(13:49无响应弹窗打转16分钟教训): 不再原地重试, 强制停止重开再走一次
+         if _nav_fail_streak[0] >= 3:
+             alog("列表页", "通道断恢复", f"连续回列表失败{_nav_fail_streak[0]}次, 强制停止抖音重开")
+             _nav_fail_streak[0] = 0
+-            recover_app("列表页")
++            if recover_app("列表页") is False:
++                return None
+             continue
+         return None
+ 
+ def _navigate_once():
++    if _blocked: return None
+     ensure_screen_awake()  # 息屏先唤醒再回列表, 否则点按/强停全无效(2026-12-16实测)
+     ensure_douyin_foreground()
+     for attempt in range(5):
+@@ -1118,7 +1190,7 @@ def wait_icon(room, wait=30):
+         # 当天303次图标命中302次y264-276, 唯一y225即误认。时钟/时间叠字在y225一带, 不得当福袋图标。
+         hits = [l for l in d["lines"] if 240 < l["y"] < 320 and l["x"] < 300 and
+                 ("待参与" in l["text"] or "红包" in l["text"] or re.fullmatch(r"[7]?\d{1,2}[:：]\d{2}", l["text"].strip()))]
+-        if hits:
++        if hits and not (_full and is_live_list(d)):
+             first_seen_s = round(time.time() - t0, 1)
+             if is_redpacket(room):
+                 # 三人房左上角有三个图标(会员红包/福袋/红包), 渲染时间不同;
+@@ -1130,6 +1202,8 @@ def wait_icon(room, wait=30):
+                 while len(seen) < 3 and time.time() < collect_until and no_new < 2:
+                     time.sleep(2); d2 = ocr_safe()
+                     if d2 is None: continue
++                    if is_live_list(d2) or popup_kind(" ".join(texts(d2))):
++                        return None,d2,{"complete":False,"reason":"ui_changed"}
+                     d = d2; before = len(seen)
+                     for h in icon_hits(d):
+                         seen[round(h["x"] / 40)] = h
+@@ -1152,7 +1226,7 @@ def wait_icon(room, wait=30):
+     return None, last_d, {"icon_first_seen_s": None, "complete": complete, "ui_unresolved": not complete, "reason": reason}
+ 
+ def icon_candidates(hits):
+-    """点图标候选(纯函数可单测): 右图标优先(hit倒计时文本上方38px), 左(60,255)兜底;
++    """点图标候选(纯函数可单测): 右图标优先(hit倒计时文本上方38px), 不补无证据槽位;
+     同侧只留一个, 避免同侧换坐标重复误开券。2026-12-14实测: 左(60,255)误开券208/打开71,
+     右(~142,235)打开率明显高; 误开券后同坐标重试131次仍误开券。"""
+     cands = []
+@@ -1160,9 +1234,6 @@ def icon_candidates(hits):
+         c = (h["x"], h["y"] - 38)
+         if all(abs(c[0] - u[0]) >= 40 for u in cands):
+             cands.append(c)
+-    for c in ((60, 255),):  # 删(140,255)盲点: 只用OCR图标位置, 左坐标仅兜底
+-        if all(abs(c[0] - u[0]) >= 40 for u in cands):
+-            cands.append(c)
+     return cands
+ 
+ def icon_hits(d):
+@@ -1171,9 +1242,7 @@ def icon_hits(d):
+              re.fullmatch(r"[7]?\d{1,2}[:：]\d{2}", l["text"].strip()))]
+ 
+ def open_panel(room, hit, prefer_slot=None):
+-    # 点一次先读状态再决定下一次点哪边(2026-12-14 GPT损耗结论简单先做):
+-    # 打开->返回; 误开券->关券后复核图标位置并换边, 不重复同坐标/同侧;
+-    # 未打开->换边一次。最多3次, 两边都试过就停, 不原地循环误开券。
++    # 只用实见槽位。首槽两次稳定读屏未打开可复点一次。核验不换槽、不返回。
+     hits = hit if isinstance(hit, list) else [hit]
+     if is_redpacket(room):
+         # 三人房福袋约10分钟一轮, 红包/会员图标倒计时不到1分钟;
+@@ -1187,25 +1256,18 @@ def open_panel(room, hit, prefer_slot=None):
+             c = (h["x"], h["y"] - 38)
+             if all(abs(c[0] - u[0]) >= 40 for u in cands):
+                 cands.append(c)
+-        # 三人房三图标槽位已多次OCR实测(x=59/144/229,y=235); 只读到一个倒计时时
+-        # 误开红包页后必须还能换其他槽位(2026-12-17 01:06/01:08陈伯只读到x=59,
+-        # 误开会员红包页后无候选panelfail, 又被120秒查房间隔挡住, 丢轮)。
+-        # 仅限已确认在三人房内、且排在OCR最长倒计时之后, 不是未知页面盲点。
+-        for c in ((144, 235), (229, 235), (59, 235)):
+-            if all(abs(c[0] - u[0]) >= 40 for u in cands):
+-                cands.append(c)
+-        if prefer_slot:  # 核验重开: 先点刚才打开面板的同一槽位, 不先试优惠券/人气红包槽位
+-            cands = [prefer_slot] + [c for c in cands if abs(c[0] - prefer_slot[0]) >= 40]
+     else:
+         cands = icon_candidates(hits)
+-        if prefer_slot:  # 普通房核验也优先本轮刚成功位置(Codex五轮: 陈三废成功(140,235)核验先点(60,255)耗14秒)
+-            cands = [prefer_slot] + [c for c in cands if abs(c[0] - prefer_slot[0]) >= 40]
++    if prefer_slot:
++        # 核验只允许本轮已开过的位置，关后读屏确认无弹窗且在房内，禁换槽。
++        cands = [prefer_slot]
+     tried = []
+-    while cands and len(tried) < 6:
++    retry = False
++    while cands and len(tried) < 3:
+         cx, cy = cands.pop(0)
+-        if any(abs(cx - tx) < 40 for tx, _ in tried):
+-            continue  # 同侧/同坐标不重复点
+-        tried.append((cx, cy))
++        is_retry, retry = retry, False
++        if not is_retry:
++            tried.append((cx, cy))
+         t0 = time.time()
+         tap(cx, cy); method = "tap"  # 去长按(四家P0, 实测长按打开0次), 全部普通点按
+         time.sleep(1.2); d = ocr(); txt, _ = panel(d)
+@@ -1215,6 +1277,9 @@ def open_panel(room, hit, prefer_slot=None):
+                  tap={"x": cx, "y": cy, "method": method})
+             return None
+         if popup_kind(alltxt):
++            if prefer_slot:
++                alog(room, "确认", "核验遇弹窗，不换槽不返回，守房")
++                return None
+             kind = popup_kind(alltxt)
+             COUPON_SLOTS.add(round(cx / 40))
+             alog(room, "点图标", f"{method}({cx},{cy})误开{kind}弹窗，按X关闭不领取，关后换边", t0,
+@@ -1223,10 +1288,9 @@ def open_panel(room, hit, prefer_slot=None):
+             if d2 is None or popup_kind(" ".join(texts(d2))):
+                 alog(room, "点图标", "关弹窗后复读仍有弹窗/读不到, 停止点图标不盲点", t0)
+                 return None
+-            if not is_live_list(d2):
+-                # 关券后复核图标位置: 用复读屏的图标位置重排候选, 已试同侧剔除
+-                fresh = icon_candidates(icon_hits(d2))
+-                cands = [c for c in fresh if all(abs(c[0] - tx) >= 40 for tx, _ in tried)]
++            if is_live_list(d2) or not page_stable(d2): return None
++            fresh = icon_candidates(icon_hits(d2))
++            cands = [c for c in fresh if all(abs(c[0] - tx) >= 40 for tx, _ in tried)]
+             continue
+         ok = any(k in txt for k in ("超级福袋", "一键发表评论", "去发表评论", "人已参加", "参与条件",
+                                     "任务已完成", "福袋奖品", "发送评论", "等待开奖", "会员红包",
+@@ -1235,8 +1299,11 @@ def open_panel(room, hit, prefer_slot=None):
+             # 陈伯房实测(2026-12-14 22:52截图): 点(144,235)后1.5秒页面还没打开,
+             # 稍后读屏页面已打开(福袋/去发表评论); 旧逻辑2秒判未打开就点下一个图标,
+             # 把刚打开的页面点关, 三个图标轮流点永远打不开。判未打开前等3秒复读一次。
++            first = d
+             time.sleep(3); d = ocr(); txt, _ = panel(d)
++            if is_live_list(d) or not d.get("lines"): return None
+             if popup_kind(" ".join(texts(d))):
++                if prefer_slot: return None
+                 kind = popup_kind(" ".join(texts(d)))
+                 COUPON_SLOTS.add(round(cx / 40))
+                 alog(room, "点图标", f"{method}({cx},{cy})复读误开{kind}弹窗，按X关闭不领取，关后换边", t0,
+@@ -1244,6 +1311,7 @@ def open_panel(room, hit, prefer_slot=None):
+                 d2 = close_popup(room, d)
+                 if d2 is None or popup_kind(" ".join(texts(d2))):
+                     return None
++                if is_live_list(d2) or not page_stable(d2): return None
+                 fresh = icon_candidates(icon_hits(d2))
+                 cands = [c for c in fresh if all(abs(c[0] - tx) >= 40 for tx, _ in tried)]
+                 continue
+@@ -1256,6 +1324,8 @@ def open_panel(room, hit, prefer_slot=None):
+             not any(k in txt for k in ("去发表评论", "人已参加", "超级福袋")) and \
+             (any(k in txt for k in ("需1钻", "随机开奖", "可抢红包", "送人气票")) or
+              ("陈伯" in room and ("会员红包" in txt or "送你会员" in txt)))
++        if prefer_slot and (wrong_panel or (ok and re.search("满\\d+钻减|会员红包|随机开奖|送人气票", txt))):
++            return None
+         if wrong_panel:
+             # 陈伯三个图标只有一个是福袋, 其余是会员满减券/人气红包页;
+             # 误开就关掉换下一个, 不把红包页当福袋页, 也不让下一次点按被关页消耗
+@@ -1266,25 +1336,40 @@ def open_panel(room, hit, prefer_slot=None):
+             key(4); time.sleep(3); d2 = ocr_safe()
+             if d2 is None or is_live_list(d2):
+                 return None
+-            fresh = icon_candidates(icon_hits(d2))
+-            merged = []
+-            for c in fresh + cands:
+-                if all(abs(c[0] - tx) >= 40 for tx, _ in tried) and \
+-                        all(abs(c[0] - u[0]) >= 40 for u in merged):
+-                    merged.append(c)
+-            cands = merged
+-            continue
+-        if ok:
++            if popup_kind(" ".join(texts(d2))) or not page_stable(d2): return None
++            d = d2
++        elif ok:
+             globals()["LAST_PANEL_SLOT"] = (cx, cy)
+             return d
+-        # 未打开: 用本次读屏复核图标位置, 下一次换边
+-        fresh = icon_candidates(icon_hits(d))
+-        merged = []
+-        for c in fresh + cands:
+-            if all(abs(c[0] - tx) >= 40 for tx, _ in tried) and \
+-                    all(abs(c[0] - u[0]) >= 40 for u in merged):
+-                merged.append(c)
+-        cands = merged
++        elif not is_retry and len(tried)==1:
++            # 两次已有读屏都是直播正文，同一倒计时还在走，才补一次同槽下半部。
++            pos = retry_icon(first, d, cx, cy)
++            if pos:
++                alog(room,"图标复核",f"连续两帧仍在房内，同槽下移复点一次 {pos} 核验={bool(prefer_slot)}")
++                cands = [pos]
++                retry = True
++                continue
++        if prefer_slot or not page_stable(d): return None
++        retry = False
++        cands = [c for c in icon_candidates(icon_hits(d))
++                 if all(abs(c[0]-x) >= 40 for x,_ in tried) and round(c[0]/40) not in COUPON_SLOTS]
++    return None
++
++def retry_icon(first, last, x, y):
++    matches = []
++    for d in (first, last):
++        txt = " ".join(texts(d))
++        if not page_stable(d) or popup_kind(txt) or not any(k in txt for k in ("说点什么","加入了直播间","发条评论")):
++            return None
++        if re.search("参与条件|倒计时|已参加|开奖|去发表评论|领取|充值|支付|未达成|任务完成|已达成|抽奖任务",txt):
++            return None
++        hits = [l for l in icon_hits(d) if abs(l["x"]-x)<16 and 260<=l["y"]<=282
++                and re.fullmatch(r"\d{1,2}[:：][0-5]\d",l["text"].strip())]
++        if len(hits)!=1: return None
++        h=hits[0]
++        matches.append(int(h["text"][:-3])*60+int(h["text"][-2:]))
++    if 1<=matches[0]-matches[1]<=25 and 10<matches[1]<=1200 and y<h["y"]-28:
++        return h["x"],h["y"]-20
+     return None
+ 
+ def diamond_fee(txt):
+@@ -1400,6 +1485,12 @@ def panel_pending_tasks(panel_txt, line_texts):
+     if any("参与抽奖" in t for t in line_texts):
+         tasks.append("other")
+     return tasks
++def action_buttons(d):
++    # 720x1560 真机：任务名在左、完成状态在右，底部居中才是操作按钮。
++    return [l for l in find(d, JOIN_KEYS) if 225 <= l["x"] <= 495 and 1250 <= l["y"] <= 1420
++            and re.fullmatch(r"(?:"+"|".join(JOIN_KEYS)+r")(?:[（(]?\d+钻(?:石)?[）)]?)?",
++                             re.sub(r"\s+", "", l["text"]))]
++
+ def choose_join_btn(btn, clicked_kinds, secs=None):
+     """选参加按钮(纯函数): 首次粉丝团优先; 之后只点没点过的任务种类,
+     只剩已点过的粉丝团/评论按钮时返回None, 禁止重复点充当参加
+@@ -1418,17 +1509,19 @@ def reopen_panel_verify(room, d):
+     不是只读还开着的面板。先关面板(OCR到的面板X, 无X点图标收起),
+     再点图标重开读状态; 重开失败回退参加后读屏并记明, 不盲点。"""
+     t0 = time.time()
++    if is_live_list(d) or popup_kind(" ".join(texts(d))):
++        return None
++    if not panel_visible(d):
++        # 发送评论后面板可能已自动收起。禁止把第一次重开当作关页。
++        return verify_slot(room,d) if page_stable(d) else None
+     xs = [l for l in d.get("lines", []) if l["text"].strip() in ("X", "x", "×")
+           and l["x"] > 550 and l["y"] > 300]
+-    hits = icon_hits(d)
+     if xs:
+         x = max(xs, key=lambda l: l["y"]); tap(x["x"], x["y"])
+     elif LAST_PANEL_SLOT:
+         # 三人房三槽位(59/144/229)只有一个是福袋: 关面板点刚才打开的同一槽位,
+         # 不用通用右图标优先, 免得点到优惠券/人气红包图标
+         tap(LAST_PANEL_SLOT[0], LAST_PANEL_SLOT[1])
+-    elif hits:
+-        cx, cy = icon_candidates(hits)[0]; tap(cx, cy)
+     else:
+         # 没重开面板绝不记成功(Codex三轮): 沿用核验未知守房, 不追加读屏
+         alog(room, "确认", "再点开核验: 未定位到关闭入口, 未重开面板, 核验未知守房不记成功", t0)
+@@ -1439,9 +1532,8 @@ def reopen_panel_verify(room, d):
+         return None
+     # 三人会员面板文字是参与条件/未达成/去发表评论, 不是超级福袋/福袋奖品;
+     # 只认旧关键词会把未关掉的会员面板当已关, 再点图标把面板点关后乱试槽位
+-    _open_keys = ("超级福袋", "福袋奖品", "任务已完成", "等待开奖",
+-                  "参与条件", "去发表评论", "会员红包", "人已参加", "未达成")
+-    if any(k in panel(d2)[0] for k in _open_keys):
++    if is_live_list(d2) or popup_kind(" ".join(texts(d2))): return None
++    if panel_visible(d2):
+         # 关一次没关掉: 再关一次(X或同一槽位), 还开着就强制重读核验, 不乱点其他槽位
+         xs2 = [l for l in d2.get("lines", []) if l["text"].strip() in ("X", "x", "×")
+                and l["x"] > 550 and l["y"] > 300]
+@@ -1450,12 +1542,25 @@ def reopen_panel_verify(room, d):
+         elif LAST_PANEL_SLOT:
+             tap(LAST_PANEL_SLOT[0], LAST_PANEL_SLOT[1])
+         time.sleep(2); d3 = ocr_safe()
+-        if d3 is not None and not any(k in panel(d3)[0] for k in _open_keys):
++        if d3 is not None and not panel_visible(d3):
+             d2 = d3
+         else:
+             alog(room, "确认", "再点开核验: 两次关不掉面板, 未重开, 核验未知守房不记成功", t0)
+             return None
+-    hits2 = [h for h in icon_hits(d2) if LAST_PANEL_SLOT and abs(h["x"] - LAST_PANEL_SLOT[0]) < 40 or round(h["x"] / 40) not in COUPON_SLOTS]
++    return verify_slot(room,d2)
++
++def panel_visible(d):
++    return any(k in panel(d)[0] for k in ("超级福袋","福袋奖品","任务已完成","等待开奖",
++                "参与条件","去发表评论","会员红包","人已参加","未达成","抽奖任务","参与抽奖"))
++
++def verify_slot(room,d2):
++    t0 = time.time()
++    if not LAST_PANEL_SLOT or is_live_list(d2) or popup_kind(" ".join(texts(d2))): return None
++    hits2 = [h for h in icon_hits(d2) if abs(h["x"]-LAST_PANEL_SLOT[0])<22]
++    if (not hits2 and not page_stable(d2)) or any(l["text"].strip() in ("券","红包","领券")
++            and abs(l["x"]-LAST_PANEL_SLOT[0])<30 and 170<l["y"]<320 for l in d2["lines"]):
++        alog(room,"确认","核验原槽不安全，不盲点，守房")
++        return None
+     try:
+         d_open = open_panel(room, hits2, prefer_slot=LAST_PANEL_SLOT) if (hits2 or LAST_PANEL_SLOT) else None
+     except Exception as e:  # 重开内ocr超时别抛到外层回列表(Codex五轮): 核验未知守房, 不重试
+@@ -1471,6 +1576,7 @@ def join_confirmed(panel_txt, full_txt, line_texts):
+     粉丝团按钮存在本身不再否决已完成状态: 2026-12-15 10:47彩虹夫妇/11:06潮爸老刘两轮
+     页面已读到"任务已完成等待开奖"+"加入购物粉丝团 已达成", 旧门把FAN_KEYS当未完成标志误记未确认。
+     参加流程里该点的加入粉丝团照常先点(上方attempt逻辑不变), 这里只改确认判定。"""
++    if "未达成" in panel_txt: return False
+     if ("已参与" in full_txt or "参与成功" in full_txt) and not panel_pending_tasks(panel_txt, line_texts):
+         return True
+     done = any(k in panel_txt for k in ("任务已完成", "等待开奖", "任务完成"))
+@@ -1552,12 +1658,7 @@ def _join_panel_inner(room, d, secs, prize):
+                 stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
+                                          "join_remaining": None, "result": res, "confirmed": False})
+             return False
+-        btn = find(d, JOIN_KEYS)
+-        # 评论按钮常写"发送评论"不在JOIN_KEYS里: 底部评论行一并纳入候选,
+-        # 否则面板只有粉丝团按钮被读到, 第二次又点粉丝团(陈伯/旭旭宝宝实测)
+-        for l in d.get("lines", []):
+-            if l["y"] > 1100 and "评论" in l["text"] and l not in btn:
+-                btn.append(l)
++        btn = action_buttons(d)
+         if attempt > 0 and clicked_draw and not btn:
+             alog(room, "参加", "首次已点状态不明, 冻结不盲重, 留房守到开奖")
+             res = stay(room, clicked_draw, prize)
+@@ -1588,6 +1689,7 @@ def _join_panel_inner(room, d, secs, prize):
+         txt, _ = panel(d)
+         dm = diamond_fee(txt)
+         if dm is not None and dm + paid_total > 1 and "任务已完成" not in txt:
++            report_issue("fee_limit","本轮累计超过1钻，停止付费，请核对")
+             alog(room, "参加", f"付费{dm}钻石超过1钻石，停下不付：{txt[:150]}")
+             if clicked_draw:  # 已点参加补任务超1钻绝不退房(Codex P0)
+                 res = stay(room, clicked_draw, prize)
+@@ -1621,13 +1723,17 @@ def _join_panel_inner(room, d, secs, prize):
+         dm = diamond_fee(txt2)
+         if dm is not None and "任务已完成" not in txt2:
+             if dm + paid_total > 1:
++                report_issue("fee_limit","确认金额累计超过1钻，未支付，请核对")
+                 alog(room, "参加", f"付费确认{dm}钻石累计{dm + paid_total}超过1，停下不付；已点参加可能已参加，留房守到开奖")
+                 res = stay(room, clicked_draw, prize)
+                 stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
+                                          "join_remaining": None, "result": res, "confirmed": False})
+                 return False
+-            cbtn = find(d, ["确认", "支付", "点亮"])
+-            if cbtn:
++            cbtn = [l for l in d.get("lines",[]) if l["text"].strip() in ("确认点亮","确认加入","确认")
++                    and 800 < l["y"] < 1420 and not popup_kind(" ".join(texts(d))) and
++                    not re.search("支付|充值|领取|购买|送礼|收银台",txt2)
++                    and re.search("粉丝团|灯牌|需\\s*1钻|福袋",txt2)]
++            if len(cbtn)==1:
+                 # 额度先落盘再点确认(Codex四轮: 原点完才存, 确认后立即中断
+                 # 重启再见1钻弹窗会再付); 保存失败不付, 已点参加继续守房
+                 if not save_possibly_joined(room, prize, clicked_draw, paid_total=paid_total + dm):
+@@ -1650,8 +1756,9 @@ def _join_panel_inner(room, d, secs, prize):
+         txt2, _ = panel(d)
+         secs2 = find_cd(d)
+         secs, cd_bad = anchored_secs(secs2, clicked_draw, time.time())
+-        if cd_bad:
+-            alog(room, "确认", f"确认重读倒计时{secs2}秒与参加时开奖时间{iso(clicked_draw)}差超过45秒, 判定误读, 按参加时倒计时剩余{secs}秒守房不提前退房", countdown_s=secs, prize=prize)
++        if cd_bad or (not secs2 and not any(k in txt2 for k in ("任务已完成","等待开奖"))):
++            alog(room, "确认", "重开倒计时无法匹配本轮，冻结守房不补点")
++            break
+         full2 = " ".join(texts(d))  # 确认看全屏: 图标区(y150-350)可能显示已参与/等待开奖, panel只取y>350会漏
+         if join_confirmed(txt2, full2, texts(d)):
+             draw_epoch = time.time() + secs
+@@ -1674,7 +1781,7 @@ def _join_panel_inner(room, d, secs, prize):
+             return True
+         alog(room, "确认", f"第{attempt+1}次再点开核验未确认, 待办{panel_pending_tasks(txt2, texts(d))}(全屏)：{full2[:300]}")
+         if secs and secs < 20: break
+-    if "陈泽" in room and secs and secs > 40:
++    if "陈泽" in room and secs and secs > 40 and d is not None and secs2 and not cd_bad:
+         # 陈泽一键评论失灵可手动输入评论(用户规则, 其余房不手动输入)
+         try:
+             d = ocr(); inp = find(d, ["说点什么", "发条评论", "写评论", "发表评论"])
+@@ -1914,9 +2021,11 @@ def handle_panel(room, d, _retry=0, expected=None):
+         alog(room, "查房发现", f"剩余{secs}秒>{CFG['join_at_s']}记队列离开巡房, 不房内干等")
+         _release_claim(room, _draw)
+         return "queued"
++    _draw = time.time() + secs
++    before_rounds = len(stats["rounds"])
+     _joined = join_panel(room, d, secs, prize)
+-    if not _joined:
+-        _release_claim(room, time.time() + secs)  # 已点参加时pj守卫会拦住释放
++    if not _joined and len(stats["rounds"]) == before_rounds:
++        _release_claim(room, _draw)
+     return "joined" if _joined else "fail"
+ 
+ def icon_wait_for(room):
+@@ -1935,11 +2044,13 @@ def check_room(room, ax, ay, claimed=False, expected=None):
+         if not _ok:
+             return "skip_claimed"
+     COORD_RECENT[room] = time.time(); coord_publish("查房认领", force=True)
+-    ENTERED_FOCUS.setdefault(canon_room(room), []).append(time.time())
+     write_status(room, "进房查福袋", "见记录")
+     t0 = time.time(); tap(ax, ay); time.sleep(3)
+     alog(room, "进房", f"点头像圈({ax},{ay})", t0, tap={"x": ax, "y": ay})
+     hit, d, wm = wait_icon(room, icon_wait_for(room))
++    if ((hit and d and not is_live_list(d)) or wm.get("reason") == "in_room_no_icon") and is_focus(room):
++        ENTERED_FOCUS.setdefault(canon_room(room), []).append(time.time())
++    if _blocked: return "ui_unresolved"
+     if not hit:
+         wait_s, streak = record_no_icon(room, complete=wm.get("complete", True))
+         if not wm.get("complete", True):
+@@ -1950,6 +2061,7 @@ def check_room(room, ax, ay, claimed=False, expected=None):
+         alog(room, "跳过", f"完整观察无福袋图标(连续{streak}次), {kind}, {wait_s//60}分钟后再查")
+         exit_room(room); return "nobag"
+     record_icon_found(room)
++    COUPON_SLOTS.clear()
+     d = open_panel(room, hit)
+     if d is None:
+         panelfail_streak[0] += 1
+@@ -2248,8 +2360,7 @@ def biz_alert_check(now=None):
+         if len(recent) >= 3 and not entered and now - _BIZ_ALERTED.get(canon, 0) > 3600:
+             _BIZ_ALERTED[canon] = now
+             alog(canon, "业务告警", f"重点房1小时内列表见到{len(recent)}次但0进房, 变体候选已记录, 别名放行须报人确认不自动放行")
+-            _append("alerts", {"ts": iso(), "kind": "focus_seen_no_enter", "room": canon,
+-                               "seen_1h": len(recent), "escalate": True, "src": "runner"})
++            report_issue("focus_seen_no_enter", f"{canon} 1小时见{len(recent)}次无进房证据，核对冷却和别名，未放行新别名")
+     for ev in list(YIELD_EVENTS):
+         if now - ev["ts"] < 60:
+             continue
+@@ -2321,6 +2432,10 @@ def main():
+             if DEVICE_LOCK is not None and DEVICE_LOCK.held:
+                 DEVICE_LOCK.heartbeat(guard_state=GUARD)
+             CFG = load_config()
++            if _blocked:
++                time.sleep(15)
++                ocr_safe()
++                continue
+             if CFG.get("mode") == "live" and stats["joined"] >= CFG.get("max_joins", 3):
+                 alog("汇总", "达到max_joins", f"已参加{stats['joined']}轮，停止验证")
+                 break
+diff --git a/test_incident_1218.py b/test_incident_1218.py
+new file mode 100644
+index 0000000..f3f0816
+--- /dev/null
++++ b/test_incident_1218.py
+@@ -0,0 +1,76 @@
++"""Read-only replay of Huawei Dec 18 OCR and action records. No live inputs."""
++import collections, datetime, json, pathlib, sys, os, tempfile, time
++from unittest.mock import patch
++import maint as M
++import runner as R
++sys.path.insert(0,str(pathlib.Path(__file__).resolve().parent))
++import watchdog as W
++assert all(pathlib.Path(x.__file__).parent==pathlib.Path(__file__).resolve().parent for x in (M,R,W))
++def rows(k):
++    with (logs/(k+"-20261218.jsonl")).open(encoding="utf-8-sig") as f:
++        for line in f:
++            try: yield json.loads(line)
++            except ValueError: continue
++def stamp(i):return i.get("ts",i.get("ts_end"))[11:19]
++def replay():
++    frames=[i for i in rows("ocr-raw") if stamp(i)<"22:00"]
++    actions=[i for i in rows("actions") if stamp(i)<"22:00"]
++    bytime={stamp(i):i for i in frames}
++    dialogs=collections.Counter((k,bool(b)) for d in frames for k,b in [R.system_dialog(d)] if k)
++    print("dialogs",dialogs)
++    assert dialogs[("智慧助手位置",True)]==383 and dialogs[("USB连接方式",True)]==13
++    assert R.system_dialog(bytime["21:04:21"])[1]["text"]=="禁止"
++    assert R.system_dialog(bytime["20:54:30"])[1]["text"]=="取消"
++    before=bytime["21:49:34"]
++    chosen=R.choose_join_btn(R.action_buttons(before),set(),160)
++    assert (chosen["x"],chosen["y"])==(359,1363)
++    assert all(not R.join_confirmed(R.panel(d)[0]," ".join(R.texts(d)),R.texts(d)) for d in (before,bytime["21:49:42"]))
++    retry=[]
++    for t1,t2,x,y in [("21:46:56","21:47:02",227,234),("21:48:16","21:48:22",142,233),
++           ("21:49:52","21:49:58",144,234),("21:57:35","21:57:41",142,233)]:
++        retry.append(R.retry_icon(bytime[t1],bytime[t2],x,y))
++    print("retry",retry)
++    assert retry[0] and not retry[1] and retry[2] and retry[3]
++    assert R.icon_candidates([{"x":142,"y":271}])==[(142,233)]
++    hist=[i for i in actions if i["action"]=="参加" and i.get("tap") and stamp(i)<"18:00"]
++    keep=0
++    for a in hist:
++        t=a["ts_start"]
++        match=next((d for d in reversed(frames) if d["ts"]<=t),None)
++        if match and any(abs(l["x"]-a["tap"]["x"])<5 and abs(l["y"]-a["tap"]["y"])<5 for l in R.action_buttons(match)):
++            keep+=1
++    print("historical buttons",keep,len(hist))
++    assert keep==len(hist)
++    def deny(*a,**k): raise AssertionError("unexpected live action")
++    with patch.object(R,"_req",deny),patch.object(R,"alog",lambda *a,**k:None),patch.object(R,"key",deny),patch.object(R,"exit_room",deny),patch.object(R,"recover_app",deny),patch.object(time,"sleep",lambda *a:None):
++        with patch.object(R,"LAST_PANEL_SLOT",(144,234)),patch.object(R,"tap") as tap,patch.object(R,"ocr",side_effect=[bytime[t] for t in ("21:49:47","21:49:52","21:49:58","21:50:02","21:50:08")]):
++            assert R.reopen_panel_verify("陈泽",bytime["21:49:42"]) is None
++            assert [c.args for c in tap.call_args_list]==[(144,234),(144,234),(143,251)]
++        with patch.object(R,"LAST_PANEL_SLOT",(144,234)),patch.object(R,"tap") as tap,patch.object(R,"ocr",return_value=before):
++            assert R.reopen_panel_verify("陈泽",bytime["21:49:47"])==before
++            assert tap.call_count==1
++        with patch.object(R,"tap") as tap,patch.object(R,"ocr",side_effect=[bytime[t] for t in ("21:48:16","21:48:22")]):
++            assert R.open_panel("潮爸老刘",R.icon_hits(bytime["21:48:10"])) is None
++            assert tap.call_count==1
++        with patch.object(R,"tap") as tap,patch.object(R,"ocr",return_value=before) as ocr:
++            assert R.open_panel("陈泽",[{"text":"02:48","x":144,"y":272}])==before
++            assert tap.call_count==ocr.call_count==1
++    with patch.object(W,"LOG_DIR",str(logs)),patch.object(W,"guarding",lambda:False),patch.object(W,"alert") as alert:
++        n=datetime.datetime.fromisoformat("2026-12-18T21:40:00+08:00").timestamp()
++        out=W.failure_rate_check(n)
++        kinds=[c.args[0] for c in alert.call_args_list]
++        print("alerts",kinds,out)
++        assert "no_participation" in kinds and "failure_rate" in kinds and out["forcestop"]==21
++    with tempfile.TemporaryDirectory() as tmp:
++        d=pathlib.Path(tmp)
++        now=datetime.datetime.now().astimezone()
++        (d/"device_lock.json").write_text(json.dumps(dict(owner="runner",pid=os.getpid())))
++        (d/"status-now.json").write_text(json.dumps(dict(ts=now.isoformat(),code_ver="test")))
++        p=d/("actions-"+now.strftime("%Y%m%d")+".jsonl")
++        for action,ok in (("通道断恢复",False),("跳过",False),("查房发现",True)):
++            p.write_text(json.dumps(dict(ts_end=now.isoformat(),code_ver="test",action=action)))
++            assert M.progressed(now.timestamp()-5,tmp,tmp)==ok
++    print("REPLAY PASS",len(frames),len(actions))
++if __name__=="__main__":
++    logs=pathlib.Path(sys.argv[1])
++    replay()
+diff --git a/watchdog.py b/watchdog.py
+index 3cc03fa..76d6f76 100644
+--- a/watchdog.py
++++ b/watchdog.py
+@@ -1,16 +1,6 @@
+ # -*- coding: utf-8 -*-
+-"""FudaiWatchdog: graded anomaly auto-handling (user 2026-12-13 19:53).
+-Not just alerting: detect -> handle -> verify recovery -> resume task.
+-Levels:
+- L1 payment page   -> tap 放弃支付/Back loop -> verify feed/live -> resume task
+- L2 page stuck     -> Back -> verify change -> force-stop+relaunch Douyin -> target page
+- L3 log stale      -> OCR classify -> handle by page type -> restart owning program
+- L4 channel/OCR    -> layered self-heal (adb reconnect -> adb server restart;
+-                      bridge task restart) -> probe verify
+- L5 guarding       -> record only, never interrupt; handle after draw
+-Auto-handle fails 2x consecutively -> escalation file + alert for user report.
+-Every incident: alerts-YYYYMMDD.jsonl {found_ts, kind, level, actions, verify, escalate}
+-Never tap pay/confirm-payment. Never interrupt guarding （守房等开奖）.
++"""华为看门狗。只做探活、设备定向重连、无人持锁时拉起 runner 和业务告警。
++手机界面由持锁的 runner 处理，活进程异常时不抢屏。
+ """
+ import json, time, os, subprocess, urllib.request, re, datetime, hashlib
+ ROOT = r"C:\fudai"; LOG_DIR = os.path.join(ROOT, "logs"); RUNNER_DIR = os.path.join(ROOT, "runner")
+@@ -20,7 +10,7 @@ PAY_KEYS = ["立即支付", "放弃支付", "继续支付", "实付", "收银台
+             "找亲友帮忙付", "立即抢购", "确定放弃最佳优惠"]
+ ABANDON_KEYS = ["放弃支付", "确定放弃", "放弃优惠"]
+ PKG = "com.ss.android.ugc.aweme"
+-VERSION = "graded-v11-channel-heal-attempt2-bridge-alive-20261215"
++VERSION = "graded-v12-verified-recovery-20261218"
+ import sys as _sys; _sys.path.insert(0, RUNNER_DIR)
+ try:
+     from device_lock import DeviceLock, read_lock, guard_block, pid_alive
+@@ -41,15 +31,19 @@ def iso(): return datetime.datetime.now().astimezone().isoformat(timespec="secon
+ def clog(event, detail):
+     with open(os.path.join(LOG_DIR, f"channel-{datetime.datetime.now():%Y%m%d}.jsonl"), "a", encoding="utf-8") as f:
+         f.write(json.dumps({"ts": iso(), "event": event, "detail": str(detail)[:500], "src": "watchdog"}, ensure_ascii=False) + "\n")
++_reported = {}
+ def alert(kind, level, found_ts, actions, verify, escalate=False):
+     row = {"ts": iso(), "found_ts": found_ts, "kind": kind, "level": level,
+            "actions": actions, "verify": verify, "escalate": escalate, "src": "watchdog"}
+     with open(os.path.join(LOG_DIR, f"alerts-{datetime.datetime.now():%Y%m%d}.jsonl"), "a", encoding="utf-8") as f:
+         f.write(json.dumps(row, ensure_ascii=False) + "\n")
+     clog("alert_" + kind, f"L{level} actions={actions} verify={verify} escalate={escalate}")
+-    if escalate:
+-        with open(os.path.join(STATE_DIR, "escalation.json"), "w", encoding="utf-8") as f:
+-            json.dump(row, f, ensure_ascii=False)
++    if escalate and time.time()-_reported.get(kind,0) >= (3600 if kind=="no_participation" else 900):
++        _reported[kind] = time.time()
++        from maint import notice
++        if kind=="channel":
++            row = dict(row,verify="连续重连未恢复，请检查华为调试连接和手机端口，未恢复巡房")
++        notice(row,STATE_DIR)
+     return row
+ def cfg():
+     c = {"device": "<huawei-lan-ip>:5555", "bridge": "http://127.0.0.1:8765"}
+@@ -95,23 +89,23 @@ def heal_attempt_for(consecutive_heals):
+     (2026-12-15 22:17-22:40 channel告警全是reconnect+bridge task, 无kill/start-server)。"""
+     return 2 if consecutive_heals == 2 or (consecutive_heals > 0 and consecutive_heals % 10 == 0) else 1
+ def heal_channel(ok_adb, ok_bridge, attempt):
+-    """L4 layered: attempt1 reconnect/task-run; attempt2 adb server restart."""
++    """只处理华为设备和本机桥，避免扰动其他设备。"""
+     found = iso(); actions = []
+     if not ok_adb:
+-        if attempt >= 2:
+-            subprocess.run(["adb", "kill-server"], capture_output=True, timeout=15)
+-            subprocess.run(["adb", "start-server"], capture_output=True, timeout=15)
+-            actions.append("adb kill/start-server")
+-        subprocess.run(["adb", "disconnect", cfg()["device"]], capture_output=True, timeout=15)
++        # 只重连目标设备。拒绝连接时不重置两台手机共用的 adb server。
++        if (attempt >= 2 and DeviceLock is not None and not read_lock() and not guarding()
++                and not os.path.exists(os.path.join(STATE_DIR,"possibly_joined.json"))):
++            subprocess.run(["adb", "disconnect", cfg()["device"]], capture_output=True, timeout=15)
++            actions.append("target disconnect")
+         r = subprocess.run(["adb", "connect", cfg()["device"]], capture_output=True, timeout=15)
+         actions.append("adb reconnect: " + (r.stdout + r.stderr).decode(errors="ignore").strip()[:120])
+     if not ok_bridge:
+         r = subprocess.run(["schtasks", "/run", "/tn", "FudaiBridge"], capture_output=True, timeout=20)
+         actions.append("FudaiBridge task run")
+         time.sleep(5)
+-    a, b, _ = probe()
+-    ok = a and b
+-    alert("channel", 4, found, actions, f"probe adb={a} bridge={b}", escalate=note_result("channel", ok) if not ok else False)
++    a, b, detail = probe()
++    ok = a and b and detail.get("health",{}).get("ok") is True
++    alert("channel", 4, found, actions, f"probe adb={a} bridge={b}", escalate=note_result("channel", ok))
+     return ok
+ def log_age(name):
+     try: return time.time() - os.path.getmtime(os.path.join(LOG_DIR, name))
+@@ -160,19 +154,9 @@ def stop_is_stale():
+         pass
+     return os.path.exists(os.path.join(STATE_DIR, "stop")) and browse_task_disabled()
+ def resume_task(actions):
+-    """Resume owning program: stop-file present = browse mode, else runner.
+-    Stale stop (browse task disabled): clear stop files, resume runner."""
+-    if stop_is_stale():
+-        for name in ("stop", "browse-stop"):
+-            try: os.remove(os.path.join(STATE_DIR, name))
+-            except OSError: pass
+-        actions.append("stale_stop_cleared_browse_disabled")
+-    if os.path.exists(os.path.join(STATE_DIR, "stop")):
+-        r = subprocess.run(["schtasks", "/run", "/tn", "FudaiBrowse"], capture_output=True, timeout=20)
+-        actions.append("resume FudaiBrowse")
+-    else:
+-        r = subprocess.run(["schtasks", "/run", "/tn", "FudaiRunner"], capture_output=True, timeout=20)
+-        actions.append("resume FudaiRunner")
++    if os.path.exists(os.path.join(STATE_DIR, "stop")): return
++    r = subprocess.run(["schtasks", "/run", "/tn", "FudaiRunner"],capture_output=True,timeout=20)
++    actions.append(f"resume FudaiRunner rc={r.returncode}")
+ def goto_target(actions):
+     """Back/tap 首页 until feed or live page. Returns page type."""
+     for i in range(4):
+@@ -329,15 +313,16 @@ def resume_dead_runner(found, act_age, brw_age, wait_cap_s=200):
+     actions = [f"actions_age={int(act_age)}s browse_age={int(brw_age)}s",
+                "runner_dead_resume_no_maintenance_lock"]
+     today = f"{datetime.datetime.now():%Y%m%d}"
+-    stop = os.path.exists(os.path.join(STATE_DIR, "stop")) and not stop_is_stale()
+-    before = log_age(f"browse-{today}.jsonl") if stop else log_age(f"actions-{today}.jsonl")
++    if os.path.exists(os.path.join(STATE_DIR, "stop")): return True
++    from maint import progressed
++    before = time.time()
+     resume_task(actions)
+     ok = False
+-    for _ in range(9):
++    for _ in range(12):
+         time.sleep(5)
+-        age = log_age(f"browse-{today}.jsonl") if os.path.exists(os.path.join(STATE_DIR, "stop")) else log_age(f"actions-{today}.jsonl")
+-        if age < before: ok = True; break
+-    alert("log_stale", 3, found, actions, f"log_advancing={ok}", escalate=note_result("log_stale", ok))
++        if progressed(before,STATE_DIR,LOG_DIR):
++            ok = True; break
++    alert("log_stale", 3, found, actions, f"business_progress={ok}", escalate=not ok)
+     return True
+ _last_rate_check = [0]
+ def failure_rate_check(now=None):
+@@ -345,107 +330,106 @@ def failure_rate_check(now=None):
+     记录+告警报人; 降级=核验失败不重复点/状态不明守房(现行), 不自动改参数。
+     日志停>3分钟自动重启验证由page_review act_age>120既有路径负责。"""
+     now = now or time.time()
+-    if now - _last_rate_check[0] < 600:
++    if now - _last_rate_check[0] < 60:
+         return None
+     _last_rate_check[0] = now
+-    today = f"{datetime.datetime.now():%Y%m%d}"
+-    path = os.path.join(LOG_DIR, f"actions-{today}.jsonl")
+-    ok = bad = forcestop = 0
+-    try:
+-        for line in open(path, encoding="utf-8"):
+-            try:
+-                r = json.loads(line)
+-                ts = datetime.datetime.fromisoformat(r.get("ts_end", "")).timestamp()
+-            except Exception:
+-                continue
+-            if now - ts > 3600:
+-                continue
+-            res = str(r.get("result", ""))
+-            if r.get("action") == "确认" and "参加成功" in res: ok += 1
+-            if r.get("action") == "确认" and "未确认" in res: bad += 1
+-            if "强停" in res and r.get("action") in ("退房", "通道断恢复"): forcestop += 1
+-    except Exception:
+-        return None
+-    total = ok + bad
+-    if (total >= 6 and bad / total > 0.5) or forcestop >= 3:
+-        alert("failure_rate", 3, iso(), [f"confirm_ok={ok} confirm_bad={bad} forcestop_1h={forcestop}"],
+-              "记录+降级核验不重复点, 报人确认", escalate=True)
+-        return {"ok": ok, "bad": bad, "forcestop": forcestop}
+-    return {"ok": ok, "bad": bad, "forcestop": forcestop}
++    ok = bad = forcestop = attempts = 0
++    latest = 0
++    oldest = now
++    for offset in (1,0):
++        day = datetime.datetime.fromtimestamp(now)-datetime.timedelta(days=offset)
++        try:
++            with open(os.path.join(LOG_DIR,f"actions-{day:%Y%m%d}.jsonl"),encoding="utf-8-sig") as f:
++                for line in f:
++                    try:
++                        r=json.loads(line)
++                        ts=datetime.datetime.fromisoformat(r["ts_end"]).timestamp()
++                    except (ValueError,KeyError): continue
++                    oldest=min(oldest,ts)
++                    if not 0 <= now-ts <= 3600: continue
++                    res=r.get("result","")
++                    if r["action"] in ("查房发现","进房","读奖品倒计时","守房/开奖","等图标"): latest=max(ts,latest)
++                    if r["action"]=="参加" and r.get("tap") and "第1次" in res: attempts+=1
++                    if r["action"]=="确认" and res.startswith("参加成功 "): ok+=1
++                    if r["action"]=="守房/开奖" and "待查" in res: bad+=1
++                    if r["action"]=="通道断恢复" and res=="强制停止抖音重开": forcestop+=1
++        except FileNotFoundError: continue
++    if (attempts>=6 and ok*2<attempts) or forcestop>=3:
++        alert("failure_rate",3,iso(),[f"attempts={attempts} confirmed={ok}"],
++              f"近一小时实际强停{forcestop}次，参加点击{attempts}次，确认{ok}次，请核对",True)
++    if now-oldest>300 and now-latest>300 and not guarding() and (now-latest)<3600:
++        alert("patrol_stale",3,iso(),[],"5分钟无巡房或开奖进展，检查遮挡和连接",True)
++    if now-oldest>=3600 and not attempts and not guarding():
++        alert("no_participation",3,iso(),[],"一小时没有参加点击，请检查连接、目标轮和列表覆盖",True)
++    return {"ok":ok,"bad":bad,"forcestop":forcestop}
+ 
+-def page_review():
+-    global _last_sig, _sig_since, _pending_after_guard
++def page_review(restored=False):
++    if os.path.exists(os.path.join(STATE_DIR,"stop")): return
++    if DeviceLock is None:
++        alert("lock_missing",3,iso(),[],"设备锁不可用，不接管",True)
++        return
++    lk = read_lock() or {}
++    if maintenance_lock_active(lk): return
+     today = f"{datetime.datetime.now():%Y%m%d}"
+-    act_age = log_age(f"actions-{today}.jsonl"); brw_age = log_age(f"browse-{today}.jsonl")
+-    if not in_active_window(browse_age_s=brw_age, guard=guarding()):
+-        return  # off-hours: no alerts, do not touch phone
+-    guard = guarding(); runner_active = act_age < 90
++    act_age = log_age(f"actions-{today}.jsonl")
++    brw_age = log_age(f"browse-{today}.jsonl")
+     try: failure_rate_check()
+-    except Exception: pass
+-    if act_age > 120 and brw_age > 120 and not guard:
+-        # 程序已停: 先拉起, 不让读屏失败/维护锁挡住拉起(08:59停8分43秒;
+-        # 2026-12-15 10:35队列临近开奖维护锁被拒, 死runner无人拉起)
+-        if not resume_dead_runner(iso(), act_age, brw_age):
+-            _with_maintenance_lock(handle_log_stale, iso(), act_age, brw_age)
+-        _last_sig = None; _sig_since = time.time(); return
+-    try: _, lines, text = ocr_page()
+-    except Exception as e: clog("page_review_ocr_fail", str(e)); return
+-    page = classify(text); sig = page_sig(text); now = time.time()
+-    if sig != _last_sig: _last_sig = sig; _sig_since = now
+-    same_s = now - _sig_since; found = iso()
+-    if guard:
+-        if page == "payment" or same_s > 180:
+-            _pending_after_guard = (page, text[:150])
+-            clog("guard_anomaly_record_only", f"page={page} same={int(same_s)}s; handle after draw")
++    except Exception as e: clog("rate_check_error",str(e))
++    if lk.get("owner")=="runner" and pid_alive(lk.get("pid")):
++        # 活操作方在场，看门狗不插入 OCR/点击，守房和卡死分开处理。
++        if act_age > 120 and not guarding():
++            alert("live_stale",3,iso(),[],f"动作停更{int(act_age)}秒，进程仍持锁，请核查",True)
+         return
+-    if _pending_after_guard:
+-        clog("guard_anomaly_now_handling", str(_pending_after_guard)); _pending_after_guard = None
+-    if page == "payment" and not runner_active:
+-        _with_maintenance_lock(handle_payment, found, lines, text); _last_sig = None; _sig_since = now; return
+-    if page == "payment" and runner_active:
+-        clog("payment_page_runner_active", "runner owns screen; recheck next review"); return
+-    # 停更判定120秒(2026-12-14 12:25: 旧180秒+60秒巡检, 发现时已停238秒两轮过期;
+-    # 守房由guarding()提前返回保护, 非守房正常动作间隔<60秒)
+-    if act_age > 120 and brw_age > 120:
+-        if not resume_dead_runner(found, act_age, brw_age):
+-            _with_maintenance_lock(handle_log_stale, found, act_age, brw_age)
+-        _last_sig = None; _sig_since = now; return
+-    if same_s > 180 and page not in ("feed",) and not runner_active:
+-        _with_maintenance_lock(handle_stuck, found, text); _last_sig = None; _sig_since = now; return
++    # 掉线恢复或看门狗启动立即检查。只有 runner 可以从持久化记录接管守房。
++    if restored or act_age > 120 or guarding():
++        from maint import _read_json
++        paths = [os.path.join(STATE_DIR,"possibly_joined.json"+ext) for ext in ("",".bak")]
++        saved = _read_json(paths[0]) or _read_json(paths[1]) or {}
++        if (guarding() or lk.get("guard_state") or any(map(os.path.exists,paths))) and not (
++                saved.get("room") and isinstance(saved.get("draw_epoch"),(float,int)) and saved["draw_epoch"]>0):
++            alert("guard_missing",5,iso(),[],"守房记录不完整，禁止导航，请核查",True)
++            return
++        resume_dead_runner(iso(),act_age,brw_age,wait_cap_s=0)
++
+ if __name__ == "__main__":
+-    last = None; fails = 0; heals = 0; last_review = 0
+-    clog("watchdog_start", f"pid={os.getpid()} {VERSION} graded L1payment L2stuck L3logstale L4channel L5guard-record review=60s")
++    last = None; fails = 0; heals = 0; last_review = 0; restored = True
++    clog("watchdog_start", f"pid={os.getpid()} {VERSION} single owner, verified business progress review=30s")
+     while True:
+         ok_adb, ok_bridge, detail = probe(); state = (ok_adb, ok_bridge)
+         if state != last:
+             clog("probe_state", f"adb={ok_adb} bridge={ok_bridge} {detail}"); last = state
+-        if ok_adb and ok_bridge:
++        if ok_adb and ok_bridge and detail.get("health",{}).get("ok") is True:
++            if fails or heals:
++                restored = True
++                _reported.pop("channel", None)
++                _fails["channel"] = 0
+             fails = 0; heals = 0
+-            if time.time() - last_review >= 30:
++            if restored or time.time() - last_review >= 30:
+                 last_review = time.time()
+-                try: page_review()
++                try:
++                    page_review(restored)
++                    restored = False
+                 except Exception as e: clog("page_review_err", str(e))
+         else:
+-            # 通道探活失败时page_review不跑, 停更拉起不能被通道故障挡住
+-            _t = f"{datetime.datetime.now():%Y%m%d}"
+-            if log_age(f"actions-{_t}.jsonl") > 180 and not guarding():
+-                # 走resume_dead_runner统一入口: 维护持锁时等释放再拉, 不许探活失败分支绕锁反复拉起
+-                resume_dead_runner(iso(), log_age(f"actions-{_t}.jsonl"), log_age(f"browse-{_t}.jsonl"))
+-                clog("stale_resume_probe_fail", "probe fail + log stale>180, via resume_dead_runner")
++            # 通道断开只修通道，禁止启动日志反复冒充业务进展。
++            restored = True
++            try: failure_rate_check()
++            except Exception as e: clog("rate_check_error",str(e))
+             fails += 1
+             _today = f"{datetime.datetime.now():%Y%m%d}"
+             if fails >= 2 and not in_active_window(browse_age_s=log_age(f"browse-{_today}.jsonl"), guard=guarding()):
+                 clog("channel_offhours_no_heal", f"adb={ok_adb} bridge={ok_bridge}; off-hours, heal deferred to active window")
+                 fails = 0
+-            elif fails >= 2 and DeviceLock is not None and maintenance_lock_active(read_lock()):
++            elif fails >= 2 and (DeviceLock is None or maintenance_lock_active(read_lock())):
+                 clog("maintenance_lock_active_skip_heal", f"adb={ok_adb} bridge={ok_bridge}; maintenance owner operating, heal deferred")
+                 fails = 0
+-            elif fails >= 2 and guarding():
+-                clog("heal_deferred_guarding", f"adb={ok_adb} bridge={ok_bridge}; 守房中不重启通道, 开奖后再修")
++            elif fails >= 2 and os.path.exists(os.path.join(STATE_DIR, "stop")):
++                clog("maintenance_stop","defer channel repair")
+                 fails = 0
+             elif fails >= 2:
+                 heals += 1
+                 try: heal_channel(ok_adb, ok_bridge, attempt=heal_attempt_for(heals))
+-                except Exception as e: clog("heal_err", str(e))
++                except Exception as e:
++                    alert("channel",4,iso(),["reconnect exception"],str(e),escalate=note_result("channel",False))
+                 fails = 0; last = None
+         time.sleep(30)

@@ -1,0 +1,144 @@
+# 2026-12-18 batch A-E commits + diffstat, both phones, plus same-day followups (test/maint/ocrv6-findcd)
+# A=1c07de1/f7545c1 B=610db3e/ba592ed C=40e1dba/a7c268f D=78f0530/2021796 E=09685a6/4205745 (huawei/xiaomi)
+===HW-1c07de1=== 
+1c07de109dfca069e90da4b17b2353c2f4b95cc2|parent=01111d55b47fd7fff8d4f458cfdc4fb6236f8263|2026-12-18 15:39:12 +0800|batchA-jia-yield-double-chenbo-chaoba-top3
+
+ coord.py               |  16 +++++--
+ runner.py              | 126 ++++++++++++++++++++++++++++++++++++++++---------
+ test_deploy20261218.py |  29 ++++++++++++
+ 3 files changed, 145 insertions(+), 26 deletions(-)
+===HW-610db3e=== 
+610db3ef1b1ec72955820b960840c3acc32bfc65|parent=1c07de109dfca069e90da4b17b2353c2f4b95cc2|2026-12-18 15:39:58 +0800|batchB-page-classify-discount-member-off-model-split-return-bind
+
+ runner.py              | 61 ++++++++++++++++++++++++++++++++++++++------------
+ test_deploy20261218.py | 18 +++++++++++++++
+ 2 files changed, 65 insertions(+), 14 deletions(-)
+===HW-40e1dba=== 
+40e1dbae4caa271278bbbf52ad8769ab8452688d|parent=610db3ef1b1ec72955820b960840c3acc32bfc65|2026-12-18 15:40:29 +0800|batchC-maint-unified-pause-resume-lease-dynamic-deadline
+
+ maint.py               | 146 +++++++++++++++++++++++++++++++++++++++++++++++++
+ test_deploy20261218.py |  15 +++++
+ 2 files changed, 161 insertions(+)
+===HW-78f0530=== 
+78f0530ecd7844b3a661d2267e1512d3141bcddc|parent=40e1dbae4caa271278bbbf52ad8769ab8452688d|2026-12-18 15:41:09 +0800|batchD-exit-X-coupon2-fail-forcestop-verify-compress-avoid-coupon-slot
+
+ runner.py              | 27 +++++++++++++++++++++++----
+ test_deploy20261218.py |  4 ++++
+ 2 files changed, 27 insertions(+), 4 deletions(-)
+===HW-09685a6=== 
+09685a623567b823f57d26c68ee9d12283cfac77|parent=78f0530ecd7844b3a661d2267e1512d3141bcddc|2026-12-18 15:41:56 +0800|batchE-browse-retry-gate-qinlei-nobag-shared-failure-rate-alert
+
+ coord.py               |  12 +-
+ runner.py              |  16 +-
+ test_deploy20261218.py |   8 +
+ watchdog.py            | 866 +++++++++++++++++++++++++------------------------
+ 4 files changed, 482 insertions(+), 420 deletions(-)
+===HW-2987f5d=== 
+2987f5db1cdca3db360fd6d902b9e96914147086|parent=09685a623567b823f57d26c68ee9d12283cfac77|2026-12-18 15:42:59 +0800|test-update-trio-identity-and-stale-join-panel-pointer
+
+ test_rules.py | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+===HW-5c452e1=== 
+5c452e1e1a1623750811eacce137d332b6d600c0|parent=2987f5db1cdca3db360fd6d902b9e96914147086|2026-12-18 15:43:19 +0800|maint-fix-runner-pid-path-match
+
+ maint.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+===HW-52929ec=== 
+52929ec201d6a009b9e51969062e0ae129cef792|parent=5c452e1e1a1623750811eacce137d332b6d600c0|2026-12-18 15:45:03 +0800|maint-fix-pid-slash-match
+
+ maint.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+===HW-ddd4230=== 
+ddd4230fdf4e301a35e9b47192a0c62ecdc2b160|parent=52929ec201d6a009b9e51969062e0ae129cef792|2026-12-18 15:45:43 +0800|maint-runner-pids-local-filter
+
+ maint.py | 13 +++++++++----
+ 1 file changed, 9 insertions(+), 4 deletions(-)
+===HW-932da19=== 
+932da192afbdf220b58cb99cf917996764ef4172|parent=ddd4230fdf4e301a35e9b47192a0c62ecdc2b160|2026-12-18 15:48:15 +0800|ocrv6-findcd-colonless-countdown
+
+ runner.py              | 4 ++++
+ test_deploy20261218.py | 8 ++++++++
+ 2 files changed, 12 insertions(+)
+===XM-f7545c1=== 
+f7545c152308426275dbb02d9deeb7181ab7c82e|parent=8efff009872d20d00246b0b625ce855ce798b0ef|2026-12-18 15:39:12 +0800|batchA-jia-yield-double-chenbo-chaoba-top3
+
+ runner/coord.py               |  16 ++++--
+ runner/runner.py              | 126 +++++++++++++++++++++++++++++++++++-------
+ runner/test_deploy20261218.py |  29 ++++++++++
+ 3 files changed, 145 insertions(+), 26 deletions(-)
+===XM-ba592ed=== 
+ba592edf7ba97597b504cafe51a0816e1af98e42|parent=f7545c152308426275dbb02d9deeb7181ab7c82e|2026-12-18 15:39:58 +0800|batchB-page-classify-discount-member-off-model-split-return-bind
+
+ runner/runner.py              | 61 +++++++++++++++++++++++++++++++++----------
+ runner/test_deploy20261218.py | 18 +++++++++++++
+ 2 files changed, 65 insertions(+), 14 deletions(-)
+===XM-a7c268f=== 
+a7c268fb54453f66d26fe28f36da1531214427c0|parent=ba592edf7ba97597b504cafe51a0816e1af98e42|2026-12-18 15:40:29 +0800|batchC-maint-unified-pause-resume-lease-dynamic-deadline
+
+ runner/maint.py               | 146 ++++++++++++++++++++++++++++++++++++++++++
+ runner/test_deploy20261218.py |  15 +++++
+ 2 files changed, 161 insertions(+)
+===XM-2021796=== 
+202179694b43cc758674c20c326438ee7b75ae63|parent=a7c268fb54453f66d26fe28f36da1531214427c0|2026-12-18 15:41:09 +0800|batchD-exit-X-coupon2-fail-forcestop-verify-compress-avoid-coupon-slot
+
+ runner/runner.py              | 25 ++++++++++++++++++++-----
+ runner/test_deploy20261218.py |  4 ++++
+ 2 files changed, 24 insertions(+), 5 deletions(-)
+===XM-4205745=== 
+42057455a58e8242c04bfb10e5b6ece573392548|parent=202179694b43cc758674c20c326438ee7b75ae63|2026-12-18 15:41:56 +0800|batchE-browse-retry-gate-qinlei-nobag-shared-failure-rate-alert
+
+ runner/coord.py               | 12 ++++++++++--
+ runner/runner.py              | 16 +++++++++++++---
+ runner/test_deploy20261218.py |  8 ++++++++
+ runner/watchdog.py            | 36 ++++++++++++++++++++++++++++++++++++
+ 4 files changed, 67 insertions(+), 5 deletions(-)
+===XM-1c202e3=== 
+1c202e33fb5d7b2c5326bd0e854202f95bdb9f72|parent=42057455a58e8242c04bfb10e5b6ece573392548|2026-12-18 15:43:20 +0800|maint-fix-runner-pid-path-match
+
+ runner/maint.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+===XM-79cc36a=== 
+79cc36a12ae3ab47d85a0b035671c8dd6e7d1bee|parent=1c202e33fb5d7b2c5326bd0e854202f95bdb9f72|2026-12-18 15:45:03 +0800|maint-fix-pid-slash-match
+
+ runner/maint.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+===XM-4e17a61=== 
+4e17a610e1bf226bfc7e9310d3be410d78273494|parent=79cc36a12ae3ab47d85a0b035671c8dd6e7d1bee|2026-12-18 15:45:43 +0800|maint-runner-pids-local-filter
+
+ runner/maint.py | 13 +++++++++----
+ 1 file changed, 9 insertions(+), 4 deletions(-)
+===XM-ae1291a=== 
+ae1291af2de3000e83d8460686077e630ccc7c74|parent=4e17a610e1bf226bfc7e9310d3be410d78273494|2026-12-18 15:48:15 +0800|ocrv6-findcd-colonless-countdown
+
+ runner/runner.py              | 4 ++++
+ runner/test_deploy20261218.py | 8 ++++++++
+ 2 files changed, 12 insertions(+)
+===HW-RANGE-AE=== 
+ coord.py               |  28 +-
+ maint.py               | 146 +++++++++
+ runner.py              | 230 ++++++++++---
+ test_deploy20261218.py |  74 +++++
+ watchdog.py            | 866 +++++++++++++++++++++++++------------------------
+ 5 files changed, 880 insertions(+), 464 deletions(-)
+===XM-RANGE-AE=== 
+ runner/coord.py               |  28 ++++--
+ runner/maint.py               | 146 +++++++++++++++++++++++++++
+ runner/runner.py              | 228 ++++++++++++++++++++++++++++++++++--------
+ runner/test_deploy20261218.py |  74 ++++++++++++++
+ runner/watchdog.py            |  36 +++++++
+ 5 files changed, 462 insertions(+), 50 deletions(-)
+===HW-RANGE-AE-PLUS-FOLLOWUP=== 
+ coord.py               |  28 +-
+ maint.py               | 151 +++++++++
+ runner.py              | 234 ++++++++++---
+ test_deploy20261218.py |  82 +++++
+ test_rules.py          |   5 +-
+ watchdog.py            | 866 +++++++++++++++++++++++++------------------------
+ 6 files changed, 900 insertions(+), 466 deletions(-)
+===XM-RANGE-AE-PLUS-FOLLOWUP=== 
+ runner/coord.py               |  28 +++--
+ runner/maint.py               | 151 +++++++++++++++++++++++++++
+ runner/runner.py              | 232 ++++++++++++++++++++++++++++++++++--------
+ runner/test_deploy20261218.py |  82 +++++++++++++++
+ runner/watchdog.py            |  36 +++++++
+ 5 files changed, 479 insertions(+), 50 deletions(-)

@@ -1,0 +1,71 @@
+# find_cd cap 1200->3600 hunks extracted from batch commits 18467e0 (huawei) and dd7a95e (xiaomi), 2026-12-19 17:04:53
+# Full commits: diff-huawei-18467e0-batch20261219.patch / diff-xiaomi-dd7a95e-batch20261219.patch
+# Three return sites in find_cd raised 1200->3600; colonless PP-OCRv6 form also capped at 3600 (added lines). Identical runner.py hunks both phones.
+
+## huawei 18467e0
+diff --git a/runner.py b/runner.py
+index dcfec50..2296fd0 100644
+--- a/runner.py
++++ b/runner.py
+@@ -1770,14 +1806,14 @@ def find_cd(d):
+     m = re.search(r"(\d{1,2})\s*分\s*(\d{1,2})\s*秒\s*后\s*开奖", txt)
+     if m:
+         v = int(m.group(1)) * 60 + int(m.group(2))
+-        if 0 < v <= 1200: return v
++        if 0 < v <= 3600: return v  # 琦儿长倒计时24-27分钟(2026-12-19合批, 原1200丢轮)
+     m = re.search(r"(?<![\d:：])(\d{1,2})\s*[:：]\s*(\d{2})[\s）)]{0,3}(?:后开奖|倒计时)", txt)  # OCR实测"02：20 ）后开奖"秒与后开奖间有空格括号(2026-12-17 08:41琦儿漏轮)
+     if m:
+         v = int(m.group(1)) * 60 + int(m.group(2))
+-        if 0 < v <= 1200: return v
+-    # PP-OCRv6无冒号形态(2026-12-18复测华为面板冒号读丢01 13后开奖): 分<=20秒<60紧跟后开奖防误认
++        if 0 < v <= 3600: return v  # 琦儿长倒计时24-27分钟(2026-12-19合批, 原1200丢轮)
++    # PP-OCRv6无冒号形态(2026-12-18复测华为面板冒号读丢01 13后开奖): 分<=60秒<60紧跟后开奖防误认, 上限3600同上
+     m = re.search(r"(?<![\d:：])(\d{1,2})\s*[（(]?\s*(\d{2})\s*[）)]?\s*后开奖", txt)
+-    if m and int(m.group(1)) <= 20 and int(m.group(2)) < 60:
++    if m and int(m.group(1)) <= 60 and int(m.group(2)) < 60 and int(m.group(1))*60+int(m.group(2)) <= 3600:
+         return int(m.group(1)) * 60 + int(m.group(2))
+     # 陈伯福袋页实测(2026-12-14 22:53截图): "08:40 价值26499元的苹果Duo2TB 1个福袋 倒计时",
+     # 奖品名夹在倒计时数字与"倒计时"之间, 相邻正则读不到。页面下半部(y>700)有"倒计时"
+@@ -1787,7 +1823,7 @@ def find_cd(d):
+         m = re.search(r"(?<![\d:：])(\d{1,2})\s*[:：]\s*(\d{2})(?!\d)", low)
+         if m:
+             v = int(m.group(1)) * 60 + int(m.group(2))
+-            if 0 < v <= 1200: return v
++            if 0 < v <= 3600: return v  # 琦儿长倒计时24-27分钟(2026-12-19合批, 原1200丢轮)
+     return None  # 只认“MM:SS后开奖/倒计时”，其余数字一律不当倒计时
+ 
+ def prize_of(txt):
+
+## xiaomi dd7a95e
+diff --git a/runner/runner.py b/runner/runner.py
+index dcfec50..2296fd0 100644
+--- a/runner/runner.py
++++ b/runner/runner.py
+@@ -1770,14 +1806,14 @@ def find_cd(d):
+     m = re.search(r"(\d{1,2})\s*分\s*(\d{1,2})\s*秒\s*后\s*开奖", txt)
+     if m:
+         v = int(m.group(1)) * 60 + int(m.group(2))
+-        if 0 < v <= 1200: return v
++        if 0 < v <= 3600: return v  # 琦儿长倒计时24-27分钟(2026-12-19合批, 原1200丢轮)
+     m = re.search(r"(?<![\d:：])(\d{1,2})\s*[:：]\s*(\d{2})[\s）)]{0,3}(?:后开奖|倒计时)", txt)  # OCR实测"02：20 ）后开奖"秒与后开奖间有空格括号(2026-12-17 08:41琦儿漏轮)
+     if m:
+         v = int(m.group(1)) * 60 + int(m.group(2))
+-        if 0 < v <= 1200: return v
+-    # PP-OCRv6无冒号形态(2026-12-18复测华为面板冒号读丢01 13后开奖): 分<=20秒<60紧跟后开奖防误认
++        if 0 < v <= 3600: return v  # 琦儿长倒计时24-27分钟(2026-12-19合批, 原1200丢轮)
++    # PP-OCRv6无冒号形态(2026-12-18复测华为面板冒号读丢01 13后开奖): 分<=60秒<60紧跟后开奖防误认, 上限3600同上
+     m = re.search(r"(?<![\d:：])(\d{1,2})\s*[（(]?\s*(\d{2})\s*[）)]?\s*后开奖", txt)
+-    if m and int(m.group(1)) <= 20 and int(m.group(2)) < 60:
++    if m and int(m.group(1)) <= 60 and int(m.group(2)) < 60 and int(m.group(1))*60+int(m.group(2)) <= 3600:
+         return int(m.group(1)) * 60 + int(m.group(2))
+     # 陈伯福袋页实测(2026-12-14 22:53截图): "08:40 价值26499元的苹果Duo2TB 1个福袋 倒计时",
+     # 奖品名夹在倒计时数字与"倒计时"之间, 相邻正则读不到。页面下半部(y>700)有"倒计时"
+@@ -1787,7 +1823,7 @@ def find_cd(d):
+         m = re.search(r"(?<![\d:：])(\d{1,2})\s*[:：]\s*(\d{2})(?!\d)", low)
+         if m:
+             v = int(m.group(1)) * 60 + int(m.group(2))
+-            if 0 < v <= 1200: return v
++            if 0 < v <= 3600: return v  # 琦儿长倒计时24-27分钟(2026-12-19合批, 原1200丢轮)
+     return None  # 只认“MM:SS后开奖/倒计时”，其余数字一律不当倒计时
+ 
+ def prize_of(txt):

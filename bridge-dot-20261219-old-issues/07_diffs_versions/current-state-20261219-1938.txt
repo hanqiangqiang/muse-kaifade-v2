@@ -1,0 +1,30 @@
+# Current state read-only snapshot, 2026-12-19 19:38 +08:00 (Windows PC-HOME via SSH)
+# No process/config was modified. LAN IPs and any credential values omitted.
+
+## git HEAD / worktree (tracked files)
+huawei  C:\fudai\runner   HEAD=18467e0b81ff1ad4b71b8c57f76e399d74d09ea2 branch=main  2026-12-19 17:04:53 +0800
+xiaomi  C:\fudai-xiaomi   HEAD=dd7a95e27944733e87183e9a86684ed02648ae1d branch=master 2026-12-19 17:04:53 +0800
+git status --porcelain --untracked-files=no : empty on both (19:37 read)
+
+## python processes (Get-CimInstance Win32_Process, 19:38:22)
+pid=20856 created=2026-12-19 17:04:41 cmd=python.exe C:/fudai\runner\runner.py        (huawei runner, running)
+pid=29912 created=2026-12-19 17:04:41 cmd=python.exe C:\fudai\runner\launch_runner.py (huawei launcher)
+pid=9776  created=2026-12-19 16:42:27 cmd=python.exe C:\fudai\runner\watchdog.py
+pid=19596 created=2026-12-19 16:36:01 cmd=python.exe C:\fudai-xiaomi\runner\watchdog.py
+xiaomi runner: NO process (last env/status 2026-12-19 14:34:22, code_ver=12df712c, doing=runner-end)
+bridge/board python processes also present (started 2026-12-18 15:49 / 18:01, 2026-12-19 15:59); not listed in detail.
+
+## file hashes SHA256 (certutil, 19:38) and mtime/size
+huawei runner.py   mtime=2026-12-19 17:02 size=212105 sha256=a8a9f84522576554e835a9252a168efcd0586a50b415e6c32c129c3e7b69b9d4  -> code_ver=a8a9f845
+xiaomi runner.py   mtime=2026-12-19 17:02 size=212105 sha256=a8a9f84522576554e835a9252a168efcd0586a50b415e6c32c129c3e7b69b9d4  -> code_ver=a8a9f845 (file on disk; NOT loaded, no runner process/env after 14:34)
+huawei coord.py    mtime=2026-12-19 17:02 size=26954  sha256=438ee3e2d2b0662e8463422a18b34db801bd48047ab1581da218eb38fdda720e
+xiaomi coord.py    mtime=2026-12-19 17:02 size=26954  sha256=438ee3e2d2b0662e8463422a18b34db801bd48047ab1581da218eb38fdda720e
+huawei watchdog.py mtime=2026-12-19 16:41 size=35316  sha256=eabc35bafb64a5cf98d6f99154581467968f098be474dc00f55aaabb8157a9c9
+xiaomi watchdog.py mtime=2026-12-19 16:41 size=35316  sha256=eabc35bafb64a5cf98d6f99154581467968f098be474dc00f55aaabb8157a9c9
+huawei config.json mtime=2026-12-19 17:02 size=1715   sha256=cfc37ae5c312946a9d70b66adb6576287ba1dcd4462df1b06d03e6cf3b7c016f
+xiaomi config.json mtime=2026-12-19 16:32 size=1650   sha256=e70857d2fc8e52a14d46446313353c9d39e1d91ce819be3213a82902bea4f5b6
+(config contents not copied here; config changes appear inside the commit diffs, LAN IP redacted)
+
+## status-now.json (summary only)
+huawei ts=2026-12-19T19:38:41+08:00 code_ver=a8a9f845 mode=live guard=null
+xiaomi ts=2026-12-19T14:34:22+08:00 code_ver=12df712c mode=live doing=runner-end (stale since 14:34)

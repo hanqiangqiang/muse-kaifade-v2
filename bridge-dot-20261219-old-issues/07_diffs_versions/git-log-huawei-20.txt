@@ -1,0 +1,21 @@
+# C:\fudai\runner git log -20 (2026-12-19 19:37 read)
+18467e0|2026-12-19 17:04:53 +0800|batch 2026-12-19: low-value gate both phones (iPhone>redmi), find_cd cap 3600, claim-release no mislabel/delete-new, patrol return deadline, verify reopen coupon/slot retry
+2c99ecc|2026-12-19 16:42:52 +0800|watchdog night-gap 01:30-03:00 standby normal no alert/resume-draw (2026-12-19 user)
+a967806|2026-12-19 16:39:00 +0800|merge verify: fix organize test extract in_gap_window, offline tests pass both
+b13ee9d|2026-12-19 16:33:22 +0800|shared code merge one logic per-device config 20261219
+15d82aa|2026-12-19 16:25:57 +0800|night gap 01:30-03:00 standby no draw (2026-12-19 user)
+26016fb|2026-12-19 15:42:09 +0800|gap browse comment icon fix 660,905 skip ad cards
+1904c1a|2026-12-19 15:35:35 +0800|golden gap 15:00-20:00 pause draw, browse 3 videos/30min (2026-12-19 user)
+ba07d24|2026-12-19 14:12:50 +0800|prize-situation-20261219 user: period skip explicit non-target + prize change record; audit classify full-text electric-bike/Osmo/tablet, uncertain cooldown, room dedupe
+aa79750|2026-12-19 13:32:19 +0800|patrol-stop-swipe-into-recommendation
+7b896de|2026-12-19 12:47:17 +0800|dual-info-sharing: prize_of redmi models, peer dedup/nobag after offline, takeover 20s (2026-12-19)
+653396b|2026-12-19 10:29:00 +0800|huawei: remove yequ-guanzhushang and Gik from followed_rooms per user 2026-12-19
+5992372|2026-12-19 10:04:13 +0800|user reminder queue import + named rooms focus 20261219
+540f8ce|2026-12-19 07:15:30 +0800|organize window 03:00-08:00 stop new rounds, guard finish, resume 08:00 (user 2026-12-19)
+dbbaa75|2026-12-19 01:58:23 +0800|huawei fix batch 20261219: popup/list_page/variant/followed-empty/queue-clean/watchdog-dedup-no-killserver + bridge502 action catch + panel slot second pass
+d2a5047|2026-12-18 22:41:34 +0800|trio verify: pending-task click, discount panel retry, trio pay>1, reopen retry, unconfirmed shot label
+6dfeedc|2026-12-18 18:02:21 +0800|huawei ocr v6 deploy record backup 20261218-180054
+b8b363c|2026-12-18 17:56:16 +0800|core-variant-followed-allow
+6e56b77|2026-12-18 16:03:20 +0800|潮爸老刘变体放行(用户确认)
+932da19|2026-12-18 15:48:15 +0800|ocrv6-findcd-colonless-countdown
+ddd4230|2026-12-18 15:45:43 +0800|maint-runner-pids-local-filter

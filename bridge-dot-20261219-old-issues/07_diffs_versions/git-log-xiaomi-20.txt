@@ -1,0 +1,21 @@
+# C:\fudai-xiaomi git log -20 (2026-12-19 19:37 read)
+dd7a95e|2026-12-19 17:04:53 +0800|batch 2026-12-19: low-value gate both phones (iPhone>redmi), find_cd cap 3600, claim-release no mislabel/delete-new, patrol return deadline, verify reopen coupon/slot retry
+ccd803f|2026-12-19 16:42:52 +0800|watchdog night-gap 01:30-03:00 standby normal no alert/resume-draw (2026-12-19 user)
+428db04|2026-12-19 16:39:00 +0800|merge verify: fix organize test extract in_gap_window, offline tests pass both
+ea07e28|2026-12-19 16:33:48 +0800|shared code merge
+5dc9046|2026-12-19 16:29:24 +0800|bridge OCR v6 small running version commit (2026-12-19 cleanup: was modified uncommitted, processes running it)
+d388ef1|2026-12-19 16:25:57 +0800|night gap 01:30-03:00 standby no draw (2026-12-19 user)
+c3948f4|2026-12-19 15:42:10 +0800|gap browse comment icon fix 660,905 skip ad cards
+5c767c5|2026-12-19 15:35:04 +0800|golden gap 15:00-20:00 pause draw, huawei browse 3 videos/30min (2026-12-19 user)
+2994f10|2026-12-19 14:08:38 +0800|prize-classify-audit-20261219: full prize text, electric-bike/Osmo/tablet-truncated, uncertain cooldown to draw, room dedupe
+19c2139|2026-12-19 14:05:51 +0800|prize-situation-20261219 user: explicit non-target product period skip + prize change record
+ad91857|2026-12-19 13:42:49 +0800|xiaomi low-value gate: redmi only <=120s and nearest iphone >300s
+7b05220|2026-12-19 13:32:19 +0800|patrol-stop-swipe-into-recommendation
+10bb693|2026-12-19 13:26:32 +0800|xiaomi follow five hosts, config followed/focus update
+165ace2|2026-12-19 13:17:48 +0800|xiaomi user_queue import + patrol urgent interrupt + user round double (2026-12-19)
+25082a6|2026-12-19 12:28:07 +0800|dual-info-sharing: prize_of redmi models, peer dedup/nobag after offline, takeover 20s (2026-12-19)
+adf77ca|2026-12-19 07:15:30 +0800|organize window 03:00-08:00 stop new rounds, guard finish, resume 08:00 (user 2026-12-19)
+a3a70ce|2026-12-19 05:47:51 +0800|xiaomi watchdog v13: quiet reconnect when not drawing, never kill shared adb while peer online
+408edb0|2026-12-18 22:42:35 +0800|trio verify: pending-task click, discount panel retry, trio pay>1, reopen retry, unconfirmed shot label
+59a22ad|2026-12-18 17:56:20 +0800|core-variant-followed-allow
+006cb7d|2026-12-18 16:52:20 +0800|patrol-noqueue-wait15

@@ -1,0 +1,12 @@
+# 配置与规则边界补充（事实，未定标未定）
+- 生效config: 01_code/C04华为 return/join 180/180, C05小米120/120; 等图标30/32/42延长0; all_prizes=false; low_value_gate=true双台(华为17:04加载,小米落盘未加载); 时段08-15/20-01:30抽,15-20停,01:30-03待命,03-08整理。
+- 启动参数/默认值/热加载: config启动时读取; 默认值与覆盖关系见runner load_config代码(C01)与07_diffs_versions/versions.md; 热加载: 无证据表明运行中热加载config,标无。
+- 红米120/iPhone300: 红米剩<=120且最近iPhone/MacBook>300或无已知才参加; 121拦,300拦,301放(离线边界记录,正式测试文件无,见04_tests/T02_T07_notes.txt)。
+- 无已知iPhone: 放行(代码口径)。
+- 倒计时不明: find_cd返回None时handle_panel记跳过return fail不入队(代码事实)。
+- iPad: 不受红米门禁影响照常抽; iPhone房<5时iPad更不得跳过。
+- MacBook: 与iPhone同级优先; MacBook与iPhone撞时谁先: 未定。
+- iPad与iPhone撞时180秒内: iPhone优先(现行规则); iPad与红米撞时: 未定。
+- 截图: 无与日志逐条匹配截图随包,见06_evidence; 成功截图路径在日志行内,文件在Windows shots目录见09_local-paths。
+- 共享状态快照: 无,见08_samples/S03。
+- OCR桥源码: 无,接口见01_code notes与09_local-paths。

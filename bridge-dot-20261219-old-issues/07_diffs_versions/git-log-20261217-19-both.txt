@@ -1,0 +1,195 @@
+# git log --all 2026-12-17..19 both + branches (2026-12-19 19:37 read)
+===HW-LOG-1217-1219=== 
+18467e0|2026-12-19 17:04:53 +0800| (HEAD -> main)|batch 2026-12-19: low-value gate both phones (iPhone>redmi), find_cd cap 3600, claim-release no mislabel/delete-new, patrol return deadline, verify reopen coupon/slot retry
+2c99ecc|2026-12-19 16:42:52 +0800||watchdog night-gap 01:30-03:00 standby normal no alert/resume-draw (2026-12-19 user)
+a967806|2026-12-19 16:39:00 +0800||merge verify: fix organize test extract in_gap_window, offline tests pass both
+b13ee9d|2026-12-19 16:33:22 +0800||shared code merge one logic per-device config 20261219
+15d82aa|2026-12-19 16:25:57 +0800||night gap 01:30-03:00 standby no draw (2026-12-19 user)
+26016fb|2026-12-19 15:42:09 +0800||gap browse comment icon fix 660,905 skip ad cards
+1904c1a|2026-12-19 15:35:35 +0800||golden gap 15:00-20:00 pause draw, browse 3 videos/30min (2026-12-19 user)
+ba07d24|2026-12-19 14:12:50 +0800||prize-situation-20261219 user: period skip explicit non-target + prize change record; audit classify full-text electric-bike/Osmo/tablet, uncertain cooldown, room dedupe
+aa79750|2026-12-19 13:32:19 +0800||patrol-stop-swipe-into-recommendation
+7b896de|2026-12-19 12:47:17 +0800||dual-info-sharing: prize_of redmi models, peer dedup/nobag after offline, takeover 20s (2026-12-19)
+653396b|2026-12-19 10:29:00 +0800||huawei: remove yequ-guanzhushang and Gik from followed_rooms per user 2026-12-19
+5992372|2026-12-19 10:04:13 +0800||user reminder queue import + named rooms focus 20261219
+540f8ce|2026-12-19 07:15:30 +0800||organize window 03:00-08:00 stop new rounds, guard finish, resume 08:00 (user 2026-12-19)
+5f11877|2026-12-19 07:13:22 +0800| (repair/huawei-incident-1219)|Huawei: enforce one diamond for every room, verify panel and business recovery
+dbbaa75|2026-12-19 01:58:23 +0800| (tag: pre-incident-20261219-0710, tag: deployed-20261219-0158)|huawei fix batch 20261219: popup/list_page/variant/followed-empty/queue-clean/watchdog-dedup-no-killserver + bridge502 action catch + panel slot second pass
+d2a5047|2026-12-18 22:41:34 +0800||trio verify: pending-task click, discount panel retry, trio pay>1, reopen retry, unconfirmed shot label
+dfe9b6c|2026-12-18 22:19:25 +0800| (repair/huawei-incident-1218b)|Huawei: require matching preset and moved send button before tapping
+3611a8a|2026-12-18 22:17:01 +0800| (repair/huawei-incident-1218)|Huawei: qualify tap targets, bound retries and verify watchdog recovery
+6dfeedc|2026-12-18 18:02:21 +0800| (tag: pre-incident-20261218-2208)|huawei ocr v6 deploy record backup 20261218-180054
+b8b363c|2026-12-18 17:56:16 +0800||core-variant-followed-allow
+6e56b77|2026-12-18 16:03:20 +0800||潮爸老刘变体放行(用户确认)
+932da19|2026-12-18 15:48:15 +0800||ocrv6-findcd-colonless-countdown
+ddd4230|2026-12-18 15:45:43 +0800||maint-runner-pids-local-filter
+52929ec|2026-12-18 15:45:03 +0800||maint-fix-pid-slash-match
+5c452e1|2026-12-18 15:43:19 +0800||maint-fix-runner-pid-path-match
+2987f5d|2026-12-18 15:42:59 +0800||test-update-trio-identity-and-stale-join-panel-pointer
+09685a6|2026-12-18 15:41:56 +0800||batchE-browse-retry-gate-qinlei-nobag-shared-failure-rate-alert
+78f0530|2026-12-18 15:41:09 +0800||batchD-exit-X-coupon2-fail-forcestop-verify-compress-avoid-coupon-slot
+40e1dba|2026-12-18 15:40:29 +0800||batchC-maint-unified-pause-resume-lease-dynamic-deadline
+610db3e|2026-12-18 15:39:58 +0800||batchB-page-classify-discount-member-off-model-split-return-bind
+1c07de1|2026-12-18 15:39:12 +0800||batchA-jia-yield-double-chenbo-chaoba-top3
+01111d5|2026-12-18 09:16:50 +0800||config: add Jia Nailiang to Huawei focus rooms (user 2026-12-18, 3-min rounds)
+ede458f|2026-12-18 00:10:42 +0800||freeze-exception: alias ChenBo full name so followed strict match enters room
+88a2d81|2026-12-17 18:54:30 +0800||V7: cooldown restart loss fix - test room_state isolation, list_page keep longer cooldown, deploy hash check
+a2e6b56|2026-12-17 18:08:16 +0800||codex final: unified post-click exception stay exit, deploy process match slash/case
+fa7a84c|2026-12-17 17:39:27 +0800||codex round5: status snapshot recover, reopen ocr unknown stay, verify prefer slot, accessory category, shadow far round skip
+438aa9a|2026-12-17 16:48:08 +0800||codex round4: peer guard not block, recover guard in place, paid save before confirm, accessory prize exclude, fail-closed followed, xiaomi fg unknown
+0bf47d9|2026-12-17 16:21:35 +0800||codex round3: strict list candidate, recover guard, verify unknown, departure conflict, corrupt state, icon reason, wait 30/32/42
+3042e6f|2026-12-17 13:52:44 +0800||icon-wait-huawei-42-extend65
+2046d8e|2026-12-17 13:14:02 +0800||heartbeat: release claim on return_to exception (13:08 double miss)
+562d484|2026-12-17 12:09:34 +0800||codex round2b: first-come claim, no huawei_first_queue
+477dcef|2026-12-17 11:57:59 +0800||codex round2: claim reuse/release, strict followed, due-only pick, pay cumulative, guard recovery
+3509fc9|2026-12-17 11:39:27 +0800||load_config utf-8-sig: BOM config silently fell back to readonly defaults
+1011cae|2026-12-17 11:29:07 +0800||truncated3
+6ba0b88|2026-12-17 11:28:26 +0800||truncated numeric suffix
+ef6e2d4|2026-12-17 11:28:07 +0800||followed truncated suffix only
+c2c33f7|2026-12-17 11:27:49 +0800||codex P0/P1 fixes guard verify pay followed claim
+0ea94b0|2026-12-17 10:39:51 +0800||config focus batu hourly-check archive
+b832c09|2026-12-17 09:53:34 +0800||room-key-prefix-alias-guoyue-liuyuanyuan
+9c842ae|2026-12-17 09:45:44 +0800||scan-claim-rejects-peer-join-claim
+32831fb|2026-12-17 09:41:24 +0800||test-shadow-queue-semantics
+474229f|2026-12-17 09:40:29 +0800||patrol dedup shadow queue atomic scan/join claims
+e9c9b5f|2026-12-17 09:14:41 +0800||claim before join single-draw huawei-first
+997784a|2026-12-17 09:07:14 +0800||config return_lead 180 join 180 early-entry stage1
+6b81b66|2026-12-17 08:45:47 +0800||fix claim heartbeat: publish_claim updates ts, peer_claimed by claim freshness
+baafdf4|2026-12-17 08:45:45 +0800||countdown parse: allow space/bracket between MM:SS and hou-kai-jiang (2026-12-17 qier OCR sample)
+7ea7831|2026-12-17 08:38:28 +0800||waiting-window patrol: peer guarding and draw over 180s, patrol uncovered rooms
+8f64647|2026-12-17 08:37:25 +0800||followed-only patrol/return + post-draw next round capture + patrol claim 300s
+ee94e29|2026-12-17 08:28:09 +0800||speedup merge: cropped icon polling + sunyi alias + focus order on claim divide
+8d7ed84|2026-12-17 08:27:09 +0800||fix collision claim divide: shared claim, unfollowed shared skip, decision log
+0c0a027|2026-12-17 08:25:39 +0800||speedup: intent claim pre-division, sunyi alias, cropped icon polling, shorter exit waits (2026-12-17 user)
+2f862f0|2026-12-17 08:24:43 +0800||config: add QinLei GuoYue ChaoBaLaoLiu LiuYuanYuan to focus_rooms (2026-12-17 user)
+8cb1c07|2026-12-17 07:43:45 +0800||fix browse stagger: 5min window +5min defer, never past 70min cap (2026-12-17 hourly check)
+5bcfa70|2026-12-17 06:34:55 +0800||test trio member panel verify replay samples
+582f915|2026-12-17 06:33:45 +0800||fix trio verify: same-slot reopen, member panel achieved confirms, comment first when <70s (2026-12-17 user)
+947b05d|2026-12-17 06:25:49 +0800||fix join verify: reopen panel after every join tap, complete pending fan/comment tasks, never repeat clicked kind (2026-12-17 user)
+46ce0fd|2026-12-17 04:57:23 +0800||fix watchdog clearing cloud maintenance stop: pid=0 lock judged by heartbeat/lease (2026-12-17 04:48 heartbeat)
+ebfd30c|2026-12-17 02:45:12 +0800||fix navigate_to_list ocr 502 crash (2026-12-17 02:38 heartbeat)
+cdf618f|2026-12-17 01:40:03 +0800||fix trio scan bypassed by empty live list (2026-12-17 01:24 heartbeat)
+dc8ad07|2026-12-17 01:23:52 +0800||test: update stale asserts to current code form (room_key match, browse save)
+d4a8bf8|2026-12-17 01:13:26 +0800||fix redpacket slot fallback + panelfail re-enter (2026-12-17 01:06 Chenbo heartbeat)
+200a219|2026-12-17 00:58:23 +0800||fix find_cd: HH:MM:SS activity countdown not truncated to MM:SS (2026-12-17 00:45 Chenbo jinnang)
+===XM-LOG-1217-1219=== 
+dd7a95e|2026-12-19 17:04:53 +0800| (HEAD -> master)|batch 2026-12-19: low-value gate both phones (iPhone>redmi), find_cd cap 3600, claim-release no mislabel/delete-new, patrol return deadline, verify reopen coupon/slot retry
+ccd803f|2026-12-19 16:42:52 +0800||watchdog night-gap 01:30-03:00 standby normal no alert/resume-draw (2026-12-19 user)
+428db04|2026-12-19 16:39:00 +0800||merge verify: fix organize test extract in_gap_window, offline tests pass both
+ea07e28|2026-12-19 16:33:48 +0800||shared code merge
+5dc9046|2026-12-19 16:29:24 +0800||bridge OCR v6 small running version commit (2026-12-19 cleanup: was modified uncommitted, processes running it)
+d388ef1|2026-12-19 16:25:57 +0800||night gap 01:30-03:00 standby no draw (2026-12-19 user)
+c3948f4|2026-12-19 15:42:10 +0800||gap browse comment icon fix 660,905 skip ad cards
+5c767c5|2026-12-19 15:35:04 +0800||golden gap 15:00-20:00 pause draw, huawei browse 3 videos/30min (2026-12-19 user)
+2994f10|2026-12-19 14:08:38 +0800||prize-classify-audit-20261219: full prize text, electric-bike/Osmo/tablet-truncated, uncertain cooldown to draw, room dedupe
+19c2139|2026-12-19 14:05:51 +0800||prize-situation-20261219 user: explicit non-target product period skip + prize change record
+ad91857|2026-12-19 13:42:49 +0800||xiaomi low-value gate: redmi only <=120s and nearest iphone >300s
+7b05220|2026-12-19 13:32:19 +0800||patrol-stop-swipe-into-recommendation
+10bb693|2026-12-19 13:26:32 +0800||xiaomi follow five hosts, config followed/focus update
+165ace2|2026-12-19 13:17:48 +0800||xiaomi user_queue import + patrol urgent interrupt + user round double (2026-12-19)
+25082a6|2026-12-19 12:28:07 +0800||dual-info-sharing: prize_of redmi models, peer dedup/nobag after offline, takeover 20s (2026-12-19)
+adf77ca|2026-12-19 07:15:30 +0800||organize window 03:00-08:00 stop new rounds, guard finish, resume 08:00 (user 2026-12-19)
+a3a70ce|2026-12-19 05:47:51 +0800||xiaomi watchdog v13: quiet reconnect when not drawing, never kill shared adb while peer online
+408edb0|2026-12-18 22:42:35 +0800||trio verify: pending-task click, discount panel retry, trio pay>1, reopen retry, unconfirmed shot label
+59a22ad|2026-12-18 17:56:20 +0800||core-variant-followed-allow
+006cb7d|2026-12-18 16:52:20 +0800||patrol-noqueue-wait15
+a9a2bd3|2026-12-18 16:49:59 +0800||restore-patrol-plan-plus-chaoba-variant-skip-suppress
+d29f484|2026-12-18 16:49:22 +0800||xiaomi-patrol-idle15-chaoba-variant-skip-suppress
+d923075|2026-12-18 16:49:19 +0800||patrol-far-queue-no-idle-wait
+d623d2a|2026-12-18 16:03:20 +0800||潮爸老刘变体放行(用户确认)
+ae1291a|2026-12-18 15:48:15 +0800||ocrv6-findcd-colonless-countdown
+4e17a61|2026-12-18 15:45:43 +0800||maint-runner-pids-local-filter
+79cc36a|2026-12-18 15:45:03 +0800||maint-fix-pid-slash-match
+1c202e3|2026-12-18 15:43:20 +0800||maint-fix-runner-pid-path-match
+4205745|2026-12-18 15:41:56 +0800||batchE-browse-retry-gate-qinlei-nobag-shared-failure-rate-alert
+2021796|2026-12-18 15:41:09 +0800||batchD-exit-X-coupon2-fail-forcestop-verify-compress-avoid-coupon-slot
+a7c268f|2026-12-18 15:40:29 +0800||batchC-maint-unified-pause-resume-lease-dynamic-deadline
+ba592ed|2026-12-18 15:39:58 +0800||batchB-page-classify-discount-member-off-model-split-return-bind
+f7545c1|2026-12-18 15:39:12 +0800||batchA-jia-yield-double-chenbo-chaoba-top3
+8efff00|2026-12-18 12:02:17 +0800||follow JiaNailiang on xiaomi account, add to focus/followed (user approved 2026-12-18)
+15f938b|2026-12-18 11:48:03 +0800||trial: xiaomi return/join 180->120 for 2h miss-rate test (user approved 2026-12-18)
+fe28ae7|2026-12-18 00:11:08 +0800||freeze-exception: alias ChenBo full name so followed strict match enters room
+9ea9d12|2026-12-17 18:54:31 +0800||V7: cooldown restart loss fix - test room_state isolation, list_page keep longer cooldown, deploy hash check
+2d334ba|2026-12-17 18:08:17 +0800||codex final: unified post-click exception stay exit, deploy process match slash/case
+1dd9b67|2026-12-17 17:39:28 +0800||codex round5: status snapshot recover, reopen ocr unknown stay, verify prefer slot, accessory category, shadow far round skip
+4623567|2026-12-17 16:51:40 +0800||codex round4: foreground from dumpsys window displays (windows had no focus, fg always None)
+4cb4d9a|2026-12-17 16:48:09 +0800||codex round4: peer guard not block, recover guard in place, paid save before confirm, accessory prize exclude, fail-closed followed, xiaomi fg unknown
+1d7412c|2026-12-17 16:21:36 +0800||codex round3: strict list candidate, recover guard, verify unknown, departure conflict, corrupt state, icon reason, wait 30/32/42
+6b01ed0|2026-12-17 15:40:58 +0800||browse: exclude profile page (edit-profile) from recommend signature
+ec98c30|2026-12-17 15:34:38 +0800||browse: hotspot top-tab signature + stop backing out when already on recommend
+6b7a9fe|2026-12-17 15:19:50 +0800||browse: accept top-tab signature when bottom nav OCR missed (xiaomi overdue since 12:15)
+ad96cb0|2026-12-17 13:52:45 +0800||icon-wait-bagcard-extend65
+723218f|2026-12-17 13:14:02 +0800||heartbeat: release claim on return_to exception (13:08 double miss)
+3c0d45f|2026-12-17 12:09:34 +0800||codex round2b: first-come claim, no huawei_first_queue + config
+e18e6b9|2026-12-17 11:57:59 +0800||codex round2: claim reuse/release, strict followed, due-only pick, pay cumulative, guard recovery + config
+e885972|2026-12-17 11:39:27 +0800||load_config utf-8-sig: BOM config silently fell back to readonly defaults
+b518b9b|2026-12-17 11:29:07 +0800||truncated3
+af84120|2026-12-17 11:28:26 +0800||truncated numeric suffix
+b31470d|2026-12-17 11:28:07 +0800||followed truncated suffix only
+12bc623|2026-12-17 11:27:50 +0800||codex P0/P1 fixes plus sunyi focus
+1a45941|2026-12-17 09:53:35 +0800||room-key-prefix-alias-guoyue-liuyuanyuan
+aec2363|2026-12-17 09:45:45 +0800||scan-claim-rejects-peer-join-claim
+14f5292|2026-12-17 09:41:25 +0800||test-shadow-queue-semantics
+77cff78|2026-12-17 09:40:30 +0800||patrol dedup shadow queue atomic scan/join claims
+c126e1c|2026-12-17 09:14:41 +0800||claim before join single-draw huawei-first
+d8d0e42|2026-12-17 09:07:14 +0800||config return_lead 180 join 180 early-entry stage1
+7995c19|2026-12-17 09:00:31 +0800||config followed_rooms add sunyi after follow verified
+8a0eb57|2026-12-17 08:45:58 +0800||countdown parse: allow space/bracket between MM:SS and hou-kai-jiang (2026-12-17 qier OCR sample)
+1d0aec0|2026-12-17 08:38:28 +0800||waiting-window patrol: peer guarding and draw over 180s, patrol uncovered rooms
+6470567|2026-12-17 08:37:26 +0800||followed-only patrol/return + post-draw next round capture + patrol claim 300s
+b84f677|2026-12-17 08:37:08 +0800||fix claim heartbeat: publish_claim updates ts, peer_claimed by claim freshness
+a3cfc9c|2026-12-17 08:28:09 +0800||speedup merge: cropped icon polling + sunyi alias + focus order on claim divide
+505edc0|2026-12-17 08:25:40 +0800||fix xiaomi return slow: result popup X y1150, exit X 677/168, shared unfollowed skip, collision claim divide
+8fd4fd1|2026-12-17 08:25:40 +0800||speedup: intent claim pre-division, sunyi alias, cropped icon polling, followed filter (2026-12-17 user)
+dacedf1|2026-12-17 08:24:43 +0800||config: add QinLei GuoYue ChaoBaLaoLiu LiuYuanYuan to focus_rooms (2026-12-17 user)
+b1a9b2c|2026-12-17 07:43:45 +0800||fix browse stagger: 5min window +5min defer, never past 70min cap (sync huawei 2026-12-17 hourly check)
+8d78c45|2026-12-17 06:35:06 +0800||fix trio verify: same-slot reopen, member panel achieved confirms, comment first when <70s (sync huawei 2026-12-17 user)
+248c46c|2026-12-17 06:25:49 +0800||fix join verify: reopen panel after every join tap, complete pending fan/comment tasks, never repeat clicked kind (sync huawei 2026-12-17 user)
+f2f8b00|2026-12-17 04:57:23 +0800||fix watchdog clearing cloud maintenance stop: pid=0 lock judged by heartbeat/lease (sync huawei 2026-12-17 heartbeat)
+037fe7e|2026-12-17 02:45:13 +0800||fix navigate_to_list ocr 502 crash (sync huawei 2026-12-17 heartbeat)
+53c4422|2026-12-17 01:13:59 +0800||fix redpacket slot fallback + panelfail re-enter (sync huawei d4a8bf8)
+3a8e2b5|2026-12-17 01:04:08 +0800||fix find_cd: HH:MM:SS activity countdown not truncated to MM:SS (sync huawei 200a219)
+===HW-BRANCHES=== 
+* main                                   18467e0 batch 2026-12-19: low-value gate both phones (iPhone>redmi), find_cd cap 3600, claim-release no mislabel/delete-new, patrol return deadline, verify reopen coupon/slot retry
+  repair/huawei-incident-1218            3611a8a Huawei: qualify tap targets, bound retries and verify watchdog recovery
+  repair/huawei-incident-1218b           dfe9b6c Huawei: require matching preset and moved send button before tapping
+  repair/huawei-incident-1219            5f11877 Huawei: enforce one diamond for every room, verify panel and business recovery
+  remotes/origin/main                    56c816a reviews: daytime 2026-12-15 material pack for four-AI review
+  remotes/origin/windows-runner-baseline dee3d61 rule-iphone-supply-ipad-20261215
+  remotes/origin/windows-runner-live     c52af83 heartbeat fix: return to queued target after earlier non-target batch, no cooldown, retain queue (2026-12-15 16:32 Caihong HW batch ate Redmi 16:36 queue)
+===XM-BRANCHES=== 
+* master dd7a95e batch 2026-12-19: low-value gate both phones (iPhone>redmi), find_cd cap 3600, claim-release no mislabel/delete-new, patrol return deadline, verify reopen coupon/slot retry
+===HW-CLAIM-GREP=== 
+18467e0|2026-12-19 17:04:53 +0800|batch 2026-12-19: low-value gate both phones (iPhone>redmi), find_cd cap 3600, claim-release no mislabel/delete-new, patrol return deadline, verify reopen coupon/slot retry
+2046d8e|2026-12-17 13:14:02 +0800|heartbeat: release claim on return_to exception (13:08 double miss)
+562d484|2026-12-17 12:09:34 +0800|codex round2b: first-come claim, no huawei_first_queue
+477dcef|2026-12-17 11:57:59 +0800|codex round2: claim reuse/release, strict followed, due-only pick, pay cumulative, guard recovery
+c2c33f7|2026-12-17 11:27:49 +0800|codex P0/P1 fixes guard verify pay followed claim
+9c842ae|2026-12-17 09:45:44 +0800|scan-claim-rejects-peer-join-claim
+474229f|2026-12-17 09:40:29 +0800|patrol dedup shadow queue atomic scan/join claims
+e9c9b5f|2026-12-17 09:14:41 +0800|claim before join single-draw huawei-first
+6b81b66|2026-12-17 08:45:47 +0800|fix claim heartbeat: publish_claim updates ts, peer_claimed by claim freshness
+8f64647|2026-12-17 08:37:25 +0800|followed-only patrol/return + post-draw next round capture + patrol claim 300s
+ee94e29|2026-12-17 08:28:09 +0800|speedup merge: cropped icon polling + sunyi alias + focus order on claim divide
+8d7ed84|2026-12-17 08:27:09 +0800|fix collision claim divide: shared claim, unfollowed shared skip, decision log
+0c0a027|2026-12-17 08:25:39 +0800|speedup: intent claim pre-division, sunyi alias, cropped icon polling, shorter exit waits (2026-12-17 user)
+18467e0|2026-12-19 17:04:53 +0800|batch 2026-12-19: low-value gate both phones (iPhone>redmi), find_cd cap 3600, claim-release no mislabel/delete-new, patrol return deadline, verify reopen coupon/slot retry
+2046d8e|2026-12-17 13:14:02 +0800|heartbeat: release claim on return_to exception (13:08 double miss)
+477dcef|2026-12-17 11:57:59 +0800|codex round2: claim reuse/release, strict followed, due-only pick, pay cumulative, guard recovery
+a25d33a|2026-12-15 15:45:46 +0800|alias cooldown canonical key + watchdog maint-lock wait-release + queue return retry (2026-12-15 todo sweep)
+===XM-CLAIM-GREP=== 
+dd7a95e|2026-12-19 17:04:53 +0800|batch 2026-12-19: low-value gate both phones (iPhone>redmi), find_cd cap 3600, claim-release no mislabel/delete-new, patrol return deadline, verify reopen coupon/slot retry
+723218f|2026-12-17 13:14:02 +0800|heartbeat: release claim on return_to exception (13:08 double miss)
+3c0d45f|2026-12-17 12:09:34 +0800|codex round2b: first-come claim, no huawei_first_queue + config
+e18e6b9|2026-12-17 11:57:59 +0800|codex round2: claim reuse/release, strict followed, due-only pick, pay cumulative, guard recovery + config
+aec2363|2026-12-17 09:45:45 +0800|scan-claim-rejects-peer-join-claim
+77cff78|2026-12-17 09:40:30 +0800|patrol dedup shadow queue atomic scan/join claims
+c126e1c|2026-12-17 09:14:41 +0800|claim before join single-draw huawei-first
+6470567|2026-12-17 08:37:26 +0800|followed-only patrol/return + post-draw next round capture + patrol claim 300s
+b84f677|2026-12-17 08:37:08 +0800|fix claim heartbeat: publish_claim updates ts, peer_claimed by claim freshness
+a3cfc9c|2026-12-17 08:28:09 +0800|speedup merge: cropped icon polling + sunyi alias + focus order on claim divide
+505edc0|2026-12-17 08:25:40 +0800|fix xiaomi return slow: result popup X y1150, exit X 677/168, shared unfollowed skip, collision claim divide
+8fd4fd1|2026-12-17 08:25:40 +0800|speedup: intent claim pre-division, sunyi alias, cropped icon polling, followed filter (2026-12-17 user)
+dd7a95e|2026-12-19 17:04:53 +0800|batch 2026-12-19: low-value gate both phones (iPhone>redmi), find_cd cap 3600, claim-release no mislabel/delete-new, patrol return deadline, verify reopen coupon/slot retry
+723218f|2026-12-17 13:14:02 +0800|heartbeat: release claim on return_to exception (13:08 double miss)
+e18e6b9|2026-12-17 11:57:59 +0800|codex round2: claim reuse/release, strict followed, due-only pick, pay cumulative, guard recovery + config

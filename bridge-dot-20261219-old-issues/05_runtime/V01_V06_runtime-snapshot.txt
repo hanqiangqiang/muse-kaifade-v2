@@ -1,0 +1,4 @@
+V01在跑代码commit: 华为18467e0 / 小米dd7a95e / GitHub正式仓0a0d3e5, 同一合批「low-value gate both phones, find_cd cap 3600, claim-release no mislabel/delete-new, patrol return deadline, verify reopen coupon/slot retry」。此前合并版b13ee9d/ea07e28。
+V02最近diff: 合批diff未单独导出文件=缺项, commit信息如上, 快照代码即合批后版本; 12-18修正版未部署史见L02, 3600离线见L09。
+V03华为: 17:04:41启动env code_ver=a8a9f845 python3.12.10 mode=live 电池100, 中间时段待命。V04小米: 最后启动14:16:38 code_ver=12df712c, 14:34拔电归还, 合批版落盘未加载(下次插电读回)。
+V05部署记录: 16:34华为加载合并版; 17:02双台备份; 17:04华为加载合批版。V06参数: 华为return/join180/180, 小米120/120, 等图标30/32/42延长0, all_prizes=false, low_value_gate=true双台, 时段08-15/20-01:30抽, 15-20停, 01:30-03待命, 03-08整理。

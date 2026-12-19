@@ -1,0 +1,934 @@
+commit ea07e28177a019ce71c5878aa057a7df4ba8563c
+Author:     Muse <Muse@local>
+AuthorDate: 2026-12-19 16:33:48 +0800
+Commit:     Muse <Muse@local>
+CommitDate: 2026-12-19 16:33:48 +0800
+
+    shared code merge
+
+diff --git a/runner/config.json b/runner/config.json
+index 754098b..5800674 100644
+--- a/runner/config.json
++++ b/runner/config.json
+@@ -53,5 +53,48 @@
+  "organize_start": "03:00",
+  "organize_end": "08:00",
+  "gap_start": "15:00",
+- "gap_end": "20:00"
++ "gap_end": "20:00",
++ "device_id": "xiaomi",
++ "bridge_token_script": "C:\\fudai-xiaomi\\bridge\\start-bridge.ps1",
++ "low_value_gate": true,
++ "four_conditions": true,
++ "display_profile": true,
++ "gap_browse": false,
++ "prefer_peer": true,
++ "bridge_task": "FudaiXiaomiBridge",
++ "runner_task": "FudaiXiaomiRunner",
++ "geometry": {
++  "live_title_y": 200,
++  "live_tab_y": 280,
++  "live_tab2_y": [
++   300,
++   520
++  ],
++  "room_min_y": 560,
++  "exit_xy": [
++   677,
++   168
++  ],
++  "icon_y": [
++   280,
++   380
++  ],
++  "icon_fallback_xy": [
++   60,
++   300
++  ],
++  "popup_unresponsive_xy": [
++   247,
++   1328
++  ],
++  "popup_coupon_xy": [
++   360,
++   1199
++  ],
++  "popup_result_xy": [
++   360,
++   1150
++  ]
++ },
++ "browse_task": ""
+ }
+\ No newline at end of file
+diff --git a/runner/device_lock.py b/runner/device_lock.py
+index 4a0dd8e..31ac825 100644
+--- a/runner/device_lock.py
++++ b/runner/device_lock.py
+@@ -12,7 +12,7 @@
+ """
+ import json, os, subprocess, time, uuid
+ 
+-ROOT = r"C:\fudai-xiaomi"
++ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ STATE_DIR = os.path.join(ROOT, "state")
+ LOCK_PATH = os.path.join(STATE_DIR, "device_lock.json")
+ STATUS_PATH = os.path.join(STATE_DIR, "status-now.json")
+diff --git a/runner/runner.py b/runner/runner.py
+index 9976912..dcfec50 100644
+--- a/runner/runner.py
++++ b/runner/runner.py
+@@ -5,7 +5,7 @@ Modes: readonly (check rooms, never join) / live (join+stay). Config re-read eac
+ """
+ import json, time, re, random, datetime, os, sys, hashlib, subprocess, urllib.request, traceback
+ 
+-ROOT = r"C:\fudai-xiaomi"
++ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # shared code: root = parent of runner/
+ RUNNER_DIR = os.path.join(ROOT, "runner")
+ LOG_DIR = os.path.join(ROOT, "logs")
+ STATE_DIR = os.path.join(ROOT, "state")
+@@ -29,7 +29,9 @@ def day():
+ 
+ def load_config():
+     cfg = {"mode": "readonly", "run_minutes": 10, "max_joins": 3,
+-           "device": "<xiaomi-lan-ip>:5555", "bridge": "http://127.0.0.1:8766",
++           "device": "", "bridge": "", "device_id": "", "bridge_token_script": "",
++           "low_value_gate": False, "four_conditions": False, "display_profile": False,
++           "gap_browse": False, "geometry": {},
+            "return_lead_s": 300, "join_at_s": 180, "icon_wait_s": 30, "all_prizes": False,
+            "icon_wait_ordinary_s": 30, "icon_wait_focus_s": 32, "icon_wait_trio_s": 42, "icon_wait_extend_s": 0,
+            "organize_start": "03:00", "organize_end": "08:00",
+@@ -48,6 +50,15 @@ def load_config():
+     return cfg
+ CFG = load_config()
+ 
++# --- device geometry (per-device config "geometry"; defaults = huawei measured) ---
++GEO_DEFAULT = {"live_title_y": 150, "live_tab_y": 220, "live_tab2_y": (300, 460),
++               "room_min_y": 500, "exit_xy": (675, 100), "icon_y": (240, 320),
++               "icon_fallback_xy": (60, 255), "popup_unresponsive_xy": (247, 1288),
++               "popup_coupon_xy": (360, 1159), "popup_result_xy": (360, 1149)}
++def geo(key):
++    g = dict(GEO_DEFAULT); g.update(CFG.get("geometry") or {})
++    return g[key]
++
+ # --- 2026-12-19用户: 凌晨03:00后全部手机停抽进整理阶段, 暂按08:00恢复抽奖 ---
+ def _hhmm_min(s, default):
+     try:
+@@ -141,7 +152,7 @@ def load_token():
+         return open(p, encoding="utf-8").read().strip()
+     # parse from bridge start script (never logged)
+     try:
+-        s = open(r"C:\fudai-xiaomi\bridge\start-bridge.ps1", encoding="utf-8", errors="ignore").read()
++        s = open(CFG.get("bridge_token_script") or os.path.join(ROOT, "bridge", "start-bridge.ps1"), encoding="utf-8", errors="ignore").read()
+         m = re.search(r"BRIDGE_TOKEN\s*=\s*'([^']+)'", s) or re.search(r'BRIDGE_TOKEN\s*=\s*"([^"]+)"', s)
+         if m: return m.group(1)
+     except Exception:
+@@ -238,7 +249,7 @@ try:
+     import coord as COORD
+ except Exception:
+     COORD = None
+-COORD_ID = "xiaomi"
++COORD_ID = CFG.get("device_id") or os.path.basename(ROOT).replace("fudai-", "").replace("fudai", "huawei")
+ COORD_PEER = [None]
+ COORD_SEEN = set()  # peer batches already imported/handled this process; never re-import
+ COORD_RECENT = {}
+@@ -512,13 +523,15 @@ def non_target_cooldown_s(streak):
+     return NON_TARGET_COOLDOWN[min(max(streak, 1), len(NON_TARGET_COOLDOWN)) - 1]
+ def room_next_scan(room):
+     return room_state.get(room_key(room), {}).get("next_scan_at", 0)
+-def record_no_icon(room, complete=True):
++def record_no_icon(room, complete=True, reason=None):
+     """完整观察无图标才计数退避; 页面未加载完整(ui_unresolved)不计数, 只2分钟后复查。"""
+     rk, st = _rstate(room); now = time.time()
+     st["last_visit"] = now
+     if not complete:
+-        # list_page/加载未完成只2分钟后复查, 但不得缩短已有更长冷却(V7: 取较大值)
+-        st["next_scan_at"] = max(st.get("next_scan_at", 0) or 0, now + 120)
++        # list_page=点头像未进房(2026-12-18陈泽/旭旭返房等满42秒漏轮): 不设2分钟复查,
++        # 只30秒防打转, 返房路径立刻换坐标重进; 其他ui_unresolved仍2分钟, 不缩短已有冷却
++        _wait = 30 if reason == "list_page" else 120
++        st["next_scan_at"] = max(st.get("next_scan_at", 0) or 0, now + _wait)
+         nobag_until[rk] = st["next_scan_at"]; save_room_state()
+         return int(st["next_scan_at"] - now), st.get("consecutive_no_icon", 0)
+     st["consecutive_no_icon"] = st.get("consecutive_no_icon", 0) + 1
+@@ -665,7 +678,7 @@ ROOM_ALIAS = {"澳门cocc": "澳门coco", "王都来": "王都归来",
+ # 标题后缀截断变体: 前缀命中即归到同一房(遥发服装降温来.../怡丽丝尔面霜居..等)
+ ROOM_PREFIX_ALIAS = (("高眭眭", "高芋芋"), ("遥发服装", "遥发服装"), ("怡丽丝尔", "怡丽丝尔"),
+                      ("佰澳朗德", "佰澳朗德儿童"), ("百澳朗德", "佰澳朗德儿童"),
+-                     ("植然方适", "植然方适"), ("宜婴红山茶花", "孙铱"), ("孙铱", "孙铱"), ("国岳", "国岳"), ("刘媛媛", "刘媛媛"), ("琦儿", "琦儿"), ("孙坚", "孙坚"), ("巴图", "巴图"), ("贾乃亮", "贾乃亮"))
++                     ("植然方适", "植然方适"), ("宜婴红山茶花", "孙铱"), ("孙铱", "孙铱"), ("国岳", "国岳"), ("刘媛媛", "刘媛媛"), ("琦儿", "琦儿"), ("孙坚", "孙坚"), ("巴图", "巴图"), ("贾乃亮", "贾乃亮"), ("潮爸老刘", "潮爸老刘"), ("彩虹夫妇", "彩虹夫妇"))
+ def room_key(name):
+     # OCR房名变体归一做冷却/去重键: 同房不同读法必须同键, 否则别名绕冷却重复进房。
+     # 2026-12-15实测拆键: 1215潮爸老刘/潮爸老刘、遥发服装降温来2万/4万/遥发服装、
+@@ -676,6 +689,7 @@ def room_key(name):
+     k = re.sub(r"月\d{1,2}日.*$", "", k)                  # 深夜徐老师月19日 -> 深夜徐老师(审计:双条目重复进房)
+     k = re.sub(r"\d{1,2}日.*$", "", k)                    # 郭小胖19日4块多 -> 郭小胖
+     k = re.sub(r"^(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?=[\u4e00-\u9fff])", "", k)  # 1215潮爸老刘
++    k = re.sub(r"^(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])[^0-9A-Za-z\u4e00-\u9fff]+(?=[\u4e00-\u9fff])", "", k)  # 1218·潮爸老刘
+     k = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", k)     # 去标点/省略号/括号
+     k = k.lower()                                          # 拉丁大小写变体同键
+     k = re.sub(r"\d+(?:\.\d+)?万$", "", k)              # 观看人数尾巴 ..2万/4万/1万
+@@ -794,8 +808,12 @@ def load_queue():
+             queue = [x for x in q if x.get("draw", 0) > time.time() + 20]
+         except Exception:
+             queue = []
+-def prize_priority(prize):
++    save_queue()
++def prize_priority(prize, room=None):
+     # 撞时间优先 iPhone/MacBook(用户规则; 2026-12-14 11:29守红米撞掉彩虹iPhone17)
++    # 2026-12-16 23:36实测: 陈伯会员红包队列prize被截断成"总10钻石..."无iPhone字样,
++    # 只看奖品文字与琦儿红米同级, 按最早选了琦儿丢陈伯iPhone轮; 红包房按房名判iPhone级。
++    if room and any(r in str(room) for r in ("陈伯", "陈泽", "旭旭宝宝")): return 0
+     _p = _ACCESSORY_RE.sub("", ocr_fix(prize)) if "_ACCESSORY_RE" in globals() else ocr_fix(prize)
+     return 0 if re.search(r"iPhone|MacBook|苹果\s*(?:1[678]|Duo)", _p, re.I) else 1
+ def is_low_value_phone(prize):
+@@ -814,7 +832,7 @@ def xiaomi_low_value_gate(prize, secs, known_rounds, now, room=None):
+     if secs is None or secs > 120:
+         return False, f"低价值轮剩余{secs}秒>120, 只记队列不守房巡房找iPhone", None
+     tops = [q for q in (known_rounds or [])
+-            if prize_priority(q.get("prize")) == 0 and q.get("draw", 0) > now
++            if prize_priority(q.get("prize"), q.get("room")) == 0 and q.get("draw", 0) > now
+             and q.get("followed_known") is not False
+             and not (room and room_key(q.get("room", "")) == room_key(room)
+                      and abs(q["draw"] - (now + secs)) < 90)]
+@@ -826,7 +844,7 @@ def xiaomi_low_value_gate(prize, secs, known_rounds, now, room=None):
+     return True, "低价值轮<=120秒且最近iPhone/MacBook轮>300秒或无已知, 放行参加", nearest
+ def xiaomi_low_gate_block(room, prize, secs):
+     """小米参加前门禁: 返回拦截原因或None。用户点名轮/续守轮不拦。"""
+-    if COORD_ID != "xiaomi" or not is_low_value_phone(prize):
++    if not CFG.get("low_value_gate") or not is_low_value_phone(prize):
+         return None
+     _draw = time.time() + (secs or 0)
+     if any(q.get("shared_from") == "user" and room_key(q.get("room", "")) == room_key(room)
+@@ -837,7 +855,7 @@ def xiaomi_low_gate_block(room, prize, secs):
+     _known = list(queue) + list(COORD_SHADOW)
+     # 对方已认领/已守的顶级轮不挡小米(华为已覆盖, 小米抽低价值不撞它)
+     if COORD is not None and hasattr(COORD, "peer_claimed"):
+-        _known = [q for q in _known if not (prize_priority(q.get("prize")) == 0
++        _known = [q for q in _known if not (prize_priority(q.get("prize"), q.get("room")) == 0
+                   and COORD.peer_claimed(room_key, q.get("room"), q["draw"], COORD_PEER[0], time.time()))]
+     _ok, _reason, _near = xiaomi_low_value_gate(prize, secs, _known, time.time(), room)
+     return None if _ok else _reason
+@@ -909,22 +927,22 @@ def pick_queue(qs, now, lead=300):
+     if rec: return min(rec, key=lambda q: q["draw"])  # 重启续守优先(Codex三轮)
+     def _pr(q):
+         try: return prize_priority(q.get("prize"), q.get("room"))
+-        except TypeError: return prize_priority(q.get("prize"))
++        except TypeError: return prize_priority(q.get("prize"), q.get("room"))
+     due = [q for q in due if _pr(q) == 0 or not any(o is not q and _pr(o) == 0 and abs(o["draw"] - q["draw"]) < 180 and o.get("followed_known") is not False for o in qs)]  # 本机接不了的轮不挡(Codex四轮)
+     if not due: return None  # 出发前决定撞时间, 不进房后才拦(Codex三轮)
+     earliest = min(due, key=lambda q: q["draw"])
+     # 只在已到期轮里撞时间取舍(Codex二轮: 未到期iPhone轮不抢175秒普通轮)
+     cands = [q for q in due if abs(q["draw"] - earliest["draw"]) < 180]
+-    return min(cands, key=lambda q: (prize_priority(q.get("prize")), q["draw"]))
++    return min(cands, key=lambda q: (prize_priority(q.get("prize"), q.get("room")), q["draw"]))
+ def conflict_top(qs, draw_epoch, prize, room=None, peer=None):
+     """本机自己队列撞时间iPhone/MacBook轮才让位(Codex四轮): 对方已守/
+     已认领或本机未关注接不了的队列轮不挡本机可参加轮。"""
+-    if prize_priority(prize) == 0: return None
++    if prize_priority(prize, room) == 0: return None
+     for q in qs:
+         if q.get("followed_known") is False: continue
+         if peer is not None and COORD is not None and hasattr(COORD, "peer_claimed") \
+            and COORD.peer_claimed(room_key, q.get("room"), q["draw"], peer, time.time()): continue
+-        if prize_priority(q.get("prize")) == 0 and abs(q["draw"] - draw_epoch) < 180:
++        if prize_priority(q.get("prize"), q.get("room")) == 0 and abs(q["draw"] - draw_epoch) < 180:
+             return q
+     return None
+ def known_far_round(name, now):
+@@ -996,9 +1014,24 @@ def ocr_region(region):
+ def ocr_region_safe(region):
+     try: return ocr_region(region)
+     except Exception: return None
+-def tap(x, y): return _req("/tap", {"x": int(x), "y": int(y)})
+-def key(c): return _req("/key", {"code": c})
+-def swipe(x1, y1, x2, y2): return _req("/swipe", {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "ms": 400})
++def _action_req(path, data, retries=0):
++    # bridge 502/超时接住不崩溃(2026-12-18 23:27上滑502未接住崩溃2分26秒,
++    # 00:38/01:1x同型): 502时动作是否已执行未知, tap/key绝不盲重试(防重复
++    # 参加/付费), 返回ok=False交后续读屏核实真实状态; swipe只在列表/刷视频
++    # 用, 有界重试1次。状态以读屏为准, 不以动作回执为准。
++    last = None
++    for i in range(retries + 1):
++        try:
++            return _req(path, data)
++        except Exception as e:
++            last = e
++            clog("action_fail", f"{path} 第{i+1}次失败 {e}")
++            if i < retries:
++                time.sleep(2)
++    return {"ok": False, "err": str(last)}
++def tap(x, y): return _action_req("/tap", {"x": int(x), "y": int(y)})
++def key(c): return _action_req("/key", {"code": c})
++def swipe(x1, y1, x2, y2): return _action_req("/swipe", {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "ms": 400}, retries=1)
+ def texts(d): return [l["text"] for l in d.get("lines", [])]
+ def find(d, keys): return [l for l in d.get("lines", []) if any(k in l["text"] for k in keys)]
+ def panel(d):
+@@ -1014,16 +1047,20 @@ POPUPS = [
+     ("隐私指引", ("个人信息保护指引",), (360, 1104)),
+     # 系统无响应(2026-12-14 13:49实测): "抖音无响应。是否将其关闭?" 关闭应用(247,1288)/等待(216,1383)
+     # 不处理则回列表点按全被弹窗挡住, 原地打转16分钟; 必须点关闭应用重开, 绝不点等待
+-    ("应用无响应", ("无响应。是否将其关闭", "无响应，是否将其关闭", "无响应,是否将其关闭"), (247, 1328)),
++    ("应用无响应", ("无响应。是否将其关闭", "无响应，是否将其关闭", "无响应,是否将其关闭"), tuple(geo("popup_unresponsive_xy"))),
+     ("支付/团购", ("放弃支付", "立即支付", "确认付款", "收银台"), None),
+-    ("优惠券", ("券福利", "立即使用", "开心收下", "0.01元得", "领取直播间优惠券", "抖音月付"), (360, 1199)),
++    ("优惠券", ("券福利", "立即使用", "开心收下", "0.01元得", "领取直播间优惠券", "抖音月付"), tuple(geo("popup_coupon_xy"))),
+     ("转盘", ("新用户专享抽奖福利", "恭喜抽到特等奖"), (50, 650)),
+     ("小窗提示", ("开启小窗", "继续等待福袋"), None),  # 点"暂时不用"
+     ("会员页", ("专属会员", "充值并支付"), None),      # 点"我知道了", 绝不充值
+-    ("开奖结果", ("未中奖，好运在路上",), (360, 1150))  # 小米实测标题y400/我知道了y896与华为同几何, X在y1150; 旧1189低40px点空, 弹窗挡退房(2026-12-17国岳退房26秒),  # 点X, 不点"我知道了"(会开商品页)
++    ("开奖结果", ("未中奖，好运在路上",), tuple(geo("popup_result_xy"))),  # 小米实测标题y400/我知道了y896与华为同几何, X在y1150; 旧1189低40px点空, 弹窗挡退房(2026-12-17国岳退房26秒),  # 点X, 不点"我知道了"(会开商品页)
++    ("智慧助手位置", ("智慧助手", "访问位置信息"), None),
+ ]
+ def popup_kind(txt):
++    if "智慧助手" in txt and "访问位置信息" in txt:
++        return "智慧助手位置"
+     for kind, keys, _ in POPUPS:
++        if kind == "智慧助手位置": continue
+         if kind == "应用无响应" and "关闭应用" not in txt: continue  # 防聊天文字误判
+         if any(k in txt for k in keys): return kind
+     return None
+@@ -1037,7 +1074,7 @@ def close_popup(room, d, allow_back=False):
+     if kind == "应用无响应":
+         btn = find(d, ["关闭应用"])
+         if btn: tap(btn[0]["x"], btn[0]["y"])
+-        else: tap(247, 1328)  # 13:49实测坐标兜底
++        else: taptuple(geo("popup_unresponsive_xy"))  # 13:49实测坐标兜底
+         time.sleep(3)
+         # 关闭后重开抖音, 后续navigate_to_list走我→关注→直播中回列表
+         try:
+@@ -1052,7 +1089,12 @@ def close_popup(room, d, allow_back=False):
+         gone = d2 is not None and popup_kind(" ".join(texts(d2))) != kind
+         alog(room, "关弹窗", f"应用无响应点关闭应用重开抖音{'成功' if gone else '未确认'}, 不点等待", t0)
+         return d2 if d2 is not None else d
+-    if kind == "支付/团购":
++    if kind == "智慧助手位置":
++        btn = [l for l in d.get("lines", []) if l["text"].strip() == "禁止"]
++        if btn: tap(btn[0]["x"], btn[0]["y"])
++        else:
++            alog(room, "关弹窗", "智慧助手位置弹窗未读到整行禁止, 不盲点不点允许", t0); return d
++    elif kind == "支付/团购":
+         btn = find(d, ["放弃支付", "确定放弃"])
+         if btn: tap(btn[0]["x"], btn[0]["y"])
+         elif allow_back: key(4)
+@@ -1139,6 +1181,8 @@ def _cleanup_locks(lock):
+ def restore_original(reason):
+     """停抽/拔电/归还恢复原版。正在等开奖绝不恢复打断; 开奖后由本进程退出
+     路径或watchdog在条件失效时恢复。"""
++    if not CFG.get("display_profile"):
++        return True
+     if guarding_future():
+         alog("通道", "显示配置",
+              f"正在等开奖不恢复原版打断, reason={reason}, 开奖后再恢复")
+@@ -1154,19 +1198,26 @@ def health():
+ 
+ def adb_reconnect():
+     dev = CFG["device"]
+-    subprocess.run(["adb", "disconnect", dev], capture_output=True, timeout=15)
+-    r = subprocess.run(["adb", "connect", dev], capture_output=True, timeout=15)
+-    out = (r.stdout + r.stderr).decode(errors="ignore").strip()
++    try:
++        subprocess.run(["adb", "disconnect", dev], capture_output=True, timeout=15)
++        r = subprocess.run(["adb", "connect", dev], capture_output=True, timeout=15)
++        out = (r.stdout + r.stderr).decode(errors="ignore").strip()
++    except Exception as e:
++        out = f"err:{e}"
+     clog("adb_reconnect", out)
+     return out
+ 
+ def recover_app(room):
+     t0 = time.time()
+-    subprocess.run(["adb", "-s", CFG["device"], "shell", "am", "force-stop", "com.ss.android.ugc.aweme"],
+-                   capture_output=True, timeout=15)
+-    time.sleep(2)
+-    subprocess.run(["adb", "-s", CFG["device"], "shell", "monkey", "-p", "com.ss.android.ugc.aweme",
+-                    "-c", "android.intent.category.LAUNCHER", "1"], capture_output=True, timeout=20)
++    try:
++        subprocess.run(["adb", "-s", CFG["device"], "shell", "am", "force-stop", "com.ss.android.ugc.aweme"],
++                       capture_output=True, timeout=15)
++        time.sleep(2)
++        subprocess.run(["adb", "-s", CFG["device"], "shell", "monkey", "-p", "com.ss.android.ugc.aweme",
++                        "-c", "android.intent.category.LAUNCHER", "1"], capture_output=True, timeout=20)
++    except Exception as e:
++        alog(room, "通道断恢复", f"强制停止抖音重开异常 {e}, 交主循环读屏再判", t0)
++        return
+     time.sleep(8)
+     alog(room, "通道断恢复", "强制停止抖音重开", t0)
+ 
+@@ -1282,7 +1333,7 @@ def ensure_douyin_foreground(room="列表页"):
+ 
+ def is_live_list(d):
+     tx = texts(d)
+-    return (any(l["text"] == "正在直播" and l["y"] < 200 for l in d.get("lines", []))
++    return (any(l["text"] == "正在直播" and l["y"] < geo("live_title_y") for l in d.get("lines", []))
+             and not any("我的关注" in t or "隐私设置" in t for t in tx)
+             and not any("你关注的人暂未开播" in t for t in tx))
+ 
+@@ -1372,10 +1423,10 @@ def _navigate_once():
+             if hit: tap(hit[0]["x"], hit[0]["y"])
+             else: key(4)
+             time.sleep(3); continue
+-        hit = [l for l in d["lines"] if l["text"] == "直播" and l["y"] < 280 and l["x"] < 420]
++        hit = [l for l in d["lines"] if l["text"] == "直播" and l["y"] < geo("live_tab_y") and l["x"] < 420]
+         if hit:
+             tap(hit[0]["x"], hit[0]["y"]); time.sleep(1.5); continue
+-        hit = [l for l in d["lines"] if l["text"].startswith("直播") and 300 < l["y"] < 520 and l["x"] < 420]
++        hit = [l for l in d["lines"] if l["text"].startswith("直播") and geo("live_tab2_y")[0] < l["y"] < geo("live_tab2_y")[1] and l["x"] < 420]
+         if hit:
+             tap(hit[0]["x"], hit[0]["y"]); time.sleep(1.5); continue
+         hit = [l for l in d["lines"] if l["text"] == "关注" and 450 < l["y"] < 650]
+@@ -1401,7 +1452,7 @@ def list_rooms():
+         if any("你关注的人暂未开播" in t for t in texts(d)): return [], d
+     rooms = []
+     for l in d["lines"]:
+-        if (l["y"] >= 560 and l["text"] not in ("红包", "卖货") and 2 <= len(l["text"]) <= 12
++        if (l["y"] >= geo("room_min_y") and l["text"] not in ("红包", "卖货") and 2 <= len(l["text"]) <= 12
+                 and not re.search(r"卖货|直播间|万人|热销|消费券|大促|欢迎|商品|推荐|直播中|正在直播|10万|收官|决赛|来也|大舞台|正在|我的关注|综合排序|全部|已关注|群聊|作品未看|店铺|橱窗|隐私|暂时没有更多|没有更多了|暂无更多", l["text"])):
+             ax = 65 if l["x"] < 360 else 405
+             rooms.append((l["text"], ax, l["y"]))
+@@ -1412,7 +1463,7 @@ def list_rooms():
+ def exit_room(room):
+     t0 = time.time()
+     for i in range(2):
+-        tap(677, 168); time.sleep(1.2); d = ocr_safe()  # 退房X识图实测(677,168)
++        tap(*geo("exit_xy")); time.sleep(1.2); d = ocr_safe()  # 退房X识图实测(677,168)
+         if d is not None and is_live_list(d):
+             alog(room, "退房", f"点退房X(677,168)第{i+1}次回列表", t0, tap={"x": 677, "y": 168}); return d
+         if d is not None and popup_kind(" ".join(texts(d))):
+@@ -1451,11 +1502,28 @@ def page_stable(d):
+     if any(k in txt for k in ("加载中", "正在加载", "网络异常", "点击重试")): return False
+     if is_live_list(d): return False  # 仍停直播列表不算进房稳定(Codex三轮: 列表页含直播/关注曾被算完整观察无图标)
+     return any(k in txt for k in ("关注", "粉丝", "直播", "评论", "说点什么", "购物", "福袋", "红包"))
++def maybe_wake_in_wait(room, empty_streak, wake_tries):
++    """等图标途中息屏唤醒(2026-12-16四家审查唯一证据硬小改): 连续2次读屏空/超时
++    才查息屏, 确认息屏才唤醒, 亮屏绝不按键; 每轮等图标最多唤醒2次防死循环。
++    返回 (wake_tries, lock_stop): lock_stop=True表示唤醒后锁屏密码页, 停手退出等待。"""
++    if empty_streak < 2 or wake_tries >= 2:
++        return wake_tries, False
++    if screen_state() != "asleep":
++        return wake_tries, False
++    wake_tries += 1
++    alog(room, "等图标", f"途中连续{empty_streak}次读屏空且确认息屏, 立刻唤醒(第{wake_tries}次)", time.time())
++    ensure_screen_awake(room)
++    d = ocr_safe()
++    if is_lock_screen(d):
++        alog(room, "等图标", "唤醒后锁屏密码页, 停手不输入密码, 退出等图标", time.time())
++        return wake_tries, True
++    return wake_tries, False
+ def wait_icon(room, wait=30):
+     """返回 (hits, d, meta): meta含icon_first_seen_s(首次可见秒数, 供50次样本校准)、
+     complete(完整观察且页面稳定, 无图标才可计数)、ui_unresolved(页面未加载完整)。"""
+-    ensure_screen_awake(room)  # 进房前息屏先唤醒, 防空画面等满窗口误判无图标
+-    t0 = time.time(); last_d = None; stable_reads = 0; last_kind = "unknown"; _poll = 0; _poll_ms = []
++    ensure_screen_awake(room)
++    t0 = time.time(); last_d = None; stable_reads = 0; last_kind = "unknown"
++    empty_streak = 0; wake_tries = 0; _poll = 0; _poll_ms = []; _list_full = 0
+     # 2026-12-17实测: 华为图标首次可见中位08时20.6秒->11时31.7秒, 12时26次等图标只发现1次;
+     # 同房探针区域识图06:20命中、全屏命中, 裁剪没坏, 是图标渲染晚于30/32秒窗口。
+     # 读到福袋卡片(福袋里有/福袋免费抢/左上角福袋)证明本房有福袋、倒计时未渲染时延长到65秒,
+@@ -1465,25 +1533,41 @@ def wait_icon(room, wait=30):
+         _poll += 1; _pt = time.time(); _full = (_poll == 1 or _poll % 5 == 0)
+         d = ocr_safe() if _full else ocr_region_safe((0, 170, 360, 260))
+         _poll_ms.append(int((time.time() - _pt) * 1000))
+-        if d is None:
+-            # 盲点取消(四家P0): 读屏超时不点任何坐标, 等待重试, 状态不明不猜
+-            alog(room, "等图标", "读屏超时，不盲点，等待重试", t0)
+-            time.sleep(3); continue
+-        last_d = d
++        if d is None or (_full and not d.get("lines")):
++            empty_streak += 1
++            if d is None:
++                alog(room, "等图标", "读屏超时，不盲点，等待重试", t0)
++            wake_tries, lock_stop = maybe_wake_in_wait(room, empty_streak, wake_tries)
++            if lock_stop:
++                return None, last_d, {"icon_first_seen_s": None, "complete": False, "ui_unresolved": True}
++            if wake_tries and empty_streak >= 2:
++                empty_streak = 0
++            time.sleep(3 if d is None else 0.5); continue
++        empty_streak = 0
++        if _full: last_d = d
+         if _full:
+             last_kind = "list_page" if is_live_list(d) else ("loading" if any(k in " ".join(texts(d)) for k in ("加载中", "正在加载", "网络异常", "点击重试")) else ("in_room" if page_stable(d) else "unknown"))
+             if page_stable(d): stable_reads += 1
++            _list_full = _list_full + 1 if last_kind == "list_page" else 0
++            if _list_full >= 2 and time.time() - t0 >= 12:
++                # 点头像12秒后两次全屏仍是直播列表=未进房, 不等满30/32/42秒
++                # (2026-12-18 list_page 8次, 陈泽22:08:23/旭旭同型漏已排队iPhone轮);
++                # 等图标窗口本身不变, 进房后无图标仍等满窗口
++                alog(room, "等图标", f"等{round(time.time()-t0)}秒仍在直播列表未进房, 提前退出换坐标重进, 不计无图标", t0,
++                     icon_wait_s=round(time.time()-t0), icon_complete=False, icon_reason="list_page")
++                return None, last_d, {"icon_first_seen_s": None, "complete": False,
++                                      "ui_unresolved": True, "reason": "list_page"}
+         if not _extended and any(re.search(r"福袋.{0,3}有|福袋免费抢|左上角福袋", l["text"]) for l in d.get("lines", [])):
+             _ext = float(CFG.get("icon_wait_extend_s", 0) or 0)
+             if t0 + _ext > deadline:
+                 deadline = t0 + _ext; _extended = True
+                 alog(room, "等图标", f"已读到福袋卡片但倒计时未渲染, 等图标延长到{int(_ext)}秒", t0)
+-        if _poll == 1 or _poll % 5 == 0:
++        if _full:
+             if popup_kind(" ".join(texts(d))):
+                 close_popup(room, d); continue
+         # y收窄240-320: 2026-12-15 17:01陈三废返房把时钟17:01(y225)误认倒计时点错丢iPhone轮;
+         # 当天303次图标命中302次y264-276, 唯一y225即误认。时钟/时间叠字在y225一带, 不得当福袋图标。
+-        hits = [l for l in d["lines"] if 280 < l["y"] < 380 and l["x"] < 300 and
++        hits = [l for l in d["lines"] if geo("icon_y")[0] < l["y"] < geo("icon_y")[1] and l["x"] < 300 and
+                 ("待参与" in l["text"] or "红包" in l["text"] or re.fullmatch(r"[7]?\d{1,2}[:：]\d{2}", l["text"].strip()))]
+         if hits:
+             first_seen_s = round(time.time() - t0, 1)
+@@ -1527,13 +1611,13 @@ def icon_candidates(hits):
+         c = (h["x"], h["y"] - 38)
+         if all(abs(c[0] - u[0]) >= 40 for u in cands):
+             cands.append(c)
+-    for c in ((60, 300),):  # 删(140,255)盲点: 只用OCR图标位置, 左坐标仅兜底
++    for c in (tuple(geo("icon_fallback_xy")),):  # 删(140,255)盲点: 只用OCR图标位置, 左坐标仅兜底
+         if all(abs(c[0] - u[0]) >= 40 for u in cands):
+             cands.append(c)
+     return cands
+ 
+ def icon_hits(d):
+-    return [l for l in d.get("lines", []) if 280 < l["y"] < 380 and l["x"] < 300 and
++    return [l for l in d.get("lines", []) if geo("icon_y")[0] < l["y"] < geo("icon_y")[1] and l["x"] < 300 and
+             ("待参与" in l["text"] or "红包" in l["text"] or "参与" in l["text"] or
+              re.fullmatch(r"[7]?\d{1,2}[:：]\d{2}", l["text"].strip()))]
+ 
+@@ -1568,14 +1652,28 @@ def open_panel(room, hit, prefer_slot=None):
+         if prefer_slot:  # 普通房核验也优先本轮刚成功位置(Codex五轮: 陈三废成功(140,235)核验先点(60,255)耗14秒)
+             cands = [prefer_slot] + [c for c in cands if abs(c[0] - prefer_slot[0]) >= 40]
+     tried = []
+-    while cands and len(tried) < 6:
++    _taps = [0]; _pass = [1]; _last_d = [None]
++    while _taps[0] < 6:
++        if not cands:
++            # 第一轮各槽位都点过未打开、且最后读屏图标还在: 点按被吞/面板晚开
++            # (2026-12-18 23点后打开4未打开16, 坐标与成功时一致非坐标错),
++            # 允许第二轮换槽重试, 总点按仍<=6, 误开券槽位不重试, 不延长等图标。
++            if _pass[0] >= 2 or _last_d[0] is None or is_live_list(_last_d[0]):
++                break
++            fresh = [c for c in icon_candidates(icon_hits(_last_d[0]))
++                     if round(c[0] / 40) not in COUPON_SLOTS]
++            if not fresh:
++                break
++            _pass[0] = 2; tried = []; cands = fresh
++            alog(room, "点图标", f"第一轮槽位全未打开且图标还在, 第二轮换槽重试{[c for c in fresh]}")
++            continue
+         cx, cy = cands.pop(0)
+         if any(abs(cx - tx) < 40 for tx, _ in tried):
+             continue  # 同侧/同坐标不重复点
+-        tried.append((cx, cy))
++        tried.append((cx, cy)); _taps[0] += 1
+         t0 = time.time()
+         tap(cx, cy); method = "tap"  # 去长按(四家P0, 实测长按打开0次), 全部普通点按
+-        time.sleep(1.2); d = ocr(); txt, _ = panel(d)
++        time.sleep(1.2); d = ocr(); _last_d[0] = d; txt, _ = panel(d)
+         alltxt = " ".join(texts(d))
+         if is_live_list(d):
+             alog(room, "点图标", f"{method}({cx},{cy})后已回直播列表，停止点图标防进错房", t0,
+@@ -1602,7 +1700,7 @@ def open_panel(room, hit, prefer_slot=None):
+             # 陈伯房实测(2026-12-14 22:52截图): 点(144,235)后1.5秒页面还没打开,
+             # 稍后读屏页面已打开(福袋/去发表评论); 旧逻辑2秒判未打开就点下一个图标,
+             # 把刚打开的页面点关, 三个图标轮流点永远打不开。判未打开前等3秒复读一次。
+-            time.sleep(3); d = ocr(); txt, _ = panel(d)
++            time.sleep(3); d = ocr(); _last_d[0] = d; txt, _ = panel(d)
+             if popup_kind(" ".join(texts(d))):
+                 kind = popup_kind(" ".join(texts(d)))
+                 COUPON_SLOTS.add(round(cx / 40))
+@@ -1664,7 +1762,9 @@ def diamond_fee(txt):
+     return max(ms) if ms else None  # 同屏1钻+5钻取最大, 超1停(Codex P0)
+ 
+ def find_cd(d):
+-    """倒计时只认 MM:SS后开奖/倒计时；价格数字不当倒计时"""
++    """倒计时只认 MM:SS后开奖/倒计时；价格数字不当倒计时。
++    HH:MM:SS后开奖(2026-12-17 00:45陈伯锦囊00:06:41后开奖)是活动倒计时,
++    不得截取MM:SS当福袋倒计时, 故冒号前不许再有数字或冒号。"""
+     txt, _ = panel(d)
+     # 旭旭宝宝会员红包实测(2026-12-15 21:07): "2分31秒后开奖"形态, MM:SS正则读不到被跳过
+     m = re.search(r"(\d{1,2})\s*分\s*(\d{1,2})\s*秒\s*后\s*开奖", txt)
+@@ -2308,7 +2408,7 @@ def handle_panel(room, d, _retry=0, expected=None):
+             alog(room, "协同", f"协同判定异常不阻断参加: {_e}")
+     if COORD is not None and hasattr(COORD, "try_join_claim"):  # 同任务重复认领由coord复用, 不自拦(Codex二轮)
+         _ok, _cd = COORD.try_join_claim(COORD_ID, room_key, room, time.time() + secs,
+-                                        prefer_peer=(COORD_ID == "xiaomi"), account=COORD_ID,
++                                        prefer_peer=bool(CFG.get("prefer_peer")), account=COORD_ID,
+                                         allow_double=_allow_double[0] or (is_double_room(room) and secs <= 100))
+         alog(room, "协同", f"claim_attempt join result={_ok} reason={_cd.get('reason')} owner={_cd.get('owner')} peer_age={_cd.get('peer_age')}",
+              countdown_s=secs, prize=prize, draw_at=drawt)
+@@ -2358,14 +2458,15 @@ def check_room(room, ax, ay, claimed=False, expected=None):
+             return "skip_claimed"
+     COORD_RECENT[room] = time.time(); coord_publish("查房认领", force=True)
+     ENTERED_FOCUS.setdefault(canon_room(room), []).append(time.time())
++    globals()["LAST_PANEL_SLOT"] = None; COUPON_SLOTS.clear()
+     write_status(room, "进房查福袋", "见记录")
+     t0 = time.time(); tap(ax, ay); time.sleep(3)
+     alog(room, "进房", f"点头像圈({ax},{ay})", t0, tap={"x": ax, "y": ay})
+     hit, d, wm = wait_icon(room, icon_wait_for(room))
+     if not hit:
+-        wait_s, streak = record_no_icon(room, complete=wm.get("complete", True))
++        wait_s, streak = record_no_icon(room, complete=wm.get("complete", True), reason=wm.get("reason"))
+         if not wm.get("complete", True):
+-            alog(room, "跳过", f"等图标原因={wm.get('reason','unknown')}, 不计无图标次数, 2分钟后复查")
++            alog(room, "跳过", f"等图标原因={wm.get('reason','unknown')}, 不计无图标次数, {'立刻可重进' if wm.get('reason')=='list_page' else '2分钟后复查'}")
+             exit_room(room); return "ui_unresolved"
+         kind = ("重点房有产出退避5/10/20/30分钟" if is_focus(room) and is_productive_focus(room)
+                 else "重点房零产出退避10/30/60分钟" if is_focus(room) else "普通房无图标冷却")
+@@ -2506,7 +2607,7 @@ def return_to(q):
+             return
+     if COORD is not None and hasattr(COORD, "try_join_claim"):
+         _ok, _cd = COORD.try_join_claim(COORD_ID, room_key, room, q["draw"],
+-                                        prefer_peer=(COORD_ID == "xiaomi"), account=COORD_ID,
++                                        prefer_peer=bool(CFG.get("prefer_peer")), account=COORD_ID,
+                                         allow_double=(is_double_room(room) and q["draw"] - time.time() <= 100) or q.get("shared_from") == "user")
+         alog(room, "协同", f"claim_attempt return_to result={_ok} reason={_cd.get('reason')} owner={_cd.get('owner')} peer_age={_cd.get('peer_age')}")
+         if not _ok:
+@@ -2585,6 +2686,9 @@ def browse_one():
+         ensure_douyin_foreground("主页推荐")  # 停桌面/别的应用先拉起抖音, 不在桌面按返回空转(E批前台=None漏因)
+         for attempt in range(6):  # 2026-12-15实测: 直播间->列表->关注->我 需3次返回才见首页, 3次不够
+             d = ocr(); tx = texts(d); alltxt = " ".join(tx)
++            if popup_kind(alltxt):
++                d = close_popup("主页推荐", d, allow_back=True) or d
++                tx = texts(d); alltxt = " ".join(tx)
+             if any(k in alltxt for k in PAY_KEYS):
+                 key(4); time.sleep(1); continue
+             if is_douyin_recommend_page(d):
+@@ -2641,7 +2745,7 @@ def browse_one():
+ def browse_gap_three():
+     """中间时段华为每半小时刷3个主页推荐短视频, 每个打开评论看一下。
+     只看不点赞不评论不关注; 小米不刷(母亲账号)。返回刷成个数。"""
+-    if COORD_ID != "huawei":
++    if not CFG.get("gap_browse"):
+         return 0
+     t0 = time.time(); watched = 0
+     try:
+@@ -2805,7 +2909,7 @@ def main():
+         try:
+             pid = int(open(lock).read().strip())
+             # 2026-12-16 PID复用: 只查PID存在会被复用进程误挡, 用pid_alive核映像名
+-            if pid_alive(pid):
++            if pid_alive and pid_alive(pid):
+                 print("another runner running pid", pid); return
+         except Exception:
+             pass
+@@ -2834,8 +2938,18 @@ def main():
+     eff["display_original_on_stop"] = "1080x2400/440/120Hz/anim1.0"
+     clog("runner_start", f"effective_config={eff} health={h} queue={queue_str()}")
+     alog("通道", "通道断恢复", f"runner启动 effective_config={eff} health={h} 队列:{queue_str()}")
+-    _gok,_greason=gate_check()
+-    alog("通道","小米触发检查",_greason)
++    if not CFG.get("followed_rooms"):
++        _p = os.path.join(STATE_DIR, "followed_empty_alerted_at")
++        try: _last = float(open(_p, encoding="utf-8").read().strip())
++        except Exception: _last = 0
++        if time.time() - _last > 3600:
++            try: open(_p, "w", encoding="utf-8").write(str(time.time()))
++            except Exception: pass
++            _append("alerts", {"ts": iso(), "kind": "followed_rooms_empty", "escalate": True, "src": "runner"})
++        alog("通道", "跳过", "followed_rooms为空, 停抽不进任何房, 已告警等配置修复")
++        _cleanup_locks(lock); return
++    _gok,_greason=(gate_check() if CFG.get("four_conditions") else (True, "本机无四条件门禁"))
++    alog("通道","触发检查",_greason)
+     if not _gok:
+         alog("通道","停抽",f"四条件不满足不启动: {_greason}")
+         restore_original(f"四条件不满足: {_greason}")
+@@ -2843,6 +2957,8 @@ def main():
+         return
+     if organize_gate(pj=load_possibly_joined()) == "organize_wait" or gap_gate(pj=load_possibly_joined()) == "gap_wait":
+         alog("整理阶段","停抽待命","整理/中间时段启动不切抽奖显示配置, 主循环待命到恢复时间再查四条件切配置")
++    elif not CFG.get("display_profile"):
++        pass
+     else:
+         _dok,_ddata=apply_display("draw", "四条件满足开抽前切抽奖配置")
+         if not _dok:
+@@ -2871,7 +2987,7 @@ def main():
+     _exit_reason="crash_or_unknown"
+     try:
+         while time.time() < deadline and not os.path.exists(stop_file):
+-            if time.time()-_last_gate>60:
++            if CFG.get("four_conditions") and time.time()-_last_gate>60:
+                 _last_gate=time.time()
+                 _gok,_greason=gate_check()
+                 if not _gok and guarding_future() and "前台未知" in _greason:
+@@ -2899,15 +3015,15 @@ def main():
+                 if not _gap_waiting:
+                     _gap_waiting = True
+                     alog("中间时段", "停抽待命", f"{gap_label()}停抽待命不巡房/不参加新轮/不返房, 已参加守房收尾不受影响, 华为每半小时刷3个短视频看评论")
+-                    if COORD_ID == "xiaomi":
++                    if CFG.get("four_conditions"):
+                         try: restore_original("中间时段不抽")
+                         except Exception: pass
+                         if DEVICE_LOCK is not None and DEVICE_LOCK.held:
+                             DEVICE_LOCK.release()
+                 queue[:] = [q for q in queue if q["draw"] > time.time() + 20]
+                 save_queue(); coord_publish("中间时段停抽待命")
+-                write_status("主页推荐" if COORD_ID == "huawei" else "列表页", "中间时段停抽待命", f"{gap_label()}不抽待命")
+-                if COORD_ID == "huawei" and gap_browse_due(load_gap_browse_state()):
++                write_status("主页推荐" if CFG.get("gap_browse") else "列表页", "中间时段停抽待命", f"{gap_label()}不抽待命")
++                if CFG.get("gap_browse") and gap_browse_due(load_gap_browse_state()):
+                     _slot = gap_browse_slot(); _st = load_gap_browse_state()
+                     _n = browse_gap_three()
+                     if _n >= 3:
+@@ -2938,7 +3054,7 @@ def main():
+                     if not _ok:
+                         alog("中间时段", "恢复等待", f"恢复时间已到但设备锁被占({_reason}), 不巡房等锁释放")
+                         time.sleep(30); continue
+-                if COORD_ID == "xiaomi":
++                if CFG.get("four_conditions"):
+                     _gok, _greason = gate_check()
+                     if not _gok:
+                         alog("中间时段", "停抽归还", f"恢复时间已到但四条件不满足不抽: {_greason}")
+@@ -2957,11 +3073,11 @@ def main():
+                     if not _ok:
+                         alog("整理阶段", "恢复等待", f"恢复时间已到但设备锁被占({_reason}), 不巡房等锁释放")
+                         time.sleep(30); continue
+-                _gok, _greason = gate_check()
++                _gok, _greason = (gate_check() if CFG.get("four_conditions") else (True, ""))
+                 if not _gok:
+                     alog("整理阶段", "停抽归还", f"恢复时间已到但四条件不满足不抽: {_greason}")
+                     _exit_reason = f"gate_fail: {_greason}"; return
+-                _dok, _ddata = apply_display("draw", "整理阶段结束恢复开抽切抽奖配置")
++                _dok, _ddata = (apply_display("draw", "整理阶段结束恢复开抽切抽奖配置") if CFG.get("display_profile") else (True, {}))
+                 if not _dok:
+                     alog("整理阶段", "停抽", "恢复开抽抽奖显示配置未切成/读回不符, 恢复原版待重试")
+                     _exit_reason = "gate_fail: organize_resume_display_fail"; return
+@@ -2980,8 +3096,8 @@ def main():
+             save_queue()
+             COORD_BROWSE_DUE[0] = next_browse_at
+             coord_sync(); coord_publish()
+-            q = (COORD.pick_divided(room_key, queue, COORD_PEER[0], time.time(), CFG["return_lead_s"], prio=lambda x: prize_priority(x.get("prize"), x.get("room")) if COORD_ID == "huawei" else prize_priority(x.get("prize")), double_rooms=DOUBLE_ROOMS) if COORD is not None and hasattr(COORD, "pick_divided") else pick_queue(queue, time.time(), CFG["return_lead_s"]))
+-            if q and COORD_ID == "xiaomi" and not q.get("_recover_guard"):
++            q = (COORD.pick_divided(room_key, queue, COORD_PEER[0], time.time(), CFG["return_lead_s"], prio=lambda x: prize_priority(x.get("prize"), x.get("room")), double_rooms=DOUBLE_ROOMS) if COORD is not None and hasattr(COORD, "pick_divided") else pick_queue(queue, time.time(), CFG["return_lead_s"]))
++            if q and CFG.get("low_value_gate") and not q.get("_recover_guard"):
+                 _low_block = xiaomi_low_gate_block(q.get("room"), q.get("prize"), int(q["draw"] - time.time()))
+                 if _low_block:
+                     q["_claim_retry_at"] = time.time() + 15
+@@ -3049,13 +3165,22 @@ def main():
+                 alog("查房", "执行异常", str(e))
+                 h = health(); clog("health_after_ocr_fail", str(h))
+                 if not h.get("ok"):
+-                    alog("通道","停抽","Windows与小米局域网adb断开, 停抽归还, 等Windows重新连通授权后再由watchdog启动")
+-                    _exit_reason="health_fail"
+-                    return
++                    if CFG.get("four_conditions"):
++                        alog("通道","停抽","Windows与本机局域网adb断开, 停抽归还, 等重新连通授权后再由watchdog启动")
++                        _exit_reason="health_fail"; return
++                    adb_reconnect(); time.sleep(5)
+                 else:
+                     time.sleep(10)
+                 continue
+             if any("你关注的人暂未开播" in t for t in texts(d)):
++                if trio_scan_due(now_dt().hour, last_trio_scan, time.time(), queue[0]["draw"] if queue else None):
++                    last_trio_scan = time.time()
++                    try: scan_for_trio()
++                    except Exception as e:
++                        alog("列表页", "执行异常", f"空列表翻屏找三人异常 {e}")
++                        try: navigate_to_list()
++                        except Exception: pass
++                    continue
+                 alog("列表页", "查房", "正在直播列表为空，等60秒刷新")
+                 time.sleep(60); navigate_to_list(); continue
+             if not is_live_list(d):
+@@ -3197,6 +3322,11 @@ def main():
+         if _exit_reason == "crash_or_unknown":
+             _exit_reason="deadline_or_stop_file"
+     finally:
++        try: save_queue()
++        except Exception: pass
++        try:
++            if GUARD: write_status(GUARD.get("room", "列表页"), "守房等开奖", "runner退出守房状态已落盘待重启续守")
++        except Exception: pass
+         # 停抽/拔电/归还恢复原版(2026-12-16用户): 明确停抽或四条件失效才恢复;
+         # 通道/程序瞬时故障且四条件仍满足时留抽奖配置等watchdog拉起续抽, 不来回切。
+         # 正在等开奖时restore_original自己会跳过, 开奖后watchdog按条件失效恢复。
+@@ -3217,4 +3347,4 @@ def main():
+         _cleanup_locks(lock)
+ 
+ if __name__ == "__main__":
+-    main()
++    main()
+\ No newline at end of file
+diff --git a/runner/watchdog.py b/runner/watchdog.py
+index 1fdc703..f9e9176 100644
+--- a/runner/watchdog.py
++++ b/runner/watchdog.py
+@@ -13,14 +13,14 @@ Every incident: alerts-YYYYMMDD.jsonl {found_ts, kind, level, actions, verify, e
+ Never tap pay/confirm-payment. Never interrupt guarding （守房等开奖）.
+ """
+ import json, time, os, subprocess, urllib.request, re, datetime, hashlib
+-ROOT = r"C:\fudai-xiaomi"; LOG_DIR = os.path.join(ROOT, "logs"); RUNNER_DIR = os.path.join(ROOT, "runner")
++ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); LOG_DIR = os.path.join(ROOT, "logs"); RUNNER_DIR = os.path.join(ROOT, "runner")
+ STATE_DIR = os.path.join(ROOT, "state")
+ os.makedirs(LOG_DIR, exist_ok=True); os.makedirs(STATE_DIR, exist_ok=True)
+ PAY_KEYS = ["立即支付", "放弃支付", "继续支付", "实付", "收银台", "确认付款",
+             "找亲友帮忙付", "立即抢购", "确定放弃最佳优惠"]
+ ABANDON_KEYS = ["放弃支付", "确定放弃", "放弃优惠"]
+ PKG = "com.ss.android.ugc.aweme"
+-VERSION = "graded-v13-xiaomi-quiet-reconnect-20261219"
++VERSION = "shared-v1-20261219"
+ import sys as _sys; _sys.path.insert(0, RUNNER_DIR)
+ try:
+     from device_lock import DeviceLock, read_lock, guard_block, pid_alive
+@@ -60,7 +60,7 @@ def _pj_future():
+     except Exception:
+         return False
+ def organize_blocks_resume():
+-    return (in_organize_window() or in_gap_window()) and not guarding() and not _pj_future()
++    return (in_organize_window() or (in_gap_window() and not cfg().get("gap_browse"))) and not guarding() and not _pj_future()
+ def in_active_window(now=None, browse_age_s=None, guard=False):
+     """Active = golden drawing window (08:00-15:00, 20:00-01:30),
+     browse session (browse log advanced within 10 min), or guarding a
+@@ -78,7 +78,13 @@ def iso(): return datetime.datetime.now().astimezone().isoformat(timespec="secon
+ def clog(event, detail):
+     with open(os.path.join(LOG_DIR, f"channel-{datetime.datetime.now():%Y%m%d}.jsonl"), "a", encoding="utf-8") as f:
+         f.write(json.dumps({"ts": iso(), "event": event, "detail": str(detail)[:500], "src": "watchdog"}, ensure_ascii=False) + "\n")
++_last_alert = {}
+ def alert(kind, level, found_ts, actions, verify, escalate=False):
++    _k = (kind, str(verify)[:80])
++    if not escalate and time.time() - _last_alert.get(_k, 0) < 600:
++        clog("alert_dedup", f"{kind} {verify} 10分钟内同因去重不重复告警")
++        return None
++    _last_alert[_k] = time.time()
+     row = {"ts": iso(), "found_ts": found_ts, "kind": kind, "level": level,
+            "actions": actions, "verify": verify, "escalate": escalate, "src": "watchdog"}
+     with open(os.path.join(LOG_DIR, f"alerts-{datetime.datetime.now():%Y%m%d}.jsonl"), "a", encoding="utf-8") as f:
+@@ -89,13 +95,13 @@ def alert(kind, level, found_ts, actions, verify, escalate=False):
+             json.dump(row, f, ensure_ascii=False)
+     return row
+ def cfg():
+-    c = {"device": "<xiaomi-lan-ip>:5555", "bridge": "http://127.0.0.1:8766"}
++    c = {"device": "", "bridge": ""}
+     try: c.update(json.load(open(os.path.join(RUNNER_DIR, "config.json"), encoding="utf-8")))
+     except Exception: pass
+     return c
+ def token():
+     try:
+-        s = open(r"C:\fudai-xiaomi\bridge\start-bridge.ps1", encoding="utf-8", errors="ignore").read()
++        s = open(cfg().get("bridge_token_script") or os.path.join(ROOT, "bridge", "start-bridge.ps1"), encoding="utf-8", errors="ignore").read()
+         m = re.search(r"BRIDGE_TOKEN\s*=\s*'([^']+)'", s)
+         return m.group(1) if m else ""
+     except Exception: return ""
+@@ -105,6 +111,12 @@ def req(path, data=None, timeout=40):
+         headers={"X-Token": token(), "Content-Type": "application/json"})
+     with urllib.request.urlopen(r, timeout=timeout) as f:
+         b = f.read(); return json.loads(b) if b[:1] == b"{" else b
++def req_safe(path, data=None, timeout=40):
++    try:
++        return req(path, data, timeout=timeout)
++    except Exception as e:
++        clog("action_fail", f"{path} {e}")
++        return {"ok": False, "err": str(e)}
+ def adb(*args, timeout=15):
+     try:
+         r = subprocess.run(["adb", "-s", cfg()["device"]] + list(args), capture_output=True, timeout=timeout)
+@@ -162,7 +174,7 @@ def heal_channel(ok_adb, ok_bridge, attempt):
+         except Exception as e:
+             actions.append(f"adb reconnect err:{e}")
+     if not ok_bridge:
+-        r = subprocess.run(["schtasks", "/run", "/tn", "FudaiXiaomiBridge"], capture_output=True, timeout=20)
++        r = subprocess.run(["schtasks", "/run", "/tn", cfg().get("bridge_task", "FudaiBridge")], capture_output=True, timeout=20)
+         actions.append("FudaiBridge task run")
+         time.sleep(5)
+     a, b, _ = probe()
+@@ -186,10 +198,10 @@ def quiet_reconnect(ok_adb, ok_bridge):
+             actions.append(f"adb reconnect err:{e}")
+     if not ok_bridge:
+         try:
+-            subprocess.run(["schtasks", "/run", "/tn", "FudaiXiaomiBridge"], capture_output=True, timeout=20)
+-            actions.append("FudaiXiaomiBridge task run")
++            subprocess.run(["schtasks", "/run", "/tn", cfg().get("bridge_task", "FudaiBridge")], capture_output=True, timeout=20)
++            actions.append("bridge task run")
+         except Exception as e:
+-            actions.append(f"FudaiXiaomiBridge task err:{e}")
++            actions.append(f"bridge task err:{e}")
+     clog("channel_quiet_reconnect", f"not drawing, quiet probe only actions={actions}")
+     return actions
+ def log_age(name):
+@@ -239,7 +251,9 @@ def stop_is_stale():
+         pass
+     return os.path.exists(os.path.join(STATE_DIR, "stop")) and browse_task_disabled()
+ def adb_device_ok():
+-    """拉起前四条件全查(家里WiFi+充电+没人用+adb连通), 与runner共用判定。"""
++    """拉起前四条件全查(仅four_conditions设备), 与runner共用判定。"""
++    if not cfg().get("four_conditions"):
++        return True
+     if display_profile is None:
+         clog("xiaomi_gate", "display_profile模块缺失不启动"); return False
+     try:
+@@ -262,7 +276,7 @@ def maybe_restore_original():
+     - 条件失效或stop停抽: 恢复原版1080x2400/密度440/120Hz/动画1.0并读回核对;
+       手机连不上时把待恢复落盘, 连上后下一轮巡检补恢复, 不假装已恢复
+     """
+-    if display_profile is None or guarding():
++    if not cfg().get("display_profile") or display_profile is None or guarding():
+         return
+     try:
+         lk = read_lock() if DeviceLock is not None else None
+@@ -319,10 +333,10 @@ def resume_task(actions):
+             except OSError: pass
+         actions.append("stale_stop_cleared_browse_disabled")
+     if os.path.exists(os.path.join(STATE_DIR, "stop")):
+-        r = subprocess.run(["schtasks", "/run", "/tn", "FudaiBrowse"], capture_output=True, timeout=20)
++        r = subprocess.run(["schtasks", "/run", "/tn", cfg().get("browse_task") or "FudaiBrowse"], capture_output=True, timeout=20)
+         actions.append("resume FudaiBrowse")
+     else:
+-        r = subprocess.run(["schtasks", "/run", "/tn", "FudaiXiaomiRunner"], capture_output=True, timeout=20)
++        r = subprocess.run(["schtasks", "/run", "/tn", cfg().get("runner_task", "FudaiRunner")], capture_output=True, timeout=20)
+         actions.append("resume FudaiRunner")
+     return True
+ def goto_target(actions):
+@@ -335,9 +349,9 @@ def goto_target(actions):
+         tapped = False
+         for l in lines:
+             if l["text"].strip() == "首页" and l["y"] > 1300:
+-                req("/tap", {"x": int(l["x"]), "y": int(l["y"])}); actions.append("tap 首页"); tapped = True; break
++                req_safe("/tap", {"x": int(l["x"]), "y": int(l["y"])}); actions.append("tap 首页"); tapped = True; break
+         if not tapped:
+-            req("/key", {"code": 4}); actions.append("back key")
++            req_safe("/key", {"code": 4}); actions.append("back key")
+         time.sleep(2)
+     try: return classify(ocr_page()[2])
+     except Exception: return "unknown"
+@@ -347,10 +361,10 @@ def handle_payment(found, lines, text):
+         tapped = False
+         for l in lines:
+             if any(k in l["text"] for k in ABANDON_KEYS):
+-                req("/tap", {"x": int(l["x"]), "y": int(l["y"])})
++                req_safe("/tap", {"x": int(l["x"]), "y": int(l["y"])})
+                 actions.append(f"tap {l['text']} @{l['x']},{l['y']}"); tapped = True; break
+         if not tapped:
+-            req("/key", {"code": 4}); actions.append("back key (no abandon btn)")
++            req_safe("/key", {"code": 4}); actions.append("back key (no abandon btn)")
+         time.sleep(2)
+         try: _, lines, text = ocr_page()
+         except Exception as e: actions.append(f"verify ocr fail {e}"); break
+@@ -362,7 +376,7 @@ def handle_payment(found, lines, text):
+           escalate=note_result("payment_page", ok))
+     return ok
+ def handle_stuck(found, text):
+-    actions = ["back key"]; req("/key", {"code": 4}); time.sleep(2)
++    actions = ["back key"]; req_safe("/key", {"code": 4}); time.sleep(2)
+     try: page = classify(ocr_page()[2])
+     except Exception: page = "unknown"
+     if page not in ("feed", "live"):
+@@ -535,6 +549,15 @@ def page_review():
+     global _last_sig, _sig_since, _pending_after_guard
+     today = f"{datetime.datetime.now():%Y%m%d}"
+     act_age = log_age(f"actions-{today}.jsonl"); brw_age = log_age(f"browse-{today}.jsonl")
++    if in_gap_window() and not guarding() and not _pj_future():
++        # 中间/待命时段runner待命(+刷视频设备), 日志间隔长正常不读屏不告警; 真死了才拉起待命
++        try:
++            lk = read_lock() if DeviceLock is not None else None
++        except Exception:
++            lk = None
++        if act_age > 180 and not (lk and lk.get("owner") == "runner" and pid_alive(lk.get("pid"), lk.get("started_at"))):
++            resume_dead_runner(iso(), act_age, brw_age)
++        return
+     if not in_active_window(browse_age_s=brw_age, guard=guarding()):
+         return  # off-hours: no alerts, do not touch phone
+     guard = guarding(); runner_active = act_age < 90
+@@ -607,7 +630,7 @@ if __name__ == "__main__":
+             elif fails >= 2 and guarding():
+                 clog("heal_deferred_guarding", f"adb={ok_adb} bridge={ok_bridge}; 守房中不重启通道, 开奖后再修")
+                 fails = 0
+-            elif fails >= 2 and not _drawing:
++            elif fails >= 2 and not _drawing and cfg().get("four_conditions"):
+                 # 没在抽=正常归还/等四条件, 安静重连等插电, 不告警不kill-server
+                 try: quiet_reconnect(ok_adb, ok_bridge)
+                 except Exception as e: clog("quiet_reconnect_err", str(e))
