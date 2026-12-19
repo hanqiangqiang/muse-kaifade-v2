@@ -53,14 +53,23 @@ def in_gap_window(now=None):
         return False
     now = now or datetime.datetime.now(); cur = now.hour * 60 + now.minute
     return start <= cur < end if start < end else (cur >= start or cur < end)
+def in_night_gap_window(now=None):
+    # 2026-12-19用户16:24: 01:30-03:00不抽待命到03:00整理, watchdog待命正常不告警不拉起抽奖
+    c = cfg()
+    start = _hhmm_min(c.get("night_gap_start", "01:30"), 90)
+    end = _hhmm_min(c.get("night_gap_end", "03:00"), 180)
+    if start == end:
+        return False
+    now = now or datetime.datetime.now(); cur = now.hour * 60 + now.minute
+    return start <= cur < end if start < end else (cur >= start or cur < end)
 def _pj_future():
     try:
         pj = json.load(open(os.path.join(STATE_DIR, "possibly_joined.json"), encoding="utf-8"))
         return float(pj.get("draw_epoch") or 0) > time.time()
     except Exception:
         return False
-def organize_blocks_resume():
-    return (in_organize_window() or (in_gap_window() and not cfg().get("gap_browse"))) and not guarding() and not _pj_future()
+def organize_blocks_resume(now=None):
+    return (in_organize_window(now) or ((in_gap_window(now) or in_night_gap_window(now)) and not cfg().get("gap_browse"))) and not guarding() and not _pj_future()
 def in_active_window(now=None, browse_age_s=None, guard=False):
     """Active = golden drawing window (08:00-15:00, 20:00-01:30),
     browse session (browse log advanced within 10 min), or guarding a
@@ -73,7 +82,9 @@ def in_active_window(now=None, browse_age_s=None, guard=False):
         return False  # 2026-12-19整理阶段: 不读屏/不拉起/不修通道, 已参加守房收尾除外
     if in_gap_window(now) and not _pj_future():
         return False  # 2026-12-19中间时段15:00-20:00不抽: 不读屏/不告警/不修通道, 已参加守房收尾除外
-    return True  # 其余时段持续抽, 全时段活跃
+    if in_night_gap_window(now) and not _pj_future():
+        return False  # 2026-12-19用户16:24 01:30-03:00不抽待命: 不读屏/不告警/不修通道, 已参加守房收尾除外
+    return True  # 黄金时段08:00-15:00/20:00-01:30活跃
 def iso(): return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 def clog(event, detail):
     with open(os.path.join(LOG_DIR, f"channel-{datetime.datetime.now():%Y%m%d}.jsonl"), "a", encoding="utf-8") as f:
@@ -549,7 +560,7 @@ def page_review():
     global _last_sig, _sig_since, _pending_after_guard
     today = f"{datetime.datetime.now():%Y%m%d}"
     act_age = log_age(f"actions-{today}.jsonl"); brw_age = log_age(f"browse-{today}.jsonl")
-    if in_gap_window() and not guarding() and not _pj_future():
+    if (in_gap_window() or in_night_gap_window()) and not guarding() and not _pj_future():
         # 中间/待命时段runner待命(+刷视频设备), 日志间隔长正常不读屏不告警; 真死了才拉起待命
         try:
             lk = read_lock() if DeviceLock is not None else None
