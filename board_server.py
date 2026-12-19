@@ -696,8 +696,8 @@ PAGE = r"""<!DOCTYPE html>
 :root{color-scheme:light dark;--bg:#f3f5f8;--surface:#fff;--text:#17212f;--dim:#667085;--faint:#98a2b3;--border:#e6eaf0;--accent:#2563eb;--on-accent:#fff;--track:#e8ecf2;--wait:#1d4ed8;--wait-soft:#eff6ff;--amber:#b45309;--amber-soft:#fffbeb;--good:#027a48;--good-soft:#ecfdf3;--bad:#b42318;--bad-soft:#fef3f2;--gray-soft:#f2f4f7}
 @media(prefers-color-scheme:dark){:root{--bg:#0d1219;--surface:#151d28;--text:#e8eef6;--dim:#9aa8bc;--faint:#6e7d92;--border:#243041;--accent:#3b82f6;--track:#1c2635;--wait:#60a5fa;--wait-soft:rgba(59,130,246,.14);--amber:#f5b04c;--amber-soft:rgba(245,176,76,.13);--good:#32d583;--good-soft:rgba(50,213,131,.13);--bad:#f97066;--bad-soft:rgba(249,112,102,.13);--gray-soft:#1c2635}}
 *{box-sizing:border-box;margin:0;padding:0}
-body{background:var(--bg);color:var(--text);font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;height:100dvh;overflow:hidden}
-#app{max-width:64rem;margin:0 auto;height:100%;display:flex;flex-direction:column;padding:0 12px}
+body{background:var(--bg);color:var(--text);font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;min-height:100dvh;overflow-y:auto;-webkit-overflow-scrolling:touch}
+#app{max-width:64rem;margin:0 auto;min-height:100dvh;display:flex;flex-direction:column;padding:0 12px}
 .card{border-radius:12px;border:1px solid var(--border);background:var(--surface);box-shadow:0 1px 3px rgba(16,24,40,.05)}
 .seg{display:flex;flex-shrink:0;border-radius:10px;background:var(--track);padding:3px}
 .seg button{height:32px;white-space:nowrap;border:0;border-radius:8px;padding:0 10px;font-size:12px;font-weight:600;background:transparent;color:var(--dim);cursor:pointer}
@@ -861,12 +861,12 @@ function livePill(d,now){
 }
 function sharedSection(rounds,now){
   var cap=sharedCap,visible=rounds.length<=cap?rounds.length:Math.max(1,cap-1),hidden=rounds.length-visible;
-  var h='<section class="card" style="height:100%;display:flex;flex-direction:column;padding:10px 8px;min-height:0">';
+  var h='<section class="card" style="display:flex;flex-direction:column;padding:10px 8px">';
   h+='<div style="display:flex;align-items:center;gap:6px"><h2 class="trunc" style="font-size:14px;font-weight:600">发现未参加</h2>';
   if(rounds.length)h+='<span class="pill" style="background:var(--amber-soft);color:var(--amber);padding:1px 6px">'+rounds.length+"</span>";
   h+="</div>";
   h+='<p class="trunc" style="margin-top:2px;font-size:11.5px;color:var(--faint)">三台共享'+(state.scope==="iphone"?" · 只看 iPhone 奖品":"")+"</p>";
-  h+='<div id="sharedList" style="margin-top:4px;flex:1;min-height:0">';
+  h+='<div id="sharedList" style="margin-top:4px">';
   if(rounds.length){
     h+="<ul>";
     rounds.slice(0,visible).forEach(function(r){
@@ -901,7 +901,7 @@ function deviceCard(d,now,single,sharedCount,nextShared){
   var outGuard=d.guard&&d.guard.drawAtMs>now&&!inScope(d.guard.prize)?d.guard:null;
   var staleMin=f.ageMs!=null?Math.floor(f.ageMs/60000):0;
   var lastText=d.last?cleanLast(d.last):null;
-  var h='<section class="card" style="flex:1;min-height:0;display:flex;flex-direction:column;justify-content:space-between;gap:6px;overflow:hidden;padding:8px 10px">';
+  var h='<section class="card" style="display:flex;flex-direction:column;gap:6px;padding:8px 10px">';
   h+="<div>";
   h+='<div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><h2 style="font-size:14px;font-weight:700">'+esc(d.label)+"</h2>"+livePill(d,now)+"</div>";
   if(!d.hasData){
@@ -988,13 +988,13 @@ function shotHtml(shot,confirmed,h){
 function validSection(now){
   var vr=state.data&&state.data.validRooms;
   var items=(vr&&vr.items)||[];
-  var h='<section class="card" style="flex-shrink:0;padding:8px 10px">';
-  h+='<div style="display:flex;height:24px;align-items:baseline;justify-content:space-between;gap:8px"><h2 style="flex-shrink:0;font-size:14px;font-weight:600">现在能抽的直播间'+(vr&&vr.available?(" · "+items.length+"间"):"")+'</h2>'
-    +'<p class="trunc" style="font-size:11.5px;color:var(--faint)">最近30分钟巡房确认 · 奖品在抽的范围</p></div>';
+  var h='<section class="card" style="flex-shrink:0;padding:6px 10px;max-height:132px;overflow:hidden">';
+  h+='<div style="display:flex;height:20px;align-items:baseline;justify-content:space-between;gap:8px"><h2 style="flex-shrink:0;font-size:13px;font-weight:600">现在能抽的直播间'+(vr&&vr.available?(" · "+items.length+"间"):"")+'</h2>'
+    +'<p class="trunc" style="font-size:11px;color:var(--faint)">最近30分钟确认'+(items.length>4?" · 另有"+(items.length-4)+"间":"")+'</p></div>';
   if(!vr||!vr.available){
-    h+='<p style="padding:2px 0 4px;font-size:12px;color:var(--dim)">现在能抽的直播间暂时读不到</p>';
+    h+='<p style="padding:1px 0 2px;font-size:11.5px;color:var(--dim)">现在能抽的直播间暂时读不到</p>';
   }else if(!items.length){
-    h+='<p style="padding:2px 0 4px;font-size:12px;color:var(--dim)">最近半小时还没确认到能抽的直播间</p>';
+    h+='<p style="padding:1px 0 2px;font-size:11.5px;color:var(--dim)">最近半小时还没确认到能抽的直播间</p>';
   }else{
     h+="<ul>";
     items.slice(0,4).forEach(function(it){
@@ -1002,17 +1002,16 @@ function validSection(now){
       var draw="";
       if(it.next_draw_at){
         var ms=new Date(it.next_draw_at).getTime()-now;
-        draw=ms>0?("下一轮 "+String(it.next_draw_at).slice(11,19)+" · "+countdownText(ms)+"后开奖"):"下一轮刚开奖";
+        draw=ms>0?(String(it.next_draw_at).slice(11,16)+"开奖"):"刚开奖";
       }
-      h+='<li style="display:flex;min-height:24px;align-items:center;gap:8px;font-size:12px;padding:2px 0">';
+      h+='<li style="display:flex;height:21px;align-items:center;gap:6px;font-size:11.5px;padding:0">';
       h+='<span class="trunc" style="flex:1;min-width:0;font-weight:500">'+esc(it.room_display||it.room||"")+"</span>";
       h+='<span class="trunc" style="flex-shrink:0;color:var(--dim)">'+esc(it.prize_display||it.prize||"")+"</span>";
       if(draw)h+='<span class="trunc" style="flex-shrink:0;font-weight:600;color:var(--wait)">'+esc(draw)+"</span>";
-      h+='<span class="trunc" style="flex-shrink:0;color:var(--faint)">'+esc(seen)+"看到 · "+esc((it.device_labels||[]).join("/"))+"</span>";
+      h+='<span class="trunc" style="flex-shrink:0;color:var(--faint)">'+esc(seen)+"·"+esc((it.device_labels||[]).join("/"))+"</span>";
       h+="</li>";
     });
     h+="</ul>";
-    if(items.length>4)h+='<p style="font-size:11px;color:var(--faint)">另有 '+(items.length-4)+' 间</p>';
   }
   return h+"</section>";
 }
@@ -1053,13 +1052,13 @@ function todaySection(devices,multi){
   var joined=devices.reduce(function(s,d){return s+joinedCount(d)},0);
   var missed=devices.reduce(function(s,d){return s+d.todayMissed},0);
   var unknown=rows.filter(function(r){return r.resultText.indexOf("待查")>=0}).length;
-  var h='<section class="card" style="flex-shrink:0;display:flex;flex-direction:column;padding:8px 10px;height:clamp(118px,21dvh,180px)">';
+  var h='<section class="card" style="flex-shrink:0;display:flex;flex-direction:column;padding:8px 10px">';
   h+='<div style="display:flex;height:24px;align-items:baseline;justify-content:space-between;gap:8px"><h2 style="flex-shrink:0;font-size:14px;font-weight:600">'+(state.oldDay?'昨日旧记录':'今日记录')+'</h2>'
     +'<p class="trunc" style="font-size:11.5px;color:var(--faint)">'
     +"参加记录 "+joined+(multi?"台次":"")+(unknown?" · 结果待查 "+unknown:"")
     +" · 错过 "+missed+(state.scope==="iphone"?"（全部奖品，未分奖品）":"")
     +(hidden>0?" · 另有 "+hidden+" 条":"")+(devices.some(function(d){return !d.todayComplete})?" · 今日数不完整":"")+"</p></div>";
-  h+='<div id="todayList" style="flex:1;min-height:0">';
+  h+='<div id="todayList">';
   if(rows.length){
     h+="<ul>";
     rows.slice(0,visible).forEach(function(r){
@@ -1104,6 +1103,7 @@ function render(){
   }
 }
 function renderInner(){
+  window.__boardScrollY=window.scrollY||0;
   var app=document.getElementById("app"),now=Date.now()+state.serverOffsetMs;
   var data=state.data;
   if(state.error&&!data){
@@ -1141,13 +1141,13 @@ function renderInner(){
       h+=alerts.map(function(d){return esc(staleText(d,now))}).join("；");
       h+="</p>";
     }
-    h+='<div style="flex:1;min-height:0;padding:8px 0"><div style="display:flex;height:100%;min-height:0;flex-direction:column;gap:8px">';
-    h+='<div style="display:grid;flex:1;min-height:0;grid-template-columns:57fr 43fr;gap:8px">';
-    h+='<div style="display:flex;min-height:0;min-width:0;flex-direction:column;gap:8px">';
+    h+='<div style="padding:8px 0"><div style="display:flex;flex-direction:column;gap:8px">';
+    h+='<div style="display:grid;grid-template-columns:57fr 43fr;gap:8px;align-items:start">';
+    h+='<div style="display:flex;min-width:0;flex-direction:column;gap:8px">';
     if(activeView==="overview")devices.forEach(function(d){h+=deviceCard(d,now,false,shared.length,null)});
     else if(activeDevice)h+=deviceCard(activeDevice,now,true,shared.length,shared[0]||null);
     h+="</div>";
-    h+='<div style="min-height:0;min-width:0">'+sharedSection(shared,now)+"</div>";
+    h+='<div style="min-width:0">'+sharedSection(shared,now)+"</div>";
     h+="</div>";
     h+=validSection(now);
     h+=prizeSection();
@@ -1162,11 +1162,7 @@ function renderInner(){
       :'<p style="font-size:11.5px;color:var(--faint)">页面每 15 秒自动更新一次，读不到会自动重试 · 家里电脑直读</p>')
     +"</div></footer>";
   app.innerHTML=h;
-  var sl=document.getElementById("sharedList"),tl=document.getElementById("todayList");
-  var changed=false;
-  if(sl){var c=Math.max(1,Math.floor(sl.clientHeight/80));if(c!==sharedCap){sharedCap=c;changed=true}}
-  if(tl){var c2=Math.min(6,Math.max(3,Math.floor(tl.clientHeight/24)));if(c2!==todayCap){todayCap=c2;changed=true}}
-  if(changed)render();
+  if(window.__boardScrollY)window.scrollTo(0,window.__boardScrollY);
 }
 function scheduleFetch(delay){
   if(state.timerId)clearTimeout(state.timerId);
