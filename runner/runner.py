@@ -2656,26 +2656,35 @@ def browse_gap_three():
         if any(k in alltxt for k in PAY_KEYS) or is_login_page(d) or not is_douyin_recommend_page(d):
             alog("主页推荐", "刷视频", f"中间时段未到推荐页(前台={foreground_pkg()}), 本组未刷成; 页面:{alltxt[:100]}", t0)
             return 0
-        for i in range(1, 4):
+        _attempt = 0
+        while watched < 3 and _attempt < 6:
+            _attempt += 1
             if not in_gap_window():
                 alog("主页推荐", "刷视频", f"中间时段已结束, 本组刷了{watched}个停下恢复抽奖", t0)
                 break
+            d = ocr_safe(); _ft = " ".join(texts(d)) if d is not None else ""
+            if any(k in _ft for k in ("立即购买", "立即抢购", "不感兴趣", "上滑继续看视频", "更多团购")):
+                alog("主页推荐", "刷视频", "中间时段遇广告/团购卡, 不点评论不购买, 上滑下一个")
+                swipe(360, 1200, 360, 500); time.sleep(2); continue
+            i = watched + 1
             dwell = random.uniform(12, 18)
             alog("主页推荐", "刷视频", f"中间时段第{i}个推荐短视频约{dwell:.0f}秒, 只看不点赞不评论")
             time.sleep(dwell)
-            tap(665, 1040); time.sleep(random.uniform(4, 7))  # 评论入口(华为实测坐标, 同browse_one)
+            tap(660, 905); time.sleep(random.uniform(4, 7))  # 评论图标(2026-12-19华为720x1560实测, 旧1040是收藏)
             d2 = ocr_safe()
             _ct = " ".join(texts(d2)) if d2 is not None else ""
-            _seen = any(k in _ct for k in ("评论", "说点什么", "全部评论", "条评论"))
+            _seen = any(k in _ct for k in ("评论", "说点什么", "全部评论", "条评论", "留下你的精彩评论"))
             alog("主页推荐", "刷视频", f"中间时段第{i}个{'已打开评论看一下' if _seen else '点评论后未确认评论页'}; 页面:{_ct[:80]}")
-            key(4); time.sleep(2)
+            if _seen:
+                key(4); time.sleep(2)
             d3 = ocr_safe()
             if d3 is None or not is_douyin_page(d3):
                 alog("主页推荐", "刷视频", f"中间时段第{i}个看完评论复核不在抖音页, 本组停", t0)
                 break
-            watched += 1
-            save_last_browse_at()
-            if i < 3:
+            if _seen:
+                watched += 1
+                save_last_browse_at()
+            if watched < 3:
                 swipe(360, 1200, 360, 500); time.sleep(2)
     except Exception as e:
         alog("主页推荐", "刷视频", f"中间时段刷视频异常 {e}, 已刷{watched}个", t0)
