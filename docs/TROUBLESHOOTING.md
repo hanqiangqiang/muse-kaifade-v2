@@ -1,3 +1,5 @@
+> ⚠️ 已过期作废（2026-12-19核查标注）：本文为早期口径，不执行。现行规则见 sync-20261219/project/unified-rules-current.md，在跑代码见 sync-20261219/project/code/。
+
 # 故障处理（TROUBLESHOOTING）
 
 > 症状 → 可能原因 → 处理。处理完把经过和结果记进台账。

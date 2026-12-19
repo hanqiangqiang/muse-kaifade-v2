@@ -1,3 +1,5 @@
+> ⚠️ 已过期作废（2026-12-19核查标注）：本文为早期口径，不执行。现行规则见 sync-20261219/project/unified-rules-current.md，在跑代码见 sync-20261219/project/code/。
+
 # 操作说明（OPERATIONS）
 
 > 日常一轮的标准流程：从接通手机，到扫描、参与、回查结果、落账。

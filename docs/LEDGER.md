@@ -1,3 +1,5 @@
+> ⚠️ 已过期作废（2026-12-19核查标注）：本文为早期口径，不执行。现行规则见 sync-20261219/project/unified-rules-current.md，在跑代码见 sync-20261219/project/code/。
+
 # 台账说明（LEDGER）
 
 > 台账 `ledger.md` 是本项目的唯一真相源：规则、关注名单、每轮统计、每次参与、

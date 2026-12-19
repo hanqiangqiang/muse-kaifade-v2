@@ -1,0 +1,535 @@
+# -*- coding: utf-8 -*-
+"""FudaiWatchdog: graded anomaly auto-handling (user 2026-12-13 19:53).
+Not just alerting: detect -> handle -> verify recovery -> resume task.
+Levels:
+ L1 payment page   -> tap 放弃支付/Back loop -> verify feed/live -> resume task
+ L2 page stuck     -> Back -> verify change -> force-stop+relaunch Douyin -> target page
+ L3 log stale      -> OCR classify -> handle by page type -> restart owning program
+ L4 channel/OCR    -> layered self-heal (adb reconnect -> adb server restart;
+                      bridge task restart) -> probe verify
+ L5 guarding       -> record only, never interrupt; handle after draw
+Auto-handle fails 2x consecutively -> escalation file + alert for user report.
+Every incident: alerts-YYYYMMDD.jsonl {found_ts, kind, level, actions, verify, escalate}
+Never tap pay/confirm-payment. Never interrupt guarding （守房等开奖）.
+"""
+import json, time, os, subprocess, urllib.request, re, datetime, hashlib
+ROOT = r"C:\fudai"; LOG_DIR = os.path.join(ROOT, "logs"); RUNNER_DIR = os.path.join(ROOT, "runner")
+STATE_DIR = os.path.join(ROOT, "state")
+os.makedirs(LOG_DIR, exist_ok=True); os.makedirs(STATE_DIR, exist_ok=True)
+PAY_KEYS = ["立即支付", "放弃支付", "继续支付", "实付", "收银台", "确认付款",
+            "找亲友帮忙付", "立即抢购", "确定放弃最佳优惠"]
+ABANDON_KEYS = ["放弃支付", "确定放弃", "放弃优惠"]
+PKG = "com.ss.android.ugc.aweme"
+VERSION = "graded-v11-channel-heal-attempt2-bridge-alive-20261215"
+import sys as _sys; _sys.path.insert(0, RUNNER_DIR)
+try:
+    from device_lock import DeviceLock, read_lock, guard_block, pid_alive
+except Exception:
+    DeviceLock = None
+# --- 2026-12-19用户: 03:00-08:00整理阶段watchdog不拉起抽奖/不读屏/不修通道, 守房收尾除外 ---
+def _hhmm_min(s, default):
+    try:
+        h, m = str(s).split(":"); return int(h) * 60 + int(m)
+    except Exception:
+        return default
+def in_organize_window(now=None):
+    c = cfg()
+    start = _hhmm_min(c.get("organize_start", "03:00"), 180)
+    end = _hhmm_min(c.get("organize_end", "08:00"), 480)
+    if start == end:
+        return False
+    now = now or datetime.datetime.now(); cur = now.hour * 60 + now.minute
+    return start <= cur < end if start < end else (cur >= start or cur < end)
+def in_gap_window(now=None):
+    # 2026-12-19用户15:32: 两个黄金时段中间15:00-20:00不抽, 心跳关闭
+    c = cfg()
+    start = _hhmm_min(c.get("gap_start", "15:00"), 900)
+    end = _hhmm_min(c.get("gap_end", "20:00"), 1200)
+    if start == end:
+        return False
+    now = now or datetime.datetime.now(); cur = now.hour * 60 + now.minute
+    return start <= cur < end if start < end else (cur >= start or cur < end)
+def _pj_future():
+    try:
+        pj = json.load(open(os.path.join(STATE_DIR, "possibly_joined.json"), encoding="utf-8"))
+        return float(pj.get("draw_epoch") or 0) > time.time()
+    except Exception:
+        return False
+def organize_blocks_resume():
+    return in_organize_window() and not guarding() and not _pj_future()
+def in_active_window(now=None, browse_age_s=None, guard=False):
+    """Active = golden drawing window (08:00-15:00, 20:00-01:30),
+    browse session (browse log advanced within 10 min), or guarding a
+    joined round (may cross window end). Outside: no log_stale alerts,
+    no touching the phone (2026-12-14 fix: overnight false alarms +
+    03:04 forced Douyin relaunch during result check)."""
+    if guard: return True
+    now = now or datetime.datetime.now()
+    if in_organize_window(now) and not _pj_future():
+        return False  # 2026-12-19整理阶段: 不读屏/不拉起/不修通道, 已参加守房收尾除外
+    if in_gap_window(now) and not _pj_future():
+        return False  # 2026-12-19中间时段15:00-20:00不抽: 不读屏/不告警/不修通道, 已参加守房收尾除外
+    return True  # 其余时段持续抽, 全时段活跃
+def iso(): return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+def clog(event, detail):
+    with open(os.path.join(LOG_DIR, f"channel-{datetime.datetime.now():%Y%m%d}.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps({"ts": iso(), "event": event, "detail": str(detail)[:500], "src": "watchdog"}, ensure_ascii=False) + "\n")
+_last_alert = {}
+def alert(kind, level, found_ts, actions, verify, escalate=False):
+    _k = (kind, str(verify)[:80])
+    if not escalate and time.time() - _last_alert.get(_k, 0) < 600:
+        clog("alert_dedup", f"{kind} {verify} 10分钟内同因去重不重复告警")
+        return None
+    _last_alert[_k] = time.time()
+    row = {"ts": iso(), "found_ts": found_ts, "kind": kind, "level": level,
+           "actions": actions, "verify": verify, "escalate": escalate, "src": "watchdog"}
+    with open(os.path.join(LOG_DIR, f"alerts-{datetime.datetime.now():%Y%m%d}.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    clog("alert_" + kind, f"L{level} actions={actions} verify={verify} escalate={escalate}")
+    if escalate:
+        with open(os.path.join(STATE_DIR, "escalation.json"), "w", encoding="utf-8") as f:
+            json.dump(row, f, ensure_ascii=False)
+    return row
+def cfg():
+    c = {"device": "192.168.31.219:5555", "bridge": "http://127.0.0.1:8765"}
+    try: c.update(json.load(open(os.path.join(RUNNER_DIR, "config.json"), encoding="utf-8")))
+    except Exception: pass
+    return c
+def token():
+    try:
+        s = open(r"C:\fudai-bridge\start-bridge.ps1", encoding="utf-8", errors="ignore").read()
+        m = re.search(r"BRIDGE_TOKEN\s*=\s*'([^']+)'", s)
+        return m.group(1) if m else ""
+    except Exception: return ""
+def req(path, data=None, timeout=40):
+    r = urllib.request.Request(cfg()["bridge"] + path,
+        data=json.dumps(data).encode() if data else None,
+        headers={"X-Token": token(), "Content-Type": "application/json"})
+    with urllib.request.urlopen(r, timeout=timeout) as f:
+        b = f.read(); return json.loads(b) if b[:1] == b"{" else b
+def req_safe(path, data=None, timeout=40):
+    # bridge 502/超时接住不崩看门狗(动作是否执行未知, 交读屏核实)
+    try:
+        return req(path, data, timeout=timeout)
+    except Exception as e:
+        clog("action_fail", f"{path} {e}")
+        return {"ok": False, "err": str(e)}
+def adb(*args, timeout=15):
+    try:
+        r = subprocess.run(["adb", "-s", cfg()["device"]] + list(args), capture_output=True, timeout=timeout)
+        return (r.stdout + r.stderr).decode(errors="ignore").strip()
+    except Exception as e: return f"err:{e}"
+def probe():
+    ok_adb = ok_bridge = False; detail = {}
+    try:
+        r = subprocess.run(["adb", "-s", cfg()["device"], "shell", "echo", "ok"], capture_output=True, timeout=10)
+        ok_adb = r.stdout.strip() == b"ok"; detail["adb"] = r.stdout.decode(errors="ignore").strip()
+    except Exception as e: detail["adb_err"] = str(e)
+    try:
+        # health.ok是手机echo结果不是bridge存活: 2026-12-15 22:17-22:40 bridge在8765监听却被报bridge=False, 每分钟白跑FudaiBridge任务。bridge有响应即存活, 手机通不通由ok_adb/health.ok表示
+        h = req("/health", timeout=10); ok_bridge = isinstance(h, dict) and "ok" in h; detail["health"] = h
+    except Exception as e: detail["bridge_err"] = str(e)
+    return ok_adb, ok_bridge, detail
+_fails = {}
+def note_result(kind, ok):
+    """True if should escalate (2 consecutive auto-handle failures)."""
+    _fails[kind] = 0 if ok else _fails.get(kind, 0) + 1
+    return _fails[kind] >= 2
+def heal_attempt_for(consecutive_heals):
+    """连续通道修复第几次用第2层(adb kill/start-server): 第2次必用, 之后每10次再用一次。
+    旧写法attempt=min(fails//2,2)而fails每次修复后清零, attempt恒为1, 第2层从未执行
+    (2026-12-15 22:17-22:40 channel告警全是reconnect+bridge task, 无kill/start-server)。"""
+    return 2 if consecutive_heals == 2 or (consecutive_heals > 0 and consecutive_heals % 10 == 0) else 1
+def heal_channel(ok_adb, ok_bridge, attempt):
+    """L4 layered: attempt1 reconnect/task-run; attempt2 adb server restart."""
+    found = iso(); actions = []
+    if not ok_adb:
+        if attempt >= 2:
+            # 双台共用adb server: 另一台在线时kill-server会打断对方(2026-12-18实锤),
+            # 只disconnect/connect本机; 无其他在线设备才允许kill/start
+            _others = []
+            try:
+                _r = subprocess.run(["adb", "devices"], capture_output=True, timeout=10)
+                for _ln in _r.stdout.decode(errors="ignore").splitlines()[1:]:
+                    _parts = _ln.split()
+                    if len(_parts) >= 2 and _parts[1] == "device" and _parts[0] != cfg()["device"]:
+                        _others.append(_parts[0])
+            except Exception:
+                _others = ["unknown"]
+            if _others:
+                actions.append(f"skip kill-server other_device_online={_others}")
+            else:
+                subprocess.run(["adb", "kill-server"], capture_output=True, timeout=15)
+                subprocess.run(["adb", "start-server"], capture_output=True, timeout=15)
+                actions.append("adb kill/start-server")
+        try:
+            subprocess.run(["adb", "disconnect", cfg()["device"]], capture_output=True, timeout=15)
+            r = subprocess.run(["adb", "connect", cfg()["device"]], capture_output=True, timeout=15)
+            actions.append("adb reconnect: " + (r.stdout + r.stderr).decode(errors="ignore").strip()[:120])
+        except Exception as e:
+            actions.append(f"adb reconnect err:{e}")
+    if not ok_bridge:
+        try:
+            r = subprocess.run(["schtasks", "/run", "/tn", "FudaiBridge"], capture_output=True, timeout=20)
+        except Exception as e:
+            actions.append(f"FudaiBridge task err:{e}")
+        actions.append("FudaiBridge task run")
+        time.sleep(5)
+    a, b, _ = probe()
+    ok = a and b
+    alert("channel", 4, found, actions, f"probe adb={a} bridge={b}", escalate=note_result("channel", ok) if not ok else False)
+    return ok
+def log_age(name):
+    try: return time.time() - os.path.getmtime(os.path.join(LOG_DIR, name))
+    except Exception: return 1e9
+def guarding():
+    try:
+        s = json.load(open(os.path.join(STATE_DIR, "status-now.json"), encoding="utf-8"))
+        g = s.get("guard")
+        if g and g.get("draw_epoch", 0) > time.time() - 60: return True
+        if g: return False  # 开奖已过, 旧守房状态不挡拉起
+        if "守房" in str(s.get("doing", "")):
+            ts = datetime.datetime.fromisoformat(s["ts"]).timestamp()
+            # 2026-12-15 08:59: 未参加等180秒也写守房, runner硬死后旧状态挡了25分钟没拉起
+            if time.time() - ts < 240: return True
+    except Exception: pass
+    return False
+def ocr_page():
+    d = req("/ocr"); lines = d.get("lines", [])
+    return d, lines, " ".join(l["text"] for l in lines)
+def classify(text):
+    if any(k in text for k in PAY_KEYS): return "payment"
+    if "首页" in text and "推荐" in text: return "feed"
+    if "正在直播" in text or "福袋" in text or "直播中" in text: return "live"
+    if "编辑主页" in text or "获赞" in text: return "profile"
+    return "unknown"
+def page_sig(text):
+    return hashlib.md5(re.sub(r"[0-9:：.￥%]+", "", text).encode("utf-8", "ignore")).hexdigest()
+def browse_task_disabled():
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-Command",
+                            "(Get-ScheduledTask -TaskName FudaiBrowse).State"],
+                           capture_output=True, timeout=20)
+        return r.stdout.decode("utf-8", "ignore").strip() == "Disabled"
+    except Exception:
+        return False
+def stop_is_stale():
+    """stop present but browse task disabled = stale maintenance stop.
+    2026-12-15 11:25 stop+browse-stop created, runner exited 11:25:55,
+    watchdog kept resuming disabled FudaiBrowse, drawing dead 12.5min.
+    Browse is integrated in runner now; disabled browse task can never
+    own the phone, so the stop file must not block drawing forever."""
+    try:
+        if DeviceLock is not None and maintenance_lock_active(read_lock()):
+            return False  # live maintenance stop is not stale (2026-12-17 04:48)
+    except Exception:
+        pass
+    return os.path.exists(os.path.join(STATE_DIR, "stop")) and browse_task_disabled()
+def resume_task(actions):
+    """Resume owning program: stop-file present = browse mode, else runner.
+    Stale stop (browse task disabled): clear stop files, resume runner."""
+    if organize_blocks_resume():
+        actions.append("organize_window_no_resume"); return
+    if stop_is_stale():
+        for name in ("stop", "browse-stop"):
+            try: os.remove(os.path.join(STATE_DIR, name))
+            except OSError: pass
+        actions.append("stale_stop_cleared_browse_disabled")
+    try:
+        if os.path.exists(os.path.join(STATE_DIR, "stop")):
+            r = subprocess.run(["schtasks", "/run", "/tn", "FudaiBrowse"], capture_output=True, timeout=20)
+            actions.append("resume FudaiBrowse")
+        else:
+            r = subprocess.run(["schtasks", "/run", "/tn", "FudaiRunner"], capture_output=True, timeout=20)
+            actions.append("resume FudaiRunner")
+    except Exception as e:
+        actions.append(f"resume task err:{e}")
+def goto_target(actions):
+    """Back/tap 首页 until feed or live page. Returns page type."""
+    for i in range(4):
+        try: _, lines, text = ocr_page()
+        except Exception as e: actions.append(f"goto ocr fail {e}"); return "unknown"
+        p = classify(text)
+        if p in ("feed", "live"): return p
+        tapped = False
+        for l in lines:
+            if l["text"].strip() == "首页" and l["y"] > 1300:
+                req_safe("/tap", {"x": int(l["x"]), "y": int(l["y"])}); actions.append("tap 首页"); tapped = True; break
+        if not tapped:
+            req_safe("/key", {"code": 4}); actions.append("back key")
+        time.sleep(2)
+    try: return classify(ocr_page()[2])
+    except Exception: return "unknown"
+def handle_payment(found, lines, text):
+    actions = []
+    for i in range(3):
+        tapped = False
+        for l in lines:
+            if any(k in l["text"] for k in ABANDON_KEYS):
+                req_safe("/tap", {"x": int(l["x"]), "y": int(l["y"])})
+                actions.append(f"tap {l['text']} @{l['x']},{l['y']}"); tapped = True; break
+        if not tapped:
+            req_safe("/key", {"code": 4}); actions.append("back key (no abandon btn)")
+        time.sleep(2)
+        try: _, lines, text = ocr_page()
+        except Exception as e: actions.append(f"verify ocr fail {e}"); break
+        if classify(text) != "payment": break
+    page = goto_target(actions) if classify(text) != "payment" else "payment"
+    ok = page in ("feed", "live")
+    if ok: resume_task(actions)
+    alert("payment_page", 1, found, actions, f"page_after={page} recovered={ok}",
+          escalate=note_result("payment_page", ok))
+    return ok
+def handle_stuck(found, text):
+    actions = ["back key"]; req_safe("/key", {"code": 4}); time.sleep(2)
+    try: page = classify(ocr_page()[2])
+    except Exception: page = "unknown"
+    if page not in ("feed", "live"):
+        actions.append("force-stop+relaunch douyin")
+        adb("shell", "am", "force-stop", PKG); time.sleep(2)
+        adb("shell", "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1", timeout=20)
+        time.sleep(5)
+        page = goto_target(actions)
+    ok = page in ("feed", "live")
+    if ok: resume_task(actions)
+    alert("page_stuck", 2, found, actions, f"page_after={page} recovered={ok}",
+          escalate=note_result("page_stuck", ok))
+    return ok
+def handle_log_stale(found, act_age, brw_age):
+    actions = [f"actions_age={int(act_age)}s browse_age={int(brw_age)}s"]
+    try: _, lines, text = ocr_page()
+    except Exception as e:
+        alert("log_stale", 3, found, actions, f"ocr fail {e}", escalate=note_result("log_stale", False)); return False
+    page = classify(text); actions.append(f"page={page}")
+    if page == "payment":
+        ok = handle_payment(found, lines, text)
+        alert("log_stale", 3, found, actions, f"via payment handler ok={ok}"); return ok
+    if page == "unknown":
+        ok = handle_stuck(found, text)
+        alert("log_stale", 3, found, actions, f"via stuck handler ok={ok}"); return ok
+    # normal page but program dead: restart owner, verify log advances
+    today = f"{datetime.datetime.now():%Y%m%d}"
+    before = log_age(f"browse-{today}.jsonl") if (os.path.exists(os.path.join(STATE_DIR, "stop")) and not stop_is_stale()) else log_age(f"actions-{today}.jsonl")
+    resume_task(actions)
+    ok = False
+    for _ in range(9):
+        time.sleep(5)
+        age = log_age(f"actions-{today}.jsonl") if not os.path.exists(os.path.join(STATE_DIR, "stop")) else log_age(f"browse-{today}.jsonl")
+        if age < before: ok = True; break
+    alert("log_stale", 3, found, actions, f"log_advancing={ok}", escalate=note_result("log_stale", ok))
+    return ok
+_last_sig = None; _sig_since = 0; _pending_after_guard = None
+def _with_maintenance_lock(fn, *args):
+    """操作手机前拿维护锁: 守房/临近开奖不抢, 拿不到只记录不碰手机。"""
+    if DeviceLock is None:
+        return fn(*args)
+    lk = DeviceLock("watchdog", maintenance=True)
+    ok, reason = lk.acquire(wait_s=0)
+    if not ok:
+        clog("maintenance_lock_denied", reason); return False
+    try:
+        return fn(*args)
+    finally:
+        lk.release()
+def maintenance_lock_active(lk, now=None):
+    """维护/查通知等他人持锁且心跳新鲜(或未过维护期限): runner拉起也拿不到锁。
+    2026-12-15 14:54-15:01 qier-stderr维护持锁期间看门狗反复resume
+    FudaiRunner空转失败并误报no_maintenance_lock; 应等锁释放后下一轮巡检再拉起。
+    持锁进程已死或心跳过期且过维护期限 -> False, 走正常拉起+告警路径。"""
+    if not lk or lk.get("owner") in (None, "runner", "watchdog"):
+        return False
+    now = now or time.time()
+    # 2026-12-17 04:48: cloud maintenance owner holds lock with pid=0 (no Windows pid);
+    # pid_alive(0)=False made watchdog clear its stop and resume runner mid-maintenance.
+    # pid<=0 = cloud holder: judge by heartbeat/lease. Dead local pid still resumes at once.
+    try:
+        _cloud = int(lk.get("pid") or 0) <= 0
+    except Exception:
+        _cloud = True
+    if not _cloud and not pid_alive(lk.get("pid")):
+        return False
+    try:
+        hb_age = now - float(lk.get("heartbeat_at") or 0)
+    except Exception:
+        hb_age = 1e9
+    if hb_age <= 20:
+        return True
+    try:
+        deadline = float(lk.get("maintenance_deadline") or 0)
+    except Exception:
+        deadline = 0
+    if _cloud:
+        try:
+            lease = float(lk.get("lease_expiry") or 0)
+        except Exception:
+            lease = 0
+        return bool((lease and now <= lease) or (not lease and deadline and now <= deadline and hb_age <= 90))
+    return bool(deadline and now <= deadline)
+def resume_dead_runner(found, act_age, brw_age, wait_cap_s=200):
+    """runner进程已死时直接拉起: 不拿维护锁、不碰手机。
+    2026-12-15 10:35实测: 队列临近开奖时维护锁被拒, 死掉的runner没人拉起,
+    队列轮次过期。拉起runner正是救队列, 不能被守房/临近开奖保护挡住;
+    守房中(page_review已提前返回)不走这里。返回True=已处理。"""
+    if organize_blocks_resume():
+        clog("organize_window_no_resume", "整理阶段runner停抽待命/未运行属正常, 不拉起抽奖, 恢复时间后自动恢复")
+        return True
+    try:
+        lk = read_lock() if DeviceLock is not None else None
+    except Exception:
+        lk = None
+    if lk and lk.get("owner") == "runner" and pid_alive(lk.get("pid")):
+        return False  # runner还活着只是日志停更, 走原维护锁路径读屏处理
+    if maintenance_lock_active(lk):
+        # 维护持锁期间不拉起(拉起也拿不到设备锁只会空转误报), 等锁释放后立刻拉起,
+        # 不等下一轮30秒巡检; 最多等200秒防维护锁死不放把看门狗拖死。
+        clog("maintenance_lock_active_skip_resume",
+             f"owner={lk.get('owner')} pid={lk.get('pid')} actions_age={int(act_age)}s; wait lock release then resume immediately")
+        waited = 0
+        while waited < wait_cap_s:
+            time.sleep(5); waited += 5
+            try:
+                lk = read_lock() if DeviceLock is not None else None
+            except Exception:
+                lk = None
+            if not maintenance_lock_active(lk):
+                break
+        if maintenance_lock_active(lk):
+            clog("maintenance_lock_still_active_skip_resume",
+                 f"owner={lk.get('owner')} pid={lk.get('pid')} waited={waited}s; resume next review")
+            return True
+        clog("maintenance_lock_released_resume_now", f"waited={waited}s; resume runner now")
+        if lk and lk.get("owner") == "runner" and pid_alive(lk.get("pid")):
+            return False  # 等待期间runner已被人拉起, 不重复拉
+    actions = [f"actions_age={int(act_age)}s browse_age={int(brw_age)}s",
+               "runner_dead_resume_no_maintenance_lock"]
+    today = f"{datetime.datetime.now():%Y%m%d}"
+    stop = os.path.exists(os.path.join(STATE_DIR, "stop")) and not stop_is_stale()
+    before = log_age(f"browse-{today}.jsonl") if stop else log_age(f"actions-{today}.jsonl")
+    resume_task(actions)
+    ok = False
+    for _ in range(9):
+        time.sleep(5)
+        age = log_age(f"browse-{today}.jsonl") if os.path.exists(os.path.join(STATE_DIR, "stop")) else log_age(f"actions-{today}.jsonl")
+        if age < before: ok = True; break
+    alert("log_stale", 3, found, actions, f"log_advancing={ok}", escalate=note_result("log_stale", ok))
+    return True
+_last_rate_check = [0]
+def failure_rate_check(now=None):
+    """失败率阈值告警(2026-12-18): 近1小时确认失败率>50%且样本>=6, 或退房强停>=3次,
+    记录+告警报人; 降级=核验失败不重复点/状态不明守房(现行), 不自动改参数。
+    日志停>3分钟自动重启验证由page_review act_age>120既有路径负责。"""
+    now = now or time.time()
+    if now - _last_rate_check[0] < 600:
+        return None
+    _last_rate_check[0] = now
+    today = f"{datetime.datetime.now():%Y%m%d}"
+    path = os.path.join(LOG_DIR, f"actions-{today}.jsonl")
+    ok = bad = forcestop = 0
+    try:
+        for line in open(path, encoding="utf-8"):
+            try:
+                r = json.loads(line)
+                ts = datetime.datetime.fromisoformat(r.get("ts_end", "")).timestamp()
+            except Exception:
+                continue
+            if now - ts > 3600:
+                continue
+            res = str(r.get("result", ""))
+            if r.get("action") == "确认" and "参加成功" in res: ok += 1
+            if r.get("action") == "确认" and "未确认" in res: bad += 1
+            if "强停" in res and r.get("action") in ("退房", "通道断恢复"): forcestop += 1
+    except Exception:
+        return None
+    total = ok + bad
+    if (total >= 6 and bad / total > 0.5) or forcestop >= 3:
+        alert("failure_rate", 3, iso(), [f"confirm_ok={ok} confirm_bad={bad} forcestop_1h={forcestop}"],
+              "记录+降级核验不重复点, 报人确认", escalate=True)
+        return {"ok": ok, "bad": bad, "forcestop": forcestop}
+    return {"ok": ok, "bad": bad, "forcestop": forcestop}
+
+def page_review():
+    global _last_sig, _sig_since, _pending_after_guard
+    today = f"{datetime.datetime.now():%Y%m%d}"
+    act_age = log_age(f"actions-{today}.jsonl"); brw_age = log_age(f"browse-{today}.jsonl")
+    if in_gap_window() and not guarding() and not _pj_future():
+        # 中间时段华为runner待命+每半小时刷视频, 日志间隔长属正常不读屏不告警;
+        # runner真死了才拉起(拉起后仍是中间时段待命不抽)
+        try:
+            lk = read_lock() if DeviceLock is not None else None
+        except Exception:
+            lk = None
+        if act_age > 180 and not (lk and lk.get("owner") == "runner" and pid_alive(lk.get("pid"))):
+            resume_dead_runner(iso(), act_age, brw_age)
+        return
+    if not in_active_window(browse_age_s=brw_age, guard=guarding()):
+        return  # off-hours: no alerts, do not touch phone
+    guard = guarding(); runner_active = act_age < 90
+    try: failure_rate_check()
+    except Exception: pass
+    if act_age > 120 and brw_age > 120 and not guard:
+        # 程序已停: 先拉起, 不让读屏失败/维护锁挡住拉起(08:59停8分43秒;
+        # 2026-12-15 10:35队列临近开奖维护锁被拒, 死runner无人拉起)
+        if not resume_dead_runner(iso(), act_age, brw_age):
+            _with_maintenance_lock(handle_log_stale, iso(), act_age, brw_age)
+        _last_sig = None; _sig_since = time.time(); return
+    try: _, lines, text = ocr_page()
+    except Exception as e: clog("page_review_ocr_fail", str(e)); return
+    page = classify(text); sig = page_sig(text); now = time.time()
+    if sig != _last_sig: _last_sig = sig; _sig_since = now
+    same_s = now - _sig_since; found = iso()
+    if guard:
+        if page == "payment" or same_s > 180:
+            _pending_after_guard = (page, text[:150])
+            clog("guard_anomaly_record_only", f"page={page} same={int(same_s)}s; handle after draw")
+        return
+    if _pending_after_guard:
+        clog("guard_anomaly_now_handling", str(_pending_after_guard)); _pending_after_guard = None
+    if page == "payment" and not runner_active:
+        _with_maintenance_lock(handle_payment, found, lines, text); _last_sig = None; _sig_since = now; return
+    if page == "payment" and runner_active:
+        clog("payment_page_runner_active", "runner owns screen; recheck next review"); return
+    # 停更判定120秒(2026-12-14 12:25: 旧180秒+60秒巡检, 发现时已停238秒两轮过期;
+    # 守房由guarding()提前返回保护, 非守房正常动作间隔<60秒)
+    if act_age > 120 and brw_age > 120:
+        if not resume_dead_runner(found, act_age, brw_age):
+            _with_maintenance_lock(handle_log_stale, found, act_age, brw_age)
+        _last_sig = None; _sig_since = now; return
+    if same_s > 180 and page not in ("feed",) and not runner_active:
+        _with_maintenance_lock(handle_stuck, found, text); _last_sig = None; _sig_since = now; return
+if __name__ == "__main__":
+    last = None; fails = 0; heals = 0; last_review = 0
+    clog("watchdog_start", f"pid={os.getpid()} {VERSION} graded L1payment L2stuck L3logstale L4channel L5guard-record review=60s")
+    while True:
+        ok_adb, ok_bridge, detail = probe(); state = (ok_adb, ok_bridge)
+        if state != last:
+            clog("probe_state", f"adb={ok_adb} bridge={ok_bridge} {detail}"); last = state
+        if ok_adb and ok_bridge:
+            fails = 0; heals = 0
+            if time.time() - last_review >= 30:
+                last_review = time.time()
+                try: page_review()
+                except Exception as e: clog("page_review_err", str(e))
+        else:
+            # 通道探活失败时page_review不跑, 停更拉起不能被通道故障挡住
+            _t = f"{datetime.datetime.now():%Y%m%d}"
+            if log_age(f"actions-{_t}.jsonl") > 180 and not guarding():
+                # 走resume_dead_runner统一入口: 维护持锁时等释放再拉, 不许探活失败分支绕锁反复拉起
+                resume_dead_runner(iso(), log_age(f"actions-{_t}.jsonl"), log_age(f"browse-{_t}.jsonl"))
+                clog("stale_resume_probe_fail", "probe fail + log stale>180, via resume_dead_runner")
+            fails += 1
+            _today = f"{datetime.datetime.now():%Y%m%d}"
+            if fails >= 2 and not in_active_window(browse_age_s=log_age(f"browse-{_today}.jsonl"), guard=guarding()):
+                clog("channel_offhours_no_heal", f"adb={ok_adb} bridge={ok_bridge}; off-hours, heal deferred to active window")
+                fails = 0
+            elif fails >= 2 and DeviceLock is not None and maintenance_lock_active(read_lock()):
+                clog("maintenance_lock_active_skip_heal", f"adb={ok_adb} bridge={ok_bridge}; maintenance owner operating, heal deferred")
+                fails = 0
+            elif fails >= 2 and guarding():
+                clog("heal_deferred_guarding", f"adb={ok_adb} bridge={ok_bridge}; 守房中不重启通道, 开奖后再修")
+                fails = 0
+            elif fails >= 2:
+                heals += 1
+                try: heal_channel(ok_adb, ok_bridge, attempt=heal_attempt_for(heals))
+                except Exception as e: clog("heal_err", str(e))
+                fails = 0; last = None
+        time.sleep(30)
