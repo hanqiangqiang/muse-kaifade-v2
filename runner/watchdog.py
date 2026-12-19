@@ -13,14 +13,14 @@ Every incident: alerts-YYYYMMDD.jsonl {found_ts, kind, level, actions, verify, e
 Never tap pay/confirm-payment. Never interrupt guarding （守房等开奖）.
 """
 import json, time, os, subprocess, urllib.request, re, datetime, hashlib
-ROOT = r"C:\fudai-xiaomi"; LOG_DIR = os.path.join(ROOT, "logs"); RUNNER_DIR = os.path.join(ROOT, "runner")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); LOG_DIR = os.path.join(ROOT, "logs"); RUNNER_DIR = os.path.join(ROOT, "runner")
 STATE_DIR = os.path.join(ROOT, "state")
 os.makedirs(LOG_DIR, exist_ok=True); os.makedirs(STATE_DIR, exist_ok=True)
 PAY_KEYS = ["立即支付", "放弃支付", "继续支付", "实付", "收银台", "确认付款",
             "找亲友帮忙付", "立即抢购", "确定放弃最佳优惠"]
 ABANDON_KEYS = ["放弃支付", "确定放弃", "放弃优惠"]
 PKG = "com.ss.android.ugc.aweme"
-VERSION = "graded-v13-xiaomi-quiet-reconnect-20261219"
+VERSION = "shared-v1-20261219"
 import sys as _sys; _sys.path.insert(0, RUNNER_DIR)
 try:
     from device_lock import DeviceLock, read_lock, guard_block, pid_alive
@@ -60,7 +60,7 @@ def _pj_future():
     except Exception:
         return False
 def organize_blocks_resume():
-    return (in_organize_window() or in_gap_window()) and not guarding() and not _pj_future()
+    return (in_organize_window() or (in_gap_window() and not cfg().get("gap_browse"))) and not guarding() and not _pj_future()
 def in_active_window(now=None, browse_age_s=None, guard=False):
     """Active = golden drawing window (08:00-15:00, 20:00-01:30),
     browse session (browse log advanced within 10 min), or guarding a
@@ -78,7 +78,13 @@ def iso(): return datetime.datetime.now().astimezone().isoformat(timespec="secon
 def clog(event, detail):
     with open(os.path.join(LOG_DIR, f"channel-{datetime.datetime.now():%Y%m%d}.jsonl"), "a", encoding="utf-8") as f:
         f.write(json.dumps({"ts": iso(), "event": event, "detail": str(detail)[:500], "src": "watchdog"}, ensure_ascii=False) + "\n")
+_last_alert = {}
 def alert(kind, level, found_ts, actions, verify, escalate=False):
+    _k = (kind, str(verify)[:80])
+    if not escalate and time.time() - _last_alert.get(_k, 0) < 600:
+        clog("alert_dedup", f"{kind} {verify} 10分钟内同因去重不重复告警")
+        return None
+    _last_alert[_k] = time.time()
     row = {"ts": iso(), "found_ts": found_ts, "kind": kind, "level": level,
            "actions": actions, "verify": verify, "escalate": escalate, "src": "watchdog"}
     with open(os.path.join(LOG_DIR, f"alerts-{datetime.datetime.now():%Y%m%d}.jsonl"), "a", encoding="utf-8") as f:
@@ -89,13 +95,13 @@ def alert(kind, level, found_ts, actions, verify, escalate=False):
             json.dump(row, f, ensure_ascii=False)
     return row
 def cfg():
-    c = {"device": "192.168.31.200:5555", "bridge": "http://127.0.0.1:8766"}
+    c = {"device": "", "bridge": ""}
     try: c.update(json.load(open(os.path.join(RUNNER_DIR, "config.json"), encoding="utf-8")))
     except Exception: pass
     return c
 def token():
     try:
-        s = open(r"C:\fudai-xiaomi\bridge\start-bridge.ps1", encoding="utf-8", errors="ignore").read()
+        s = open(cfg().get("bridge_token_script") or os.path.join(ROOT, "bridge", "start-bridge.ps1"), encoding="utf-8", errors="ignore").read()
         m = re.search(r"BRIDGE_TOKEN\s*=\s*'([^']+)'", s)
         return m.group(1) if m else ""
     except Exception: return ""
@@ -105,6 +111,12 @@ def req(path, data=None, timeout=40):
         headers={"X-Token": token(), "Content-Type": "application/json"})
     with urllib.request.urlopen(r, timeout=timeout) as f:
         b = f.read(); return json.loads(b) if b[:1] == b"{" else b
+def req_safe(path, data=None, timeout=40):
+    try:
+        return req(path, data, timeout=timeout)
+    except Exception as e:
+        clog("action_fail", f"{path} {e}")
+        return {"ok": False, "err": str(e)}
 def adb(*args, timeout=15):
     try:
         r = subprocess.run(["adb", "-s", cfg()["device"]] + list(args), capture_output=True, timeout=timeout)
@@ -162,7 +174,7 @@ def heal_channel(ok_adb, ok_bridge, attempt):
         except Exception as e:
             actions.append(f"adb reconnect err:{e}")
     if not ok_bridge:
-        r = subprocess.run(["schtasks", "/run", "/tn", "FudaiXiaomiBridge"], capture_output=True, timeout=20)
+        r = subprocess.run(["schtasks", "/run", "/tn", cfg().get("bridge_task", "FudaiBridge")], capture_output=True, timeout=20)
         actions.append("FudaiBridge task run")
         time.sleep(5)
     a, b, _ = probe()
@@ -186,10 +198,10 @@ def quiet_reconnect(ok_adb, ok_bridge):
             actions.append(f"adb reconnect err:{e}")
     if not ok_bridge:
         try:
-            subprocess.run(["schtasks", "/run", "/tn", "FudaiXiaomiBridge"], capture_output=True, timeout=20)
-            actions.append("FudaiXiaomiBridge task run")
+            subprocess.run(["schtasks", "/run", "/tn", cfg().get("bridge_task", "FudaiBridge")], capture_output=True, timeout=20)
+            actions.append("bridge task run")
         except Exception as e:
-            actions.append(f"FudaiXiaomiBridge task err:{e}")
+            actions.append(f"bridge task err:{e}")
     clog("channel_quiet_reconnect", f"not drawing, quiet probe only actions={actions}")
     return actions
 def log_age(name):
@@ -239,7 +251,9 @@ def stop_is_stale():
         pass
     return os.path.exists(os.path.join(STATE_DIR, "stop")) and browse_task_disabled()
 def adb_device_ok():
-    """拉起前四条件全查(家里WiFi+充电+没人用+adb连通), 与runner共用判定。"""
+    """拉起前四条件全查(仅four_conditions设备), 与runner共用判定。"""
+    if not cfg().get("four_conditions"):
+        return True
     if display_profile is None:
         clog("xiaomi_gate", "display_profile模块缺失不启动"); return False
     try:
@@ -262,7 +276,7 @@ def maybe_restore_original():
     - 条件失效或stop停抽: 恢复原版1080x2400/密度440/120Hz/动画1.0并读回核对;
       手机连不上时把待恢复落盘, 连上后下一轮巡检补恢复, 不假装已恢复
     """
-    if display_profile is None or guarding():
+    if not cfg().get("display_profile") or display_profile is None or guarding():
         return
     try:
         lk = read_lock() if DeviceLock is not None else None
@@ -319,10 +333,10 @@ def resume_task(actions):
             except OSError: pass
         actions.append("stale_stop_cleared_browse_disabled")
     if os.path.exists(os.path.join(STATE_DIR, "stop")):
-        r = subprocess.run(["schtasks", "/run", "/tn", "FudaiBrowse"], capture_output=True, timeout=20)
+        r = subprocess.run(["schtasks", "/run", "/tn", cfg().get("browse_task") or "FudaiBrowse"], capture_output=True, timeout=20)
         actions.append("resume FudaiBrowse")
     else:
-        r = subprocess.run(["schtasks", "/run", "/tn", "FudaiXiaomiRunner"], capture_output=True, timeout=20)
+        r = subprocess.run(["schtasks", "/run", "/tn", cfg().get("runner_task", "FudaiRunner")], capture_output=True, timeout=20)
         actions.append("resume FudaiRunner")
     return True
 def goto_target(actions):
@@ -335,9 +349,9 @@ def goto_target(actions):
         tapped = False
         for l in lines:
             if l["text"].strip() == "首页" and l["y"] > 1300:
-                req("/tap", {"x": int(l["x"]), "y": int(l["y"])}); actions.append("tap 首页"); tapped = True; break
+                req_safe("/tap", {"x": int(l["x"]), "y": int(l["y"])}); actions.append("tap 首页"); tapped = True; break
         if not tapped:
-            req("/key", {"code": 4}); actions.append("back key")
+            req_safe("/key", {"code": 4}); actions.append("back key")
         time.sleep(2)
     try: return classify(ocr_page()[2])
     except Exception: return "unknown"
@@ -347,10 +361,10 @@ def handle_payment(found, lines, text):
         tapped = False
         for l in lines:
             if any(k in l["text"] for k in ABANDON_KEYS):
-                req("/tap", {"x": int(l["x"]), "y": int(l["y"])})
+                req_safe("/tap", {"x": int(l["x"]), "y": int(l["y"])})
                 actions.append(f"tap {l['text']} @{l['x']},{l['y']}"); tapped = True; break
         if not tapped:
-            req("/key", {"code": 4}); actions.append("back key (no abandon btn)")
+            req_safe("/key", {"code": 4}); actions.append("back key (no abandon btn)")
         time.sleep(2)
         try: _, lines, text = ocr_page()
         except Exception as e: actions.append(f"verify ocr fail {e}"); break
@@ -362,7 +376,7 @@ def handle_payment(found, lines, text):
           escalate=note_result("payment_page", ok))
     return ok
 def handle_stuck(found, text):
-    actions = ["back key"]; req("/key", {"code": 4}); time.sleep(2)
+    actions = ["back key"]; req_safe("/key", {"code": 4}); time.sleep(2)
     try: page = classify(ocr_page()[2])
     except Exception: page = "unknown"
     if page not in ("feed", "live"):
@@ -535,6 +549,15 @@ def page_review():
     global _last_sig, _sig_since, _pending_after_guard
     today = f"{datetime.datetime.now():%Y%m%d}"
     act_age = log_age(f"actions-{today}.jsonl"); brw_age = log_age(f"browse-{today}.jsonl")
+    if in_gap_window() and not guarding() and not _pj_future():
+        # 中间/待命时段runner待命(+刷视频设备), 日志间隔长正常不读屏不告警; 真死了才拉起待命
+        try:
+            lk = read_lock() if DeviceLock is not None else None
+        except Exception:
+            lk = None
+        if act_age > 180 and not (lk and lk.get("owner") == "runner" and pid_alive(lk.get("pid"), lk.get("started_at"))):
+            resume_dead_runner(iso(), act_age, brw_age)
+        return
     if not in_active_window(browse_age_s=brw_age, guard=guarding()):
         return  # off-hours: no alerts, do not touch phone
     guard = guarding(); runner_active = act_age < 90
@@ -607,7 +630,7 @@ if __name__ == "__main__":
             elif fails >= 2 and guarding():
                 clog("heal_deferred_guarding", f"adb={ok_adb} bridge={ok_bridge}; 守房中不重启通道, 开奖后再修")
                 fails = 0
-            elif fails >= 2 and not _drawing:
+            elif fails >= 2 and not _drawing and cfg().get("four_conditions"):
                 # 没在抽=正常归还/等四条件, 安静重连等插电, 不告警不kill-server
                 try: quiet_reconnect(ok_adb, ok_bridge)
                 except Exception as e: clog("quiet_reconnect_err", str(e))

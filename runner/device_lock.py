@@ -12,7 +12,7 @@
 """
 import json, os, subprocess, time, uuid
 
-ROOT = r"C:\fudai-xiaomi"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATE_DIR = os.path.join(ROOT, "state")
 LOCK_PATH = os.path.join(STATE_DIR, "device_lock.json")
 STATUS_PATH = os.path.join(STATE_DIR, "status-now.json")

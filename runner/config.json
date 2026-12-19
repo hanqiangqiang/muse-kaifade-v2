@@ -53,5 +53,48 @@
  "organize_start": "03:00",
  "organize_end": "08:00",
  "gap_start": "15:00",
- "gap_end": "20:00"
+ "gap_end": "20:00",
+ "device_id": "xiaomi",
+ "bridge_token_script": "C:\\fudai-xiaomi\\bridge\\start-bridge.ps1",
+ "low_value_gate": true,
+ "four_conditions": true,
+ "display_profile": true,
+ "gap_browse": false,
+ "prefer_peer": true,
+ "bridge_task": "FudaiXiaomiBridge",
+ "runner_task": "FudaiXiaomiRunner",
+ "geometry": {
+  "live_title_y": 200,
+  "live_tab_y": 280,
+  "live_tab2_y": [
+   300,
+   520
+  ],
+  "room_min_y": 560,
+  "exit_xy": [
+   677,
+   168
+  ],
+  "icon_y": [
+   280,
+   380
+  ],
+  "icon_fallback_xy": [
+   60,
+   300
+  ],
+  "popup_unresponsive_xy": [
+   247,
+   1328
+  ],
+  "popup_coupon_xy": [
+   360,
+   1199
+  ],
+  "popup_result_xy": [
+   360,
+   1150
+  ]
+ },
+ "browse_task": ""
 }
