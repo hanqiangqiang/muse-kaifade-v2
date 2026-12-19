@@ -33,7 +33,7 @@ def load_config():
            "return_lead_s": 300, "join_at_s": 180, "icon_wait_s": 30, "all_prizes": False,
            "icon_wait_ordinary_s": 30, "icon_wait_focus_s": 32, "icon_wait_trio_s": 42, "icon_wait_extend_s": 0,
            "organize_start": "03:00", "organize_end": "08:00",
-           "gap_start": "15:00", "gap_end": "20:00",
+           "gap_start": "15:00", "gap_end": "20:00", "night_gap_start": "01:30", "night_gap_end": "03:00",
            "a_rooms": ["刘媛媛", "遥发服装", "国岳", "潮爸老刘", "马帅归来", "野区灌注上", "Gik",
                        "陈伯", "旭旭宝宝", "陈泽", "四火姐姐", "孙坚", "富牛牛", "董先生",
                        "小小101", "贾乃亮", "巴图", "彩虹夫妇", "郭小胖", "陈三废", "朱瓜瓜",
@@ -77,14 +77,22 @@ def organize_gate(dt=None, cfg=None, guard=None, pj=None, now_epoch=None):
     return "organize_wait"
 
 # --- 2026-12-19用户15:32: 两个黄金时段中间15:00-20:00不抽, 心跳关闭, 华为每半小时刷3个短视频看评论 ---
-def in_gap_window(dt=None, cfg=None):
-    cfg = CFG if cfg is None else cfg
-    start = _hhmm_min(cfg.get("gap_start", "15:00"), 900)
-    end = _hhmm_min(cfg.get("gap_end", "20:00"), 1200)
+def _in_window(cur, start, end):
     if start == end:
         return False
-    dt = dt or now_dt(); cur = dt.hour * 60 + dt.minute
     return start <= cur < end if start < end else (cur >= start or cur < end)
+def in_gap_window(dt=None, cfg=None):
+    # 停抽待命窗: 中间15:00-20:00 + 2026-12-19用户定01:30-03:00不抽待命到03:00整理
+    cfg = CFG if cfg is None else cfg
+    dt = dt or now_dt(); cur = dt.hour * 60 + dt.minute
+    return (_in_window(cur, _hhmm_min(cfg.get("gap_start", "15:00"), 900), _hhmm_min(cfg.get("gap_end", "20:00"), 1200))
+            or _in_window(cur, _hhmm_min(cfg.get("night_gap_start", "01:30"), 90), _hhmm_min(cfg.get("night_gap_end", "03:00"), 180)))
+def gap_label(dt=None, cfg=None):
+    cfg = CFG if cfg is None else cfg
+    dt = dt or now_dt(); cur = dt.hour * 60 + dt.minute
+    if _in_window(cur, _hhmm_min(cfg.get("night_gap_start", "01:30"), 90), _hhmm_min(cfg.get("night_gap_end", "03:00"), 180)):
+        return f"{cfg.get('night_gap_start', '01:30')}-{cfg.get('night_gap_end', '03:00')}"
+    return f"{cfg.get('gap_start', '15:00')}-{cfg.get('gap_end', '20:00')}"
 def gap_gate(dt=None, cfg=None, guard=None, pj=None, now_epoch=None):
     """allow=可抽; guard_finish=中间时段只守15:00前已参加/可能已参加到开奖不退, 不参加新轮;
     gap_wait=中间时段不巡房/不参加/不返房, 华为每半小时刷3个短视频, 20:00自动恢复。"""
@@ -2787,6 +2795,7 @@ def main():
             CFG = load_config()
             _og = organize_gate(guard=GUARD, pj=load_possibly_joined())
             if _og == "organize_wait":
+                _gap_waiting = False
                 if not _organize_waiting:
                     _organize_waiting = True
                     alog("整理阶段", "停抽待命", f"{CFG.get('organize_start', '03:00')}-{CFG.get('organize_end', '08:00')}不巡房/不参加新轮/不返房/不刷视频, 已参加守房收尾不受影响, {CFG.get('organize_end', '08:00')}自动恢复")
@@ -2799,7 +2808,7 @@ def main():
             if _gg == "gap_wait":
                 if not _gap_waiting:
                     _gap_waiting = True
-                    alog("中间时段", "停抽待命", f"{CFG.get('gap_start', '15:00')}-{CFG.get('gap_end', '20:00')}两个黄金时段中间不巡房/不参加新轮/不返房, 已参加守房收尾不受影响, 华为每半小时刷3个短视频看评论, {CFG.get('gap_end', '20:00')}自动恢复抽奖")
+                    alog("中间时段", "停抽待命", f"{gap_label()}停抽待命不巡房/不参加新轮/不返房, 已参加守房收尾不受影响, 华为每半小时刷3个短视频看评论")
                     if COORD_ID == "xiaomi":
                         try: restore_original("中间时段不抽")
                         except Exception: pass
@@ -2807,7 +2816,7 @@ def main():
                             DEVICE_LOCK.release()
                 queue[:] = [q for q in queue if q["draw"] > time.time() + 20]
                 save_queue(); coord_publish("中间时段停抽待命")
-                write_status("主页推荐" if COORD_ID == "huawei" else "列表页", "中间时段停抽待命", f"{CFG.get('gap_start', '15:00')}-{CFG.get('gap_end', '20:00')}不抽, {CFG.get('gap_end', '20:00')}恢复")
+                write_status("主页推荐" if COORD_ID == "huawei" else "列表页", "中间时段停抽待命", f"{gap_label()}不抽待命")
                 if COORD_ID == "huawei" and gap_browse_due(load_gap_browse_state()):
                     _slot = gap_browse_slot(); _st = load_gap_browse_state()
                     _n = browse_gap_three()
