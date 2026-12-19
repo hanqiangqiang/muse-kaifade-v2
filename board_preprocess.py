@@ -378,6 +378,128 @@ def prize_situation(now_dt, clean_room_fn):
             "period_end": p_end.isoformat(timespec="seconds"),
             "generated_at": now_dt.isoformat(timespec="seconds"), "items": items}
 
+# 现在能抽的直播间(2026-12-19用户): 上一轮巡房到现在确认还在播、奖品在抽的
+# 范围(手机/iPad/平板/MacBook)、不在本时段跳过名单。只列最近30分钟确认过
+# 的, 超过30分钟没再确认不列, 不假装还可用; 不抽产品/无图标/没读清不列。
+_VALID_PRIZE_RE = re.compile(
+    r"iPhone|苹果\s*(?:\d|Duo|Air)|MacBook|iPad|平板|红米|Redmi|"
+    r"(?:小米|华为|荣耀|OPPO|vivo|三星|Samsung|一加|OnePlus|真我|realme)\s*[A-Za-z0-9]|"
+    r"会员红包|手机(?!壳)", re.I)
+_VALID_NON_TARGET_RE = re.compile(
+    r"电动自行车|电瓶车|自行车|Osmo|大疆|相机|拍立得|洗衣|手机壳|保护壳|耳机|手环|手表", re.I)
+
+def _valid_room_disp(clean_room_fn, room):
+    disp = clean_room_fn(room) or str(room or "房间没读清")
+    disp = re.sub(r"(\d{1,2}月\d{1,2}日?.*|\d{1,2}日.*|（.*|\(\d.*|\d{1,2}号.*)$", "",
+                  re.sub(r"^@", "", str(disp))).strip(" .。·）)（(")
+    return disp or str(room or "房间没读清")
+
+def _valid_prize_ok(prize):
+    t = str(prize or "").strip()
+    if not t or _VALID_NON_TARGET_RE.search(t):
+        return False
+    return bool(_VALID_PRIZE_RE.search(t))
+
+def valid_rooms(now_dt, clean_room_fn, clean_prize_fn=None):
+    """双台 room_state + queue 合并去重。证据取最新一条定奖品与最后看到;
+    队列里有未来开奖才写下一轮, 没有不推算。本时段跳过房整间排除。"""
+    now_ts = now_dt.timestamp()
+    window = 30 * 60
+    rooms = {}
+    skip_rooms = set()
+    read_any = False
+
+    def note(disp, raw_room, prize, seen_ts, key, label, draw_ts=None):
+        # 队列未来开奖轮是已知能抽, 发现超30分钟也保留但最后看到如实写 found_at
+        if not disp or not seen_ts or seen_ts > now_ts + 120:
+            return
+        if seen_ts < now_ts - window and not (draw_ts and draw_ts > now_ts):
+            return
+        cur = rooms.setdefault(disp, {"room": raw_room, "room_display": disp,
+                                      "prize": None, "seen_ts": 0,
+                                      "devices": {}, "next_draw_ts": None,
+                                      "draw_prize": None})
+        cur["devices"][key] = label
+        if seen_ts >= cur["seen_ts"]:
+            cur["seen_ts"] = seen_ts
+            cur["room"] = raw_room
+            cur["prize"] = prize
+        if draw_ts and draw_ts > now_ts - 30:
+            if cur["next_draw_ts"] is None or draw_ts < cur["next_draw_ts"]:
+                cur["next_draw_ts"] = draw_ts
+                cur["draw_prize"] = prize
+
+    for key, label, root in DEVICES:
+        if key == "iphone":
+            continue
+        try:
+            with open(os.path.join(root, "state", "room_state.json"), encoding="utf-8") as f:
+                states = json.load(f)
+        except Exception:
+            states = None
+        if isinstance(states, dict):
+            read_any = True
+            for st in states.values():
+                if not isinstance(st, dict):
+                    continue
+                disp = _valid_room_disp(clean_room_fn, st.get("name"))
+                if (st.get("period_skip_until") or 0) > now_ts:
+                    skip_rooms.add(disp)
+                    continue
+                prize = st.get("last_prize_type")
+                if not _valid_prize_ok(prize):
+                    continue
+                seen = st.get("prize_seen_at") or st.get("last_target_at")
+                if not seen and not st.get("consecutive_no_icon"):
+                    seen = st.get("last_visit")
+                note(disp, st.get("name"), str(prize).strip(), seen, key, label)
+        try:
+            with open(os.path.join(root, "state", "queue.json"), encoding="utf-8") as f:
+                queue = json.load(f)
+        except Exception:
+            queue = None
+        if isinstance(queue, list):
+            read_any = True
+            for q in queue:
+                if not isinstance(q, dict) or not _valid_prize_ok(q.get("prize")):
+                    continue
+                if q.get("followed_known") is False:
+                    continue
+                draw_ts = q.get("draw")
+                found = parse_iso(q.get("found_at"))
+                seen = found.timestamp() if found else None
+                disp = _valid_room_disp(clean_room_fn, q.get("room"))
+                note(disp, q.get("room"), str(q.get("prize")).strip(),
+                     seen, key, label, draw_ts=draw_ts)
+    items = []
+    for disp, cur in rooms.items():
+        if disp in skip_rooms or not _valid_prize_ok(cur["prize"]):
+            continue
+        prize_disp = clean_prize_fn(cur["prize"]) if clean_prize_fn else cur["prize"]
+        if not prize_disp or prize_disp == "奖品没读清":
+            prize_disp = cur["prize"]
+        items.append({
+            "room": cur["room"], "room_display": disp,
+            "prize": cur["prize"], "prize_display": prize_disp,
+            "last_seen_at": datetime.datetime.fromtimestamp(
+                cur["seen_ts"], TZ).isoformat(timespec="seconds"),
+            "devices": sorted(cur["devices"].keys()),
+            "device_labels": [cur["devices"][k] for k in sorted(cur["devices"].keys())],
+            "next_draw_at": (datetime.datetime.fromtimestamp(
+                cur["next_draw_ts"], TZ).isoformat(timespec="seconds")
+                if cur["next_draw_ts"] else None),
+        })
+    items.sort(key=lambda x: (0, x["next_draw_at"]) if x["next_draw_at"]
+               else (1, ""))
+    # 无开奖时间的按最后看到新旧排在有开奖的之后
+    with_draw = [x for x in items if x["next_draw_at"]]
+    without = sorted([x for x in items if not x["next_draw_at"]],
+                     key=lambda x: x["last_seen_at"], reverse=True)
+    items = (with_draw + without)[:12]
+    return {"available": read_any, "window_minutes": 30,
+            "generated_at": now_dt.isoformat(timespec="seconds"),
+            "items": items}
+
 def build(today):
     suggestions = {}
     sug = load_json(SUGGEST)
@@ -439,6 +561,9 @@ def build(today):
             "date": today, "devices": devices,
             "prize_situation": prize_situation(
                 now(), lambda r: clean_room(r, suggestions)),
+            "valid_rooms": valid_rooms(
+                now(), lambda r: clean_room(r, suggestions),
+                lambda p: clean_prize(p, suggestions)),
             "qwen_suggestions_used": len(suggestions)}
 
 
