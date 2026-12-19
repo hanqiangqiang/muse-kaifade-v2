@@ -364,6 +364,7 @@ def prize_situation(now_dt, clean_room_fn):
             if not ts_dt or not (p_start <= ts_dt < p_end):
                 continue
             room_disp = clean_room_fn(ev.get("room")) or str(ev.get("room") or "房间没读清")
+            room_disp = re.sub(r"(月\d{1,2}日.*|\d{1,2}日.*|（\d.*)$", "", re.sub(r"^@", "", room_disp)) or room_disp
             item = {"ts": ev.get("ts"), "room": ev.get("room"), "room_display": room_disp,
                     "old_prize": ev.get("old_prize"), "new_prize": ev.get("new_prize"),
                     "device": key, "device_label": label,
