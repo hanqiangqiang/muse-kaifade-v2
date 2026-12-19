@@ -26,6 +26,7 @@ DEVICES = [("huawei", "华为", r"C:\fudai"), ("xiaomi", "小米", r"C:\fudai-xi
 OUT = r"C:\fudai-board\board-data.json"
 LOG = r"C:\fudai-board\preprocess.log"
 SUGGEST = r"C:\fudai-board\qwen_suggestions.json"
+OVERRIDES = r"C:\fudai-board\result_overrides.json"
 SHOT_BEFORE, SHOT_AFTER = 300, 30
 INTERVAL = 20
 
@@ -620,6 +621,40 @@ def history_calendar(today, devices, suggestions):
             "days": days, "coverage": coverage}
 
 
+def apply_overrides(key, merged, suggestions):
+    """查通知定性覆盖（2026-12-19）：result_overrides.json 由查通知任务写，
+    exclude=查无通知且证据显示没参加成功，不计入参加数；lost=通知确认未中。
+    按台+房名包含+开奖分钟匹配，原始日志不改。"""
+    data = load_json(OVERRIDES)
+    if not isinstance(data, list) or not merged:
+        return merged, None
+    out = []
+    for r in merged:
+        hit = None
+        for o in data:
+            if o.get("device") != key:
+                continue
+            if str(o.get("draw_minute") or "") != str(r.get("draw_at") or "")[:16]:
+                continue
+            if str(o.get("room_contains") or "") not in str(r.get("room") or ""):
+                continue
+            hit = o
+            break
+        if hit and hit.get("action") == "exclude":
+            continue
+        if hit and hit.get("action") == "lost":
+            r = dict(r)
+            r["result"] = "未中奖（通知确认）"
+            r["confirmed"] = True
+            r["unconfirmed_shot"] = None
+        out.append(r)
+    if len(out) == len(merged) and all(
+            str(r.get("result") or "") != "未中奖（通知确认）" for r in out):
+        return merged, None
+    merged2, score = merge_and_score(out, [], suggestions)
+    return merged2, score
+
+
 def build(today):
     suggestions = {}
     sug = load_json(SUGGEST)
@@ -656,6 +691,9 @@ def build(today):
             dev["today_missed"] = missed
             dev["today_complete"] = True
             merged, score = merge_and_score(rounds, stats_rounds, suggestions, guard_rounds)
+            merged, score2 = apply_overrides(key, merged, suggestions)
+            if score2 is not None:
+                score = score2
             dev["merged_rounds"] = merged
             dev["score"] = score
         if key == "xiaomi":

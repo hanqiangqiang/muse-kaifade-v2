@@ -1,0 +1,135 @@
+[
+ {
+  "device": "huawei",
+  "room_contains": "陈伯",
+  "draw_minute": "2026-12-19T00:01",
+  "action": "exclude",
+  "reason": "超级福袋助手+直播通知两筛选查无卡，原始日志核验评论任务未达成/参加未确认，定性没参加成功不计入 2026-12-19核查"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈伯",
+  "draw_minute": "2026-12-19T00:12",
+  "action": "exclude",
+  "reason": "超级福袋助手+直播通知两筛选查无卡，原始日志核验评论任务未达成/参加未确认，定性没参加成功不计入 2026-12-19核查"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈伯",
+  "draw_minute": "2026-12-19T00:44",
+  "action": "exclude",
+  "reason": "超级福袋助手+直播通知两筛选查无卡，原始日志核验评论任务未达成/参加未确认，定性没参加成功不计入 2026-12-19核查"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈伯",
+  "draw_minute": "2026-12-19T00:54",
+  "action": "exclude",
+  "reason": "超级福袋助手+直播通知两筛选查无卡，原始日志核验评论任务未达成/参加未确认，定性没参加成功不计入 2026-12-19核查"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈伯",
+  "draw_minute": "2026-12-19T01:22",
+  "action": "exclude",
+  "reason": "超级福袋助手+直播通知两筛选查无卡，原始日志核验评论任务未达成/参加未确认，定性没参加成功不计入 2026-12-19核查"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈三废",
+  "draw_minute": "2026-12-19T10:09",
+  "action": "exclude",
+  "reason": "超级福袋助手+直播通知两筛选查无卡，原始日志核验评论任务未达成/参加未确认，定性没参加成功不计入 2026-12-19核查"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "深夜徐老师",
+  "draw_minute": "2026-12-19T10:29",
+  "action": "exclude",
+  "reason": "超级福袋助手+直播通知两筛选查无卡，原始日志核验评论任务未达成/参加未确认，定性没参加成功不计入 2026-12-19核查"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "深夜徐老师",
+  "draw_minute": "2026-12-19T10:45",
+  "action": "exclude",
+  "reason": "超级福袋助手+直播通知两筛选查无卡，原始日志核验评论任务未达成/参加未确认，定性没参加成功不计入 2026-12-19核查"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "王一楠",
+  "draw_minute": "2026-12-19T11:01",
+  "action": "exclude",
+  "reason": "超级福袋助手+直播通知两筛选查无卡，原始日志核验评论任务未达成/参加未确认，定性没参加成功不计入 2026-12-19核查"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "蒙安夫妇",
+  "draw_minute": "2026-12-19T11:07",
+  "action": "exclude",
+  "reason": "超级福袋助手+直播通知两筛选查无卡，原始日志核验评论任务未达成/参加未确认，定性没参加成功不计入 2026-12-19核查"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "王一楠",
+  "draw_minute": "2026-12-19T11:31",
+  "action": "exclude",
+  "reason": "超级福袋助手+直播通知两筛选查无卡，原始日志核验评论任务未达成/参加未确认，定性没参加成功不计入 2026-12-19核查"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "郭小胖",
+  "draw_minute": "2026-12-19T11:55",
+  "action": "exclude",
+  "reason": "超级福袋助手+直播通知两筛选查无卡，原始日志核验评论任务未达成/参加未确认，定性没参加成功不计入 2026-12-19核查"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈三废",
+  "draw_minute": "2026-12-19T12:26",
+  "action": "exclude",
+  "reason": "超级福袋助手+直播通知两筛选查无卡，原始日志核验评论任务未达成/参加未确认，定性没参加成功不计入 2026-12-19核查"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "蒙安夫妇",
+  "draw_minute": "2026-12-19T12:41",
+  "action": "exclude",
+  "reason": "超级福袋助手+直播通知两筛选查无卡，原始日志核验评论任务未达成/参加未确认，定性没参加成功不计入 2026-12-19核查"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "王一楠",
+  "draw_minute": "2026-12-19T13:02",
+  "action": "exclude",
+  "reason": "超级福袋助手+直播通知两筛选查无卡，原始日志核验评论任务未达成/参加未确认，定性没参加成功不计入 2026-12-19核查"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈伯",
+  "draw_minute": "2026-12-19T01:11",
+  "action": "lost",
+  "reason": "通知遗憾未中奖卡确认 2026-12-19核查"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "郭小胖",
+  "draw_minute": "2026-12-19T09:22",
+  "action": "lost",
+  "reason": "通知遗憾未中奖卡确认 2026-12-19核查"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "王一楠",
+  "draw_minute": "2026-12-19T10:15",
+  "action": "lost",
+  "reason": "通知遗憾未中奖卡确认 2026-12-19核查"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈三废",
+  "draw_minute": "2026-12-19T12:56",
+  "action": "lost",
+  "reason": "通知遗憾未中奖卡确认 2026-12-19核查"
+ }
+]
