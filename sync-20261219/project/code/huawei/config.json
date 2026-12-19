@@ -74,5 +74,16 @@
  "organize_start": "03:00",
  "organize_end": "08:00",
  "gap_start": "15:00",
- "gap_end": "20:00"
+ "gap_end": "20:00",
+ "device_id": "huawei",
+ "bridge_token_script": "C:\\fudai-bridge\\start-bridge.ps1",
+ "low_value_gate": false,
+ "four_conditions": false,
+ "display_profile": false,
+ "gap_browse": true,
+ "prefer_peer": false,
+ "bridge_task": "FudaiBridge",
+ "runner_task": "FudaiRunner",
+ "geometry": {},
+ "browse_task": "FudaiBrowse"
 }
