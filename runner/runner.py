@@ -607,6 +607,49 @@ def prize_priority(prize):
     # 撞时间优先 iPhone/MacBook(用户规则; 2026-12-14 11:29守红米撞掉彩虹iPhone17)
     _p = _ACCESSORY_RE.sub("", ocr_fix(prize)) if "_ACCESSORY_RE" in globals() else ocr_fix(prize)
     return 0 if re.search(r"iPhone|MacBook|苹果\s*(?:1[678]|Duo)", _p, re.I) else 1
+def is_low_value_phone(prize):
+    """低价值手机(2026-12-19用户小米规则): 非iPhone/MacBook的手机奖品;
+    iPad/平板不在此列(供给<5时iPad口径不变)。"""
+    if prize_priority(prize) == 0: return False
+    _p = _ACCESSORY_RE.sub("", normalize_prize_text(prize or ""))
+    if re.search(r"iPad|平板", _p, re.I): return False
+    return bool(re.search(r"红米|Redmi|(?:小米|华为|荣耀|OPPO|vivo|三星|Samsung|一加|OnePlus|真我|realme)\s*[A-Za-z0-9]|手机(?!壳)", _p, re.I))
+def xiaomi_low_value_gate(prize, secs, known_rounds, now, room=None):
+    """小米低价值门禁纯函数(2026-12-19用户: 有iPhone优先iPhone, 红米除非
+    2分钟内开奖且同时iPhone在5分钟之后才参加)。返回(放行, 原因, 最近顶级轮)。
+    known_rounds=本机队列+对方影子队列; 同批次/未关注轮不算。"""
+    if not is_low_value_phone(prize):
+        return True, "非低价值手机", None
+    if secs is None or secs > 120:
+        return False, f"低价值轮剩余{secs}秒>120, 只记队列不守房巡房找iPhone", None
+    tops = [q for q in (known_rounds or [])
+            if prize_priority(q.get("prize")) == 0 and q.get("draw", 0) > now
+            and q.get("followed_known") is not False
+            and not (room and room_key(q.get("room", "")) == room_key(room)
+                     and abs(q["draw"] - (now + secs)) < 90)]
+    nearest = min(tops, key=lambda q: q["draw"]) if tops else None
+    if nearest and nearest["draw"] - now <= 300:
+        return False, (f"低价值轮剩余{secs}秒, 但最近iPhone/MacBook轮"
+                       f"{nearest.get('room')} {nearest.get('prize')}剩余{int(nearest['draw']-now)}秒<=300, "
+                       f"小米优先iPhone不参加本轮"), nearest
+    return True, "低价值轮<=120秒且最近iPhone/MacBook轮>300秒或无已知, 放行参加", nearest
+def xiaomi_low_gate_block(room, prize, secs):
+    """小米参加前门禁: 返回拦截原因或None。用户点名轮/续守轮不拦。"""
+    if COORD_ID != "xiaomi" or not is_low_value_phone(prize):
+        return None
+    _draw = time.time() + (secs or 0)
+    if any(q.get("shared_from") == "user" and room_key(q.get("room", "")) == room_key(room)
+           and abs(q.get("draw", 0) - _draw) < 90 for q in queue):
+        return None
+    try: coord_sync()
+    except Exception: pass
+    _known = list(queue) + list(COORD_SHADOW)
+    # 对方已认领/已守的顶级轮不挡小米(华为已覆盖, 小米抽低价值不撞它)
+    if COORD is not None and hasattr(COORD, "peer_claimed"):
+        _known = [q for q in _known if not (prize_priority(q.get("prize")) == 0
+                  and COORD.peer_claimed(room_key, q.get("room"), q["draw"], COORD_PEER[0], time.time()))]
+    _ok, _reason, _near = xiaomi_low_value_gate(prize, secs, _known, time.time(), room)
+    return None if _ok else _reason
 def queue_return_done(q, now, ok):
     """返房条目何时可删(纯函数可单测): 正常结束(参加/错过已记录)删;
     异常中断且开奖还远(>120秒)且没重试过则保留, 下一轮/重启重返一次,
@@ -2013,6 +2056,14 @@ def handle_panel(room, d, _retry=0, expected=None):
             queue.append({"room": room, "prize": prize, "draw": time.time() + secs, "found_at": iso(), "page_kind": _kind})
             queue.sort(key=lambda q: q["draw"]); save_queue()
         return "readonly"
+    _low_block = xiaomi_low_gate_block(room, prize, secs)
+    if _low_block:
+        _draw = time.time() + secs
+        if not any(room_key(q.get("room","")) == room_key(room) and abs(q["draw"] - _draw) < 90 for q in queue):
+            queue.append({"room": room, "prize": prize, "draw": _draw, "found_at": iso(), "page_kind": _kind})
+            queue.sort(key=lambda q: q["draw"]); save_queue()
+        alog(room, "跳过", f"小米低价值门禁: {_low_block}", countdown_s=secs, prize=prize, draw_at=drawt)
+        return "queued"
     _allow_double = [any(q.get("shared_from") == "user" and room_key(q.get("room","")) == room_key(room) and abs(q.get("draw",0) - (time.time() + secs)) < 90 for q in queue)]
     # 双台协同判定(参加前): 同批次分工/更近iPhone两台都去/跨台撞时间让位
     if COORD is not None and CFG.get("mode") == "live":
@@ -2589,6 +2640,14 @@ def main():
             COORD_BROWSE_DUE[0] = next_browse_at
             coord_sync(); coord_publish()
             q = (COORD.pick_divided(room_key, queue, COORD_PEER[0], time.time(), CFG["return_lead_s"], prio=lambda x: prize_priority(x.get("prize"), x.get("room")) if COORD_ID == "huawei" else prize_priority(x.get("prize")), double_rooms=DOUBLE_ROOMS) if COORD is not None and hasattr(COORD, "pick_divided") else pick_queue(queue, time.time(), CFG["return_lead_s"]))
+            if q and COORD_ID == "xiaomi" and not q.get("_recover_guard"):
+                _low_block = xiaomi_low_gate_block(q.get("room"), q.get("prize"), int(q["draw"] - time.time()))
+                if _low_block:
+                    q["_claim_retry_at"] = time.time() + 15
+                    if time.time() - _BIZ_ALERTED.get(("low_gate", room_key(q.get("room",""))), 0) > 60:
+                        _BIZ_ALERTED[("low_gate", room_key(q.get("room","")))] = time.time()
+                        alog(q["room"], "队列取舍", f"小米低价值门禁不返房: {_low_block}, 条目保留巡房找iPhone")
+                    save_queue(); q = None
             if q:
                 if q is not queue[0]:
                     alog(q["room"], "队列取舍", f"撞时间优先iPhone/MacBook: 先返{q['room']} {q.get('prize')}, {queue[0]['room']} {queue[0].get('prize')}让位")
