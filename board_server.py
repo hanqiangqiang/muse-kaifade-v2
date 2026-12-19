@@ -335,7 +335,7 @@ def device_board(key, label, root, now):
     # 页面每 15 秒刷新时不重复读完整天日志；文件变了才重读。
     today = now.strftime("%Y%m%d")
     apath = os.path.join(root, "logs", "actions-%s.jsonl" % today)
-    rounds, missed, shots = [], 0, []
+    rounds, missed, shots, ushshots = [], 0, [], []
     try:
         st = os.stat(apath)
         cache_key = (apath, st.st_mtime_ns, st.st_size)
@@ -343,12 +343,13 @@ def device_board(key, label, root, now):
             cached = _ACTIONS_CACHE.get(root)
         if cached and cached[0] == cache_key:
             rounds, missed, shots = cached[1], cached[2], cached[5]
+            ushshots = cached[6] if len(cached) > 6 else []
             dev["todayComplete"] = True
             dev["actionsFetchedAt"] = cached[4]
         else:
             with open(apath, "rb") as f:
                 raw = f.read().decode("utf-8", "ignore")
-            seen_round, seen_missed, seen_shot, confirmed_keys = set(), set(), set(), set()
+            seen_round, seen_missed, seen_shot, seen_us, seen_g, confirmed_keys = set(), set(), set(), set(), set(), set()
             for line in raw.splitlines():
                 try:
                     o = json.loads(line)
@@ -379,17 +380,37 @@ def device_board(key, label, root, now):
                     s = parse_shot(o, key, root)
                     if s and s["id"] not in seen_shot:
                         seen_shot.add(s["id"]); shots.append(s)
+                elif o.get("action") == "守房截图未确认":
+                    s = parse_shot(o, key, root)
+                    if s and s["id"] not in seen_us:
+                        seen_us.add(s["id"]); ushshots.append(s)
+                elif o.get("action") == "守房/开奖" and o.get("draw_at") and o.get("room"):
+                    k = (o["room"], o["draw_at"])
+                    d = parse_iso(o["draw_at"])
+                    if k not in seen_g and d and d.strftime("%Y%m%d") == today:
+                        seen_g.add(k)
+                        rounds.append({"room": clean_round_room(o["room"]),
+                                       "rawRoom": o["room"], "drawAt": o["draw_at"],
+                                       "prize": clean_prize(o.get("prize") or ""),
+                                       "drawHms": d.strftime("%H:%M:%S"),
+                                       "confirmed": False, "shot": None,
+                                       "unconfirmedShot": None,
+                                       "resultText": result_text(bare_result(o.get("result")))})
                 elif o.get("action") == "确认":
                     m = _SUCCESS_RE.match(str(o.get("result") or ""))
                     if m and o.get("room"):
                         confirmed_keys.add((o["room"], m.group(1)))
             for r in rounds:
-                r["confirmed"] = (r["rawRoom"], r["drawAt"]) in confirmed_keys
+                if (r["rawRoom"], r["drawAt"]) in confirmed_keys:
+                    r["confirmed"] = True
+                elif r.get("confirmed") is None:
+                    r["confirmed"] = False
             rounds.sort(key=lambda r: r["drawHms"])
             shots.sort(key=lambda s: s["ts_dt"])
+            ushshots.sort(key=lambda s: s["ts_dt"])
             with _ACTIONS_LOCK:
                 _ACTIONS_CACHE[root] = (cache_key, rounds, missed, today,
-                                        now.isoformat(timespec="seconds"), shots)
+                                        now.isoformat(timespec="seconds"), shots, ushshots)
             dev["todayComplete"] = True
     except Exception:
         # 读日志失败用同日缓存并标不完整；跨日缓存绝不贴今日标签。
@@ -397,6 +418,7 @@ def device_board(key, label, root, now):
             cached = _ACTIONS_CACHE.get(root)
         if cached and len(cached) >= 6 and cached[3] == today:
             rounds, missed, shots = cached[1], cached[2], cached[5]
+            ushshots = cached[6] if len(cached) > 6 else []
             dev["actionsFetchedAt"] = cached[4]
             dev["actionsError"] = "今日记录这次没读到，下面是上次读到的"
         elif cached and len(cached) >= 6:
@@ -430,10 +452,25 @@ def device_board(key, label, root, now):
                                        confirmed=sr.get("confirmed") is not False)}
         rounds.append(r); by_key[k] = r
     rounds.sort(key=lambda r: r["drawHms"])
-    used_shots = set()
+    # 同房同开奖重复条目（轮次汇总+守房重建）去重：确认优先。
+    dedup = {}
+    for r in rounds:
+        k = (r["rawRoom"], r["drawAt"])
+        if k not in dedup or (r.get("confirmed") is True and dedup[k].get("confirmed") is not True):
+            dedup[k] = r
+    rounds = sorted(dedup.values(), key=lambda r: r["drawHms"])
+    used_shots, used_us = set(), set()
     for r in rounds:
         r["shot"] = None
+        r["unconfirmedShot"] = None
         if r.get("confirmed") is False:
+            draw_dt = parse_iso(r["drawAt"])
+            cands = [x for x in ushshots if x["room"] == r["rawRoom"]
+                     and x["id"] not in used_us and draw_dt
+                     and -120 <= (draw_dt - x["ts_dt"]).total_seconds() <= 300]
+            s = min(cands, key=lambda x: abs((draw_dt - x["ts_dt"]).total_seconds())) if cands else None
+            if s:
+                used_us.add(s["id"]); r["unconfirmedShot"] = public_shot(s)
             continue
         s = match_shot(shots, r["rawRoom"], parse_iso(r["drawAt"]), used_shots)
         if s:
@@ -755,14 +792,15 @@ function deviceCard(d,now,single,sharedCount,nextShared){
   }
   return h+"</section>";
 }
-function shotHtml(shot,confirmed,h){
+function shotHtml(shot,confirmed,h,ushot){
   if(shot)return '<a href="/shot?id='+encodeURIComponent(shot.id)+'" target="_blank" rel="noopener" title="参加核验截图 '+esc(shot.tsHms||"")+'"><img src="/shot?id='+encodeURIComponent(shot.id)+'" alt="参加核验截图" style="height:'+h+'px;width:auto;border-radius:4px;border:1px solid var(--border);vertical-align:middle"></a>';
+  if(ushot)return '<a href="/shot?id='+encodeURIComponent(ushot.id)+'" target="_blank" rel="noopener" title="状态不明·守房截图（非成功证据） '+esc(ushot.tsHms||"")+'" style="flex-shrink:0;font-size:11px;color:var(--amber);text-decoration:none"><img src="/shot?id='+encodeURIComponent(ushot.id)+'" alt="未确认守房截图" style="height:'+h+'px;width:auto;border-radius:4px;border:1px dashed var(--amber);vertical-align:middle;opacity:.75"> 未确认</a>';
   return '<span style="flex-shrink:0;font-size:11px;color:var(--faint)">'+(confirmed===false?"状态不明·暂无成功截图":"暂无截图")+'</span>';
 }
 function todaySection(devices,multi){
   if(state.oldDay)devices=[];
   var rows=[];
-  devices.forEach(function(d){d.todayRounds.filter(function(r){return inScope(r.prize)}).forEach(function(r){rows.push({drawHms:r.drawHms,room:r.room,prize:r.prize,resultText:r.resultText,deviceLabel:d.label,shot:r.shot||null,confirmed:r.confirmed})})});
+  devices.forEach(function(d){d.todayRounds.filter(function(r){return inScope(r.prize)}).forEach(function(r){rows.push({drawHms:r.drawHms,room:r.room,prize:r.prize,resultText:r.resultText,deviceLabel:d.label,shot:r.shot||null,ushot:r.unconfirmedShot||null,confirmed:r.confirmed})})});
   rows.sort(function(a,b){return a.drawHms<b.drawHms?1:a.drawHms>b.drawHms?-1:0});
   var cap=todayCap,visible=Math.min(rows.length,cap),hidden=rows.length-visible;
   var joined=devices.reduce(function(s,d){return s+joinedCount(d)},0);
@@ -783,7 +821,7 @@ function todaySection(devices,multi){
       if(multi)h+='<span style="width:28px;flex-shrink:0;color:var(--dim)">'+esc(r.deviceLabel)+"</span>";
       h+='<span class="trunc" style="flex:1;min-width:0;font-weight:500">'+esc(r.room)+"</span>";
       h+='<span class="trunc" style="max-width:76px;flex-shrink:0;color:var(--dim)">'+esc(r.prize)+"</span>";
-      h+=shotHtml(r.shot,r.confirmed,20);
+      h+=shotHtml(r.shot,r.confirmed,20,r.ushot);
       h+=r.resultText==="中奖了"
         ?'<span class="pill" style="background:var(--good-soft);color:var(--good);padding:1px 6px;flex-shrink:0">中奖了</span>'
         :'<span style="flex-shrink:0;font-weight:500;color:'+(r.resultText.indexOf("等")>=0?"var(--wait)":"var(--dim)")+'">'+esc(r.resultText)+"</span>";

@@ -32,7 +32,7 @@ INTERVAL = 20
 KNOWN_HOSTS = ["陈泽", "陈伯", "旭旭宝宝", "彩虹夫妇", "琦儿", "陈三废姐弟",
                "高芋芋", "秦磊", "国岳", "潮爸老刘", "刘媛媛", "贾乃亮",
                "孙坚", "巴图", "四火姐姐", "孙铱", "董先生", "小小101"]
-PRIZE_RE = re.compile(r"(iPhone\s?\d+\s?(?:Pro\s?Max|Pro|Plus)?|苹果\s?\d+\s?(?:Pro\s?Max|Pro)?|"
+PRIZE_RE = re.compile(r"(iPhone\s?\d+\s?(?:Pro\s?Max|Pro|Plus)?|苹果\s?(?:\d+\s?(?:Pro\s?Max|Pro)?|Duo|Air)|"
                       r"iPad|MacBook|红米[^\s，。]*|小米[^\s，。]*|华为[^\s，。]*)", re.I)
 # 核验确认的唯一原始证据：action=确认 且 result 以「参加成功 …真实开奖<iso>，」开头
 # （runner 实测格式）。轮次汇总本身不带 confirmed 字段，不能凭汇总当确认，
@@ -151,18 +151,38 @@ def public_shot(s):
 
 def attach(rounds, shots, used):
     for r in rounds:
-        # 核验未确认/状态不明：截图不能当成功证据，不贴。
+        # 核验未确认/状态不明：成功截图不贴（shot=None），守房截图另走
+        # unconfirmed_shot 并明确标注非成功证据（2026-12-19 用户问无截图）。
         s = None if r.get("confirmed") is False else match_shot(
             shots, r.get("room"), parse_iso(r.get("draw_at")), used)
         if s:
             used.add(s["id"])
         r["shot"] = public_shot(s)
+        r.setdefault("unconfirmed_shot", None)
+
+
+def attach_unconfirmed(rounds, ushshots, used):
+    for r in rounds:
+        if r.get("confirmed") is not False:
+            r["unconfirmed_shot"] = None
+            continue
+        draw_dt = parse_iso(r.get("draw_at"))
+        s = None
+        if draw_dt:
+            cands = [x for x in ushshots if x["room"] == r.get("room")
+                     and x["id"] not in used
+                     and -120 <= (draw_dt - x["ts_dt"]).total_seconds() <= 300]
+            if cands:
+                s = min(cands, key=lambda x: abs((draw_dt - x["ts_dt"]).total_seconds()))
+        if s:
+            used.add(s["id"])
+        r["unconfirmed_shot"] = public_shot(s)
 
 
 def parse_actions(root, key, today):
     path = os.path.join(root, "logs", "actions-%s.jsonl" % today)
-    rounds, missed, shots = [], 0, []
-    seen, seen_m, seen_s, confirmed_keys = set(), set(), set(), set()
+    rounds, missed, shots, ushshots, guard_rounds = [], 0, [], [], []
+    seen, seen_m, seen_s, seen_us, seen_g, confirmed_keys = set(), set(), set(), set(), set(), set()
     try:
         f = open(path, encoding="utf-8", errors="replace")
     except Exception:
@@ -170,7 +190,7 @@ def parse_actions(root, key, today):
     with f:
         for line in f:
             if ('"错过"' not in line and '"轮次汇总"' not in line
-                    and '"参加成功' not in line):
+                    and '"参加成功' not in line and '"守房' not in line):
                 continue
             try:
                 o = json.loads(line)
@@ -196,6 +216,21 @@ def parse_actions(root, key, today):
                 s = parse_shot(o, key, root)
                 if s and s["id"] not in seen_s:
                     seen_s.add(s["id"]); shots.append(s)
+            elif act == "守房截图未确认":
+                s = parse_shot(o, key, root)
+                if s and s["id"] not in seen_us:
+                    seen_us.add(s["id"]); ushshots.append(s)
+            elif act == "守房/开奖" and o.get("draw_at") and o.get("room"):
+                # 状态不明轮次只在 stats 内存里、重启清零；守房记录带
+                # prize/draw_at/result，从日志重建才不丢旧轮次。
+                k = (o.get("room"), o.get("draw_at"))
+                if k not in seen_g:
+                    seen_g.add(k)
+                    guard_rounds.append({"room": o.get("room"),
+                                         "prize": o.get("prize") or "",
+                                         "draw_at": o.get("draw_at"),
+                                         "result": str(o.get("result") or ""),
+                                         "confirmed": False})
             elif act == "确认":
                 m = SUCCESS_RE.match(str(o.get("result") or ""))
                 if m and o.get("room"):
@@ -206,7 +241,9 @@ def parse_actions(root, key, today):
         r["confirmed"] = (r.get("room"), r.get("draw_at")) in confirmed_keys
     rounds.sort(key=lambda x: x["draw_at"])
     shots.sort(key=lambda x: x["ts_dt"])
-    return rounds, missed, shots
+    ushshots.sort(key=lambda x: x["ts_dt"])
+    guard_rounds.sort(key=lambda x: x["draw_at"])
+    return rounds, missed, shots, ushshots, guard_rounds
 
 
 def run_state():
@@ -222,16 +259,18 @@ def run_state():
             "updated_at": data.get("updated_at") if parse_iso(data.get("updated_at")) else None}
 
 
-def merge_and_score(today_rounds, stats_rounds, suggestions):
+def merge_and_score(today_rounds, stats_rounds, suggestions, guard_rounds=None):
     """合并去重（同房间+开奖时间），战绩程序聚合。"""
     merged, seen = [], {}
-    for src in (stats_rounds, today_rounds):
+    for src in (stats_rounds, today_rounds, guard_rounds):
         for r in src or []:
             k = (r.get("room"), r.get("draw_at"))
             if k in seen:
                 old = seen[k]
                 if not old.get("shot") and r.get("shot"):
                     old["shot"] = r["shot"]
+                if not old.get("unconfirmed_shot") and r.get("unconfirmed_shot"):
+                    old["unconfirmed_shot"] = r["unconfirmed_shot"]
                 # 同一轮两份记录：任一有确认证据即确认；结果优先已读到的
                 # （未中/中奖），不让 stats 的「记待查」盖掉汇总的已读结果。
                 if r.get("confirmed") is True:
@@ -250,6 +289,8 @@ def merge_and_score(today_rounds, stats_rounds, suggestions):
     for r in merged:
         if r.get("confirmed") is False:
             r["shot"] = None
+        elif r.get("confirmed") is True:
+            r["unconfirmed_shot"] = None
     merged.sort(key=lambda x: x.get("draw_at") or "")
     for r in merged:
         r["room_display"] = clean_room(r.get("room"), suggestions)
@@ -288,10 +329,16 @@ def build(today):
                "guard_shot": None, "run_state": None,
                "merged_rounds": [], "score": None}
         if parsed is not None:
-            rounds, missed, shots = parsed
+            rounds, missed, shots, ushshots, guard_rounds = parsed
             attach(rounds, shots, set())
             stats_rounds = ((status or {}).get("stats") or {}).get("rounds") or []
-            attach(stats_rounds, shots, set())  # 未确认轮在 attach 内不贴图
+            attach(stats_rounds, shots, set())  # 未确认轮在 attach 内不贴成功图
+            attach(guard_rounds, shots, set())
+            # 未确认守房截图：同台同房同开奖窗口、每张只贴一轮，单独字段。
+            used_us = set()
+            attach_unconfirmed(guard_rounds, ushshots, used_us)
+            attach_unconfirmed(stats_rounds, ushshots, set(used_us))
+            attach_unconfirmed(rounds, ushshots, set(used_us))
             guard = (status or {}).get("guard") or {}
             if guard.get("room") and guard.get("draw_epoch"):
                 try:
@@ -303,7 +350,7 @@ def build(today):
             dev["today_rounds"] = rounds
             dev["today_missed"] = missed
             dev["today_complete"] = True
-            merged, score = merge_and_score(rounds, stats_rounds, suggestions)
+            merged, score = merge_and_score(rounds, stats_rounds, suggestions, guard_rounds)
             dev["merged_rounds"] = merged
             dev["score"] = score
         if key == "xiaomi":
