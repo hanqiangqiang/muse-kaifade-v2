@@ -792,15 +792,14 @@ function deviceCard(d,now,single,sharedCount,nextShared){
   }
   return h+"</section>";
 }
-function shotHtml(shot,confirmed,h,ushot){
+function shotHtml(shot,confirmed,h){
   if(shot)return '<a href="/shot?id='+encodeURIComponent(shot.id)+'" target="_blank" rel="noopener" title="参加核验截图 '+esc(shot.tsHms||"")+'"><img src="/shot?id='+encodeURIComponent(shot.id)+'" alt="参加核验截图" style="height:'+h+'px;width:auto;border-radius:4px;border:1px solid var(--border);vertical-align:middle"></a>';
-  if(ushot)return '<a href="/shot?id='+encodeURIComponent(ushot.id)+'" target="_blank" rel="noopener" title="状态不明·守房截图（非成功证据） '+esc(ushot.tsHms||"")+'" style="flex-shrink:0;font-size:11px;color:var(--amber);text-decoration:none"><img src="/shot?id='+encodeURIComponent(ushot.id)+'" alt="未确认守房截图" style="height:'+h+'px;width:auto;border-radius:4px;border:1px dashed var(--amber);vertical-align:middle;opacity:.75"> 未确认</a>';
-  return '<span style="flex-shrink:0;font-size:11px;color:var(--faint)">'+(confirmed===false?"状态不明·暂无成功截图":"暂无截图")+'</span>';
+  return '<span style="flex-shrink:0;font-size:11px;color:var(--faint)">'+(confirmed===false?"暂无成功截图":"暂无截图")+'</span>';
 }
 function todaySection(devices,multi){
   if(state.oldDay)devices=[];
   var rows=[];
-  devices.forEach(function(d){d.todayRounds.filter(function(r){return inScope(r.prize)}).forEach(function(r){rows.push({drawHms:r.drawHms,room:r.room,prize:r.prize,resultText:r.resultText,deviceLabel:d.label,shot:r.shot||null,ushot:r.unconfirmedShot||null,confirmed:r.confirmed})})});
+  devices.forEach(function(d){d.todayRounds.filter(function(r){return inScope(r.prize)}).forEach(function(r){rows.push({drawHms:r.drawHms,room:r.room,prize:r.prize,resultText:r.resultText,deviceLabel:d.label,shot:r.shot||null,confirmed:r.confirmed})})});
   rows.sort(function(a,b){return a.drawHms<b.drawHms?1:a.drawHms>b.drawHms?-1:0});
   var cap=todayCap,visible=Math.min(rows.length,cap),hidden=rows.length-visible;
   var joined=devices.reduce(function(s,d){return s+joinedCount(d)},0);
@@ -821,7 +820,7 @@ function todaySection(devices,multi){
       if(multi)h+='<span style="width:28px;flex-shrink:0;color:var(--dim)">'+esc(r.deviceLabel)+"</span>";
       h+='<span class="trunc" style="flex:1;min-width:0;font-weight:500">'+esc(r.room)+"</span>";
       h+='<span class="trunc" style="max-width:76px;flex-shrink:0;color:var(--dim)">'+esc(r.prize)+"</span>";
-      h+=shotHtml(r.shot,r.confirmed,20,r.ushot);
+      h+=shotHtml(r.shot,r.confirmed,20);
       h+=r.resultText==="中奖了"
         ?'<span class="pill" style="background:var(--good-soft);color:var(--good);padding:1px 6px;flex-shrink:0">中奖了</span>'
         :'<span style="flex-shrink:0;font-weight:500;color:'+(r.resultText.indexOf("等")>=0?"var(--wait)":"var(--dim)")+'">'+esc(r.resultText)+"</span>";
