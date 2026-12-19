@@ -72,5 +72,7 @@
  "icon_wait_trio_s": 42,
  "icon_wait_extend_s": 0,
  "organize_start": "03:00",
- "organize_end": "08:00"
+ "organize_end": "08:00",
+ "gap_start": "15:00",
+ "gap_end": "20:00"
 }

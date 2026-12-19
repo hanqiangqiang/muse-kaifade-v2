@@ -40,6 +40,15 @@ def in_organize_window(now=None):
         return False
     now = now or datetime.datetime.now(); cur = now.hour * 60 + now.minute
     return start <= cur < end if start < end else (cur >= start or cur < end)
+def in_gap_window(now=None):
+    # 2026-12-19用户15:32: 两个黄金时段中间15:00-20:00不抽, 心跳关闭
+    c = cfg()
+    start = _hhmm_min(c.get("gap_start", "15:00"), 900)
+    end = _hhmm_min(c.get("gap_end", "20:00"), 1200)
+    if start == end:
+        return False
+    now = now or datetime.datetime.now(); cur = now.hour * 60 + now.minute
+    return start <= cur < end if start < end else (cur >= start or cur < end)
 def _pj_future():
     try:
         pj = json.load(open(os.path.join(STATE_DIR, "possibly_joined.json"), encoding="utf-8"))
@@ -58,6 +67,8 @@ def in_active_window(now=None, browse_age_s=None, guard=False):
     now = now or datetime.datetime.now()
     if in_organize_window(now) and not _pj_future():
         return False  # 2026-12-19整理阶段: 不读屏/不拉起/不修通道, 已参加守房收尾除外
+    if in_gap_window(now) and not _pj_future():
+        return False  # 2026-12-19中间时段15:00-20:00不抽: 不读屏/不告警/不修通道, 已参加守房收尾除外
     return True  # 其余时段持续抽, 全时段活跃
 def iso(): return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 def clog(event, detail):
@@ -440,6 +451,16 @@ def page_review():
     global _last_sig, _sig_since, _pending_after_guard
     today = f"{datetime.datetime.now():%Y%m%d}"
     act_age = log_age(f"actions-{today}.jsonl"); brw_age = log_age(f"browse-{today}.jsonl")
+    if in_gap_window() and not guarding() and not _pj_future():
+        # 中间时段华为runner待命+每半小时刷视频, 日志间隔长属正常不读屏不告警;
+        # runner真死了才拉起(拉起后仍是中间时段待命不抽)
+        try:
+            lk = read_lock() if DeviceLock is not None else None
+        except Exception:
+            lk = None
+        if act_age > 180 and not (lk and lk.get("owner") == "runner" and pid_alive(lk.get("pid"))):
+            resume_dead_runner(iso(), act_age, brw_age)
+        return
     if not in_active_window(browse_age_s=brw_age, guard=guarding()):
         return  # off-hours: no alerts, do not touch phone
     guard = guarding(); runner_active = act_age < 90

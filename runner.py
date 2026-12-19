@@ -33,6 +33,7 @@ def load_config():
            "return_lead_s": 300, "join_at_s": 180, "icon_wait_s": 30, "all_prizes": False,
            "icon_wait_ordinary_s": 30, "icon_wait_focus_s": 32, "icon_wait_trio_s": 42, "icon_wait_extend_s": 0,
            "organize_start": "03:00", "organize_end": "08:00",
+           "gap_start": "15:00", "gap_end": "20:00",
            "a_rooms": ["刘媛媛", "遥发服装", "国岳", "潮爸老刘", "马帅归来", "野区灌注上", "Gik",
                        "陈伯", "旭旭宝宝", "陈泽", "四火姐姐", "孙坚", "富牛牛", "董先生",
                        "小小101", "贾乃亮", "巴图", "彩虹夫妇", "郭小胖", "陈三废", "朱瓜瓜",
@@ -74,6 +75,55 @@ def organize_gate(dt=None, cfg=None, guard=None, pj=None, now_epoch=None):
         except Exception:
             pass
     return "organize_wait"
+
+# --- 2026-12-19用户15:32: 两个黄金时段中间15:00-20:00不抽, 心跳关闭, 华为每半小时刷3个短视频看评论 ---
+def in_gap_window(dt=None, cfg=None):
+    cfg = CFG if cfg is None else cfg
+    start = _hhmm_min(cfg.get("gap_start", "15:00"), 900)
+    end = _hhmm_min(cfg.get("gap_end", "20:00"), 1200)
+    if start == end:
+        return False
+    dt = dt or now_dt(); cur = dt.hour * 60 + dt.minute
+    return start <= cur < end if start < end else (cur >= start or cur < end)
+def gap_gate(dt=None, cfg=None, guard=None, pj=None, now_epoch=None):
+    """allow=可抽; guard_finish=中间时段只守15:00前已参加/可能已参加到开奖不退, 不参加新轮;
+    gap_wait=中间时段不巡房/不参加/不返房, 华为每半小时刷3个短视频, 20:00自动恢复。"""
+    if not in_gap_window(dt, cfg):
+        return "allow"
+    now_epoch = time.time() if now_epoch is None else now_epoch
+    for st in (guard, pj):
+        try:
+            if st and float(st.get("draw_epoch") or 0) > now_epoch:
+                return "guard_finish"
+        except Exception:
+            pass
+    return "gap_wait"
+def gap_browse_slot(dt=None, cfg=None):
+    """中间时段每30分钟一个刷视频槽(15:00/15:30/.../19:30), 不在时段返回None。纯函数。"""
+    dt = dt or now_dt()
+    if not in_gap_window(dt, cfg):
+        return None
+    return dt.strftime("%Y-%m-%d ") + f"{dt.hour:02d}:{(dt.minute // 30) * 30:02d}"
+def gap_browse_due(state, dt=None, cfg=None, now_epoch=None):
+    """本槽没刷完且不在失败重试等待内才到期; 错过的旧槽不堆积补刷。纯函数。"""
+    slot = gap_browse_slot(dt, cfg)
+    if not slot:
+        return False
+    state = state or {}
+    if state.get("last_slot") == slot:
+        return False
+    now_epoch = time.time() if now_epoch is None else now_epoch
+    return now_epoch >= float(state.get("retry_at") or 0)
+GAP_BROWSE_STATE_PATH = os.path.join(STATE_DIR, "gap_browse_state.json")
+def load_gap_browse_state():
+    try:
+        return json.load(open(GAP_BROWSE_STATE_PATH, encoding="utf-8"))
+    except Exception:
+        return {}
+def save_gap_browse_state(state):
+    try: _atomic_json(GAP_BROWSE_STATE_PATH, state)
+    except Exception: pass
+
 
 def load_token():
     t = os.environ.get("BRIDGE_TOKEN")
@@ -2244,6 +2294,9 @@ def icon_wait_for(room):
     return int(CFG.get("icon_wait_ordinary_s", 30))
 
 def check_room(room, ax, ay, claimed=False, expected=None):
+    if in_gap_window() and not (expected and expected.get("_recover_guard")):
+        alog(room, "中间时段", "15:00-20:00不巡房不参加新轮, 跳过进房")
+        return "gap_pause"
     # 所有进房入口先扫描认领(P0-4); return_to已参加认领时claimed=True不重复拦
     if COORD is not None and not claimed and hasattr(COORD, "try_scan_claim"):
         _within = 120 if is_focus(room) else 300
@@ -2351,6 +2404,9 @@ def scan_for_trio():
 
 def return_to(q):
     room = q["room"]
+    if in_gap_window() and not q.get("_recover_guard"):
+        alog(room, "中间时段", "15:00-20:00不返房参加新轮, 队列轮次作废")
+        return
     if not is_followed(room):
         alog(room, "协同", "队列房本账号未关注, 不返房参加(只抽已关注名单, 2026-12-17用户)")
         stats["missed"].append(room); return
@@ -2499,6 +2555,58 @@ def browse_one():
     alog("主页推荐", "刷视频", f"{'刷成' if watched else '未刷成'}回直播列表{'成功' if d is not None else '未确认，主循环继续恢复'}", t0)
     return watched
 
+def browse_gap_three():
+    """中间时段华为每半小时刷3个主页推荐短视频, 每个打开评论看一下。
+    只看不点赞不评论不关注; 小米不刷(母亲账号)。返回刷成个数。"""
+    if COORD_ID != "huawei":
+        return 0
+    t0 = time.time(); watched = 0
+    try:
+        ensure_douyin_foreground("主页推荐")
+        for attempt in range(6):
+            d = ocr(); tx = texts(d); alltxt = " ".join(tx)
+            if popup_kind(alltxt):
+                d = close_popup("主页推荐", d, allow_back=True) or d
+                tx = texts(d); alltxt = " ".join(tx)
+            if any(k in alltxt for k in PAY_KEYS):
+                key(4); time.sleep(1); continue
+            hit = [l for l in d["lines"] if l["text"].strip() == "推荐" and l["y"] < 250]
+            if hit and "编辑主页" not in alltxt:
+                tap(hit[0]["x"], hit[0]["y"]); time.sleep(2); break
+            hit = [l for l in d["lines"] if l["text"].strip() == "首页" and l["y"] > 1300]
+            if hit:
+                tap(hit[0]["x"], hit[0]["y"]); time.sleep(1.5); continue
+            key(4); time.sleep(2)
+        d = ocr(); alltxt = " ".join(texts(d))
+        if any(k in alltxt for k in PAY_KEYS) or is_login_page(d) or not is_douyin_recommend_page(d):
+            alog("主页推荐", "刷视频", f"中间时段未到推荐页(前台={foreground_pkg()}), 本组未刷成; 页面:{alltxt[:100]}", t0)
+            return 0
+        for i in range(1, 4):
+            if not in_gap_window():
+                alog("主页推荐", "刷视频", f"中间时段已结束, 本组刷了{watched}个停下恢复抽奖", t0)
+                break
+            dwell = random.uniform(12, 18)
+            alog("主页推荐", "刷视频", f"中间时段第{i}个推荐短视频约{dwell:.0f}秒, 只看不点赞不评论")
+            time.sleep(dwell)
+            tap(665, 1040); time.sleep(random.uniform(4, 7))  # 评论入口(华为实测坐标, 同browse_one)
+            d2 = ocr_safe()
+            _ct = " ".join(texts(d2)) if d2 is not None else ""
+            _seen = any(k in _ct for k in ("评论", "说点什么", "全部评论", "条评论"))
+            alog("主页推荐", "刷视频", f"中间时段第{i}个{'已打开评论看一下' if _seen else '点评论后未确认评论页'}; 页面:{_ct[:80]}")
+            key(4); time.sleep(2)
+            d3 = ocr_safe()
+            if d3 is None or not is_douyin_page(d3):
+                alog("主页推荐", "刷视频", f"中间时段第{i}个看完评论复核不在抖音页, 本组停", t0)
+                break
+            watched += 1
+            save_last_browse_at()
+            if i < 3:
+                swipe(360, 1200, 360, 500); time.sleep(2)
+    except Exception as e:
+        alog("主页推荐", "刷视频", f"中间时段刷视频异常 {e}, 已刷{watched}个", t0)
+    alog("主页推荐", "刷视频", f"中间时段本组刷成{watched}/3个短视频并看评论, 回待命", t0)
+    return watched
+
 def _load_status_snapshot():
     try:
         return json.load(open(os.path.join(STATE_DIR, "status-now.json"), encoding="utf-8"))
@@ -2626,7 +2734,7 @@ def main():
             return
     elog()
     h = health()
-    eff = {k: CFG.get(k) for k in ("mode", "run_minutes", "max_joins", "all_prizes", "join_at_s", "return_lead_s", "icon_wait_s", "skip_rooms", "focus_rooms", "device", "browse_interval_s", "organize_start", "organize_end")}
+    eff = {k: CFG.get(k) for k in ("mode", "run_minutes", "max_joins", "all_prizes", "join_at_s", "return_lead_s", "icon_wait_s", "skip_rooms", "focus_rooms", "device", "browse_interval_s", "organize_start", "organize_end", "gap_start", "gap_end")}
     eff["icon_wait"] = {"ordinary": CFG.get("icon_wait_ordinary_s", 30), "focus": CFG.get("icon_wait_focus_s", 32), "trio": CFG.get("icon_wait_trio_s", 42), "extend": CFG.get("icon_wait_extend_s", 65)}
     eff["focus_backoff_min"] = {"productive": [5, 10, 20, 30], "zero": [10, 30, 60], "qier_max_per_hour": 1}
     eff["non_target_cooldown_min"] = [15, 30, 45]
@@ -2655,7 +2763,7 @@ def main():
     deadline = time.time() + CFG.get("run_minutes", 10) * 60
     # 2026-12-19用户: 03:00-08:00整理阶段停抽待命(见主循环organize_gate), 其余时段持续抽
     stop_file = os.path.join(STATE_DIR, "stop")
-    _organize_waiting = False; _organize_browse_reset = False
+    _organize_waiting = False; _organize_browse_reset = False; _gap_waiting = False
     swipes = 0
     last_list_sig = None
     last_trio_scan = 0
@@ -2678,6 +2786,62 @@ def main():
                 queue[:] = [q for q in queue if q["draw"] > time.time() + 20]
                 save_queue(); coord_publish("整理阶段待命")
                 time.sleep(30); continue
+            _gg = gap_gate(guard=GUARD, pj=load_possibly_joined())
+            if _gg == "gap_wait":
+                if not _gap_waiting:
+                    _gap_waiting = True
+                    alog("中间时段", "停抽待命", f"{CFG.get('gap_start', '15:00')}-{CFG.get('gap_end', '20:00')}两个黄金时段中间不巡房/不参加新轮/不返房, 已参加守房收尾不受影响, 华为每半小时刷3个短视频看评论, {CFG.get('gap_end', '20:00')}自动恢复抽奖")
+                    if COORD_ID == "xiaomi":
+                        try: restore_original("中间时段不抽")
+                        except Exception: pass
+                        if DEVICE_LOCK is not None and DEVICE_LOCK.held:
+                            DEVICE_LOCK.release()
+                queue[:] = [q for q in queue if q["draw"] > time.time() + 20]
+                save_queue(); coord_publish("中间时段停抽待命")
+                write_status("主页推荐" if COORD_ID == "huawei" else "列表页", "中间时段停抽待命", f"{CFG.get('gap_start', '15:00')}-{CFG.get('gap_end', '20:00')}不抽, {CFG.get('gap_end', '20:00')}恢复")
+                if COORD_ID == "huawei" and gap_browse_due(load_gap_browse_state()):
+                    _slot = gap_browse_slot(); _st = load_gap_browse_state()
+                    _n = browse_gap_three()
+                    if _n >= 3:
+                        save_gap_browse_state({"last_slot": _slot, "last_done_at": time.time(), "count": _n})
+                    else:
+                        save_gap_browse_state({"last_slot": _st.get("last_slot"), "retry_at": time.time() + 300,
+                                               "last_try_at": time.time(), "last_count": _n, "slot": _slot})
+                        alog("主页推荐", "刷视频", f"中间时段本组只刷成{_n}/3, 5分钟后同槽重试, 不堆积旧槽")
+                time.sleep(20); continue
+            if _gg == "guard_finish":
+                _rq = [q for q in queue if q.get("_recover_guard") and q["draw"] - time.time() <= CFG.get("return_lead_s", 180)]
+                if not _rq:
+                    write_status("列表页", "中间时段守房收尾", "只守已参加轮到开奖, 不参加新轮")
+                    time.sleep(15); continue
+                _q = _rq[0]
+                try:
+                    _ret = return_to(_q)
+                except Exception as e:
+                    _ret = None
+                    alog(_q["room"], "执行异常", f"中间时段守房收尾返房异常 {e}")
+                if _q in queue and _ret != "retain":
+                    queue.remove(_q); save_queue()
+                continue
+            if _gap_waiting:
+                if DEVICE_LOCK is not None and not DEVICE_LOCK.held:
+                    _ok, _reason = DEVICE_LOCK.acquire(wait_s=180)
+                    clog("device_lock", f"中间时段结束重拿锁 ok={_ok} {_reason}")
+                    if not _ok:
+                        alog("中间时段", "恢复等待", f"恢复时间已到但设备锁被占({_reason}), 不巡房等锁释放")
+                        time.sleep(30); continue
+                if COORD_ID == "xiaomi":
+                    _gok, _greason = gate_check()
+                    if not _gok:
+                        alog("中间时段", "停抽归还", f"恢复时间已到但四条件不满足不抽: {_greason}")
+                        _exit_reason = f"gate_fail: {_greason}"; return
+                    _dok, _ddata = apply_display("draw", "中间时段结束恢复开抽切抽奖配置")
+                    if not _dok:
+                        alog("中间时段", "停抽", "恢复开抽抽奖显示配置未切成/读回不符, 恢复原版待重试")
+                        _exit_reason = "gate_fail: gap_resume_display_fail"; return
+                _gap_waiting = False
+                next_browse_at = time.time() + CFG.get("browse_interval_s", 3600)
+                alog("中间时段", "恢复抽奖", "中间时段结束, 恢复巡房参加")
             if _organize_waiting:
                 if DEVICE_LOCK is not None and not DEVICE_LOCK.held:
                     _ok, _reason = DEVICE_LOCK.acquire(wait_s=180)
