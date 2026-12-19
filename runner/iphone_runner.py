@@ -351,7 +351,7 @@ class WDAClient:
         target = bundle or DOUYIN
         s = self.call("POST", "/session", {"capabilities": {"alwaysMatch": {
             "bundleId": "com.apple.Preferences", "shouldTerminateApp": False,
-            "waitForQuiescence": False}}}, timeout=18)
+            "waitForQuiescence": False}}}, timeout=45)
         self.sid = s.get("sessionId") or s.get("value", {}).get("sessionId")
         try:
             self.call("POST", f"/session/{self.sid}/appium/settings",
@@ -360,7 +360,7 @@ class WDAClient:
             pass
         if target != "com.apple.Preferences":
             self.call("POST", f"/session/{self.sid}/wda/apps/launch",
-                      {"bundleId": target}, timeout=25)
+                      {"bundleId": target}, timeout=45)
             time.sleep(2)
         self.bundle = target
         try: open(r"C:\iphone-wda\session.txt", "w").write(self.sid or "")
@@ -595,6 +595,7 @@ def goto_follow_feed():
             except Exception: pass
             continue
         kind = page_kind(d)
+        alog("列表页", "回关注页", f"attempt{attempt} 页面{kind} 文字={d['txt'][:100]}")
         if kind == "follow_feed":
             # 确认在关注tab: 头像排存在即可; 点关注tab坐标237,72仅当不在关注时
             return d
