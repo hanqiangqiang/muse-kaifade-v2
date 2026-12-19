@@ -10,7 +10,7 @@
 |---|---|---|---|---|
 | 华为小米持续优化思考 | 每天 15:10 | 定时叫醒（黄金时段后） | 白天黄金时段（08:00–15:00）结束后的总归总：脚本预计算+逐小时对账、找问题、待查轮次定性并验证看板数字、记小版本推 GitHub。 | [douyin-fudai-phone-optimize-thinking.md](douyin-fudai-phone-optimize-thinking.md) |
 | 华为小米持续优化思考（晚间黄金时段后） | 每天 01:35 | 定时叫醒（黄金时段后） | 晚间黄金时段（20:00–01:30）结束后的总归总：同白天版，待查定性后验证云端看板、记小版本推 GitHub。 | [douyin-fudai-phone-optimize-thinking-night.md](douyin-fudai-phone-optimize-thinking-night.md) |
-| 抖音福袋凌晨四家AI复盘 | 每天 01:40 | 定时叫醒 | 凌晨把全天原始事实材料包给四家 AI 开放讨论找问题（Gemini 停用缺席），汇总优化结论；材料只给事实不给看法。 | [douyin-fudai-nightly-four-ai-review.md](douyin-fudai-nightly-four-ai-review.md) |
+| 抖音福袋凌晨四家AI复盘 | 每2天 01:40（下次2026-12-21） | 定时叫醒 | 凌晨把全天原始事实材料包给四家 AI 开放讨论找问题（Gemini 停用缺席），汇总优化结论；材料只给事实不给看法。 | [douyin-fudai-nightly-four-ai-review.md](douyin-fudai-nightly-four-ai-review.md) |
 | 抖音福袋待查结果凌晨检查 | 每天 03:00 | 定时叫醒（整理时段） | 整理时段查抖音通知给待查轮次定性（中奖才报用户），顺手做华为抖音每日重启。 | [douyin-fudai-result-check-3am.md](douyin-fudai-result-check-3am.md) |
 | 抖音福袋8点前收尾核对 | 每天 07:30 | 定时叫醒（整理时段） | 08:00 恢复抽奖前把前一天全天+当天凌晨轮次全部核对收尾，待查不许无期限留着，查不完写明剩什么卡在哪。 | [douyin-fudai-morning-wrapup-0730.md](douyin-fudai-morning-wrapup-0730.md) |
 | 手机抽奖看板刷新 | 每 2 分钟 | 脚本定时（不叫醒 AI，基本不费 token） | 脚本刷新云端手机抽奖看板数据，不操作手机。 | [iphone-fudai-kanban-refresh.md](iphone-fudai-kanban-refresh.md) |
@@ -24,4 +24,4 @@
 
 - 黄金时段 08:00–15:00、20:00–次日 01:30 抽奖；中间 15:00–20:00 不抽刷视频；01:30–03:00 不抽待命；03:00–08:00 整理停抽。
 - 机械活全是脚本：探活、看板刷新、归总预计算，正常不费 token，异常才叫醒。
-- 定时叫醒的只有：黄金时段后优化思考 2 次、查结果 2 次、凌晨四家复盘 1 次、每周 Gmail 1 次。
+- 定时叫醒的只有：黄金时段后优化思考 2 次、查结果 2 次、凌晨四家复盘每2天 1 次、每周 Gmail 1 次。
