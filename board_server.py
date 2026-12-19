@@ -565,7 +565,8 @@ _VALID_NON_TARGET_RE = re.compile(
     r"电动自行车|电瓶车|自行车|Osmo|大疆|相机|拍立得|洗衣|手机壳|保护壳|耳机|手环|手表", re.I)
 
 def _valid_room_disp(clean_room_fn, room):
-    disp = clean_room_fn(room) or str(room or "房间没读清")
+    raw = re.sub(r"（.*$", "", str(room or ""))
+    disp = clean_room_fn(raw) or str(room or "房间没读清")
     disp = re.sub(r"(\d{1,2}月\d{1,2}日?.*|\d{1,2}日.*|（.*|\(\d.*|\d{1,2}号.*)$", "",
                   re.sub(r"^@", "", str(disp))).strip(" .。·）)（(")
     return disp or str(room or "房间没读清")
@@ -652,7 +653,8 @@ def valid_rooms(now_dt, clean_room_fn, clean_prize_fn=None):
         if disp in skip_rooms or not _valid_prize_ok(cur["prize"]):
             continue
         prize_disp = clean_prize_fn(cur["prize"]) if clean_prize_fn else cur["prize"]
-        if not prize_disp or prize_disp == "奖品没读清":
+        if not prize_disp or prize_disp == "奖品没读清" or \
+                prize_disp.replace(" ", "") == cur["prize"].replace(" ", ""):
             prize_disp = cur["prize"]
         items.append({
             "room": cur["room"], "room_display": disp,
