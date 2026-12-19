@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Offline boundary test for 03:00-08:00 organize window (2026-12-19 user rule).
 Extracts the real gate functions from runner/watchdog source via ast and execs
 them with stubs - no phone, no runner/watchdog process is started."""
@@ -31,7 +31,7 @@ cases = [
 ]
 
 def check_runner(path):
-    env = {'time': time, 'CFG': {'organize_start': '03:00', 'organize_end': '08:00'},
+    env = {'time': time, 'CFG': {'organize_start': '03:00', 'organize_end': '08:00', 'gap_start': '15:00', 'gap_end': '20:00'},
            'now_dt': lambda: datetime.datetime.now().astimezone()}
     extract(path, ['_hhmm_min', 'in_organize_window', 'organize_gate'], env)
     for label, kw, want in cases:
@@ -39,15 +39,15 @@ def check_runner(path):
         assert got == want, f'{path} {label}: got {got} want {want}'
         print(f'PASS {os.path.basename(os.path.dirname(path))}/{os.path.basename(path)} {label} -> {got}')
     # config-driven window
-    assert env['organize_gate'](dt=dt(4, 0), cfg={'organize_start': '03:00', 'organize_end': '08:00'}, now_epoch=NOW) == 'organize_wait'
+    assert env['organize_gate'](dt=dt(4, 0), cfg={'organize_start': '03:00', 'organize_end': '08:00', 'gap_start': '15:00', 'gap_end': '20:00'}, now_epoch=NOW) == 'organize_wait'
     print('PASS config window 03:00-08:00 honored')
 
 def check_watchdog(path):
     env = {'time': time, 'datetime': datetime, 'json': json, 'os': os,
            'STATE_DIR': os.path.join(HERE, 'state'),
-           'cfg': lambda: {'organize_start': '03:00', 'organize_end': '08:00'},
+           'cfg': lambda: {'organize_start': '03:00', 'organize_end': '08:00', 'gap_start': '15:00', 'gap_end': '20:00'},
            'guarding': lambda: False}
-    extract(path, ['_hhmm_min', 'in_organize_window', '_pj_future', 'organize_blocks_resume', 'in_active_window'], env)
+    extract(path, ['_hhmm_min', 'in_organize_window', 'in_gap_window', '_pj_future', 'organize_blocks_resume', 'in_active_window'], env)
     assert env['in_organize_window'](dt(2, 59)) is False
     assert env['in_organize_window'](dt(3, 0)) is True
     assert env['in_organize_window'](dt(7, 59)) is True
@@ -79,3 +79,4 @@ if __name__ == '__main__':
     print('PASS config readback organize 03:00-08:00, all_prizes=false, icon_wait 30/32/42 extend 0, return/join =',
           cfg['return_lead_s'], '/', cfg['join_at_s'])
     print('ALL_ORGANIZE_TESTS_PASS')
+
