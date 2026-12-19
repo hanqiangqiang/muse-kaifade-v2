@@ -29,6 +29,7 @@ BRIDGE_LOG (bridge.jsonl next to this file),
 BRIDGE_TIMEOUT_PROBE/_ACTION/_SHOT/_SHELL (seconds).
 """
 import io
+import re
 import json
 import os
 import subprocess
@@ -100,30 +101,106 @@ def log_event(endpoint, ms, status, error=None):
         pass  # logging must never break the bridge
 
 
+_ocr = None
+_ocr_lock = threading.Lock()
+OCR_ENGINE = os.environ.get("OCR_ENGINE", "v4cpu")
+
+
 def get_ocr():
     global _ocr
     if _ocr is None:
-        from rapidocr_onnxruntime import RapidOCR
-
-        _ocr = RapidOCR()
+        if OCR_ENGINE == "v6dml":
+            from rapidocr import RapidOCR
+            from rapidocr.utils.typings import ModelType
+            try:
+                eng = RapidOCR(params={"Global.log_level": "warning",
+                                       "Det.model_type": ModelType.SMALL,
+                                       "Rec.model_type": ModelType.SMALL,
+                                       "EngineConfig.onnxruntime.use_dml": True})
+                _smoke(eng)
+            except Exception:
+                eng = RapidOCR(params={"Global.log_level": "warning",
+                                       "Det.model_type": ModelType.SMALL,
+                                       "Rec.model_type": ModelType.SMALL,
+                                       "EngineConfig.onnxruntime.use_dml": False})
+            _ocr = ("v6", eng)
+        else:
+            from rapidocr_onnxruntime import RapidOCR
+            _ocr = ("v4", RapidOCR())
     return _ocr
 
 
+def _smoke(eng):
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (720, 1560), "white").save(buf, format="PNG")
+    eng(buf.getvalue())
+
+
 def warmup_ocr():
-    """Load the OCR model (and run one tiny inference) at startup."""
+    """2 full-size + 1 region warmups BEFORE serving (tiny 64x32 is not enough:
+    first full after tiny measured 0.92-1.17s vs steady ~0.49s)."""
     t0 = time.time()
-    ocr = get_ocr()
+    kind, eng = get_ocr()
     try:
         from PIL import Image
-
-        buf = io.BytesIO()
-        Image.new("RGB", (64, 32), "white").save(buf, format="PNG")
-        with _ocr_lock:
-            ocr(buf.getvalue())
-    except Exception:  # noqa: BLE001 - model load alone still helps
+        for size in ((720, 1560), (720, 1560), (360, 260)):
+            buf = io.BytesIO()
+            Image.new("RGB", size, "white").save(buf, format="PNG")
+            with _ocr_lock:
+                _run(kind, eng, buf.getvalue())
+    except Exception:
         pass
-    log_event("warmup", (time.time() - t0) * 1000, 200)
+    log_event("warmup", (time.time() - t0) * 1000, 200)  # noqa: F821 (bridge.py)
     return True
+
+
+def _run(kind, eng, img_bytes):
+    if kind == "v6":
+        r = eng(img_bytes)
+        lines = []
+        boxes = getattr(r, "boxes", None)
+        txts = list(getattr(r, "txts", None) or [])
+        scores = list(getattr(r, "scores", None) or [None] * len(txts))
+        for i, text in enumerate(txts):
+            box = boxes[i] if boxes is not None and i < len(boxes) else None
+            if box is not None:
+                xs = [float(p[0]) for p in box]; ys = [float(p[1]) for p in box]
+                x, y = int(sum(xs) / len(xs)), int(sum(ys) / len(ys))
+            else:
+                x = y = -1
+            lines.append({"text": text,
+                          "score": round(float(scores[i]), 3) if scores[i] is not None else None,
+                          "x": x, "y": y})
+        return lines
+    result, _ = eng(img_bytes)
+    return [{"text": text, "score": round(float(score), 3),
+             "x": int(sum(p[0] for p in box) / 4),
+             "y": int(sum(p[1] for p in box) / 4)} for box, text, score in result or []]
+
+
+_CD_RE = re.compile(r"(?<![\d:：])(\d{1,2})\s*[:：]?\s*[（(]?\s*(\d{2})\s*[）)]?\s*后开奖")
+
+
+def ocr_lines(img_bytes, full_png=None):
+    """Drop-in for bridge /ocr body after region/scale crop.
+    Caller passes original full_png only for full-frame requests so the
+    strip-retry can run on the same screenshot (no extra screencap)."""
+    kind, eng = get_ocr()
+    with _ocr_lock:
+        lines = _run(kind, eng, img_bytes)
+        if kind == "v6" and full_png is not None:
+            txt = " ".join(l["text"] for l in lines if l["y"] > 350)
+            panel = "福袋奖品" in txt or "超级福袋" in txt
+            if panel and not _CD_RE.search(txt):
+                from PIL import Image
+                im = Image.open(io.BytesIO(full_png)).crop((0, 780, 720, 920))
+                im = im.resize((im.width * 2, im.height * 2))
+                buf = io.BytesIO(); im.save(buf, format="PNG")
+                for l in _run(kind, eng, buf.getvalue()):
+                    lines.append({"text": l["text"], "score": l["score"],
+                                  "x": l["x"] // 2, "y": l["y"] // 2 + 780})
+    return lines
 
 
 def adb(*args, timeout=TIMEOUT_ACTION):
@@ -302,20 +379,9 @@ class Handler(BaseHTTPRequestHandler):
                     buf = io.BytesIO()
                     im.save(buf, format="PNG")
                     img = buf.getvalue()
-                with _ocr_lock:
-                    result, _ = get_ocr()(img)
-                lines = []
-                for box, text, score in result or []:
-                    xs = [p[0] for p in box]
-                    ys = [p[1] for p in box]
-                    lines.append(
-                        {
-                            "text": text,
-                            "score": round(float(score), 3),
-                            "x": int(sum(xs) / 4 / scale) + ox,
-                            "y": int(sum(ys) / 4 / scale) + oy,
-                        }
-                    )
+                raw = ocr_lines(img, full_png=png if not region and scale == 1 else None)
+                lines = [{**l, "x": int(l["x"] / scale) + ox, "y": int(l["y"] / scale) + oy}
+                         for l in raw]
                 return self._json(
                     {
                         "shot_ms": int((t1 - t0) * 1000),
