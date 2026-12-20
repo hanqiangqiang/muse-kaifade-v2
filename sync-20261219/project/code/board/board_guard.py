@@ -49,7 +49,7 @@ def _recompute(merged):
             score["confirmed"] += 1
         else:
             score["unknown"] += 1
-        if "中奖" in res and "未中" not in res and "没中" not in res:
+        if "中奖" in res and "未中" not in res and "没中" not in res and "需核实" not in res:
             score["won"] += 1
         elif "未中" in res or "没中" in res:
             score["lost"] += 1
@@ -106,6 +106,11 @@ def validate_board(data, overrides=None, stale_s=180):
         if score.get("won", 0) + score.get("lost", 0) \
                 + score.get("pending", 0) != score.get("joined", 0):
             errors.append(f"{key}: won+lost+pending != joined")
+        _need = [r for r in merged if "需核实" in str(r.get("result") or "")]
+        if _need and (score.get("won") or 0) > want["won"]:
+            errors.append(
+                f"{key}: 含需核实轮次 {len(_need)} 条不得计 won "
+                f"(score.won={score.get('won')} 真中奖重算={want['won']})")
         # 2. 定性覆盖生效
         for o in overrides:
             if o.get("device") != key:
