@@ -107,12 +107,20 @@ def guard_block(now=None, status_path=STATUS_PATH):
     """守房/临近开奖保护: 返回 (是否禁止维护抢占, 原因)。
     guard开奖未到、doing含守房且状态新鲜、队列下一轮<=360秒, 都禁止。"""
     now = now or time.time()
+    path = os.path.join(os.path.dirname(status_path), "possibly_joined.json")
+    try:
+        with open(path, encoding="utf-8") as fh: pj = json.load(fh)
+        if pj.get("state") == "unknown" or pj.get("draw_epoch", 0) > now:
+            return True, "可能参加，守房保护"
+    except FileNotFoundError: pass
+    except Exception: return True, "可能参加记录不可读"
     try:
         with open(status_path, encoding="utf-8") as f:
             s = json.load(f)
     except Exception:
         return False, ""
     g = s.get("guard")
+    if g and g.get("state") == "unknown": return True, "守房结束时间未知"
     if g and g.get("draw_epoch", 0) > now - 60:
         return True, f"守房中({g.get('room')}, 开奖{int(g.get('draw_epoch',0)-now)}秒后)"
     if "守房" in str(s.get("doing", "")):

@@ -19,6 +19,10 @@
 回滚：停计划任务 FudaiBoardPreprocess 并删 board-data.json，云端自动回退。
 """
 import datetime, glob, hashlib, json, os, re, sys, time
+try:
+    from board_guard import validate_board
+except Exception:
+    validate_board = None
 
 TZ = datetime.timezone(datetime.timedelta(hours=8))
 DEVICES = [("huawei", "华为", r"C:\fudai"), ("xiaomi", "小米", r"C:\fudai-xiaomi"),
@@ -732,10 +736,29 @@ def main():
         t0 = time.time()
         try:
             data = build(now().strftime("%Y%m%d"))
-            tmp = OUT + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False)
-            os.replace(tmp, OUT)
+            # Gemini 2026-12-20 board publish guard: errors -> keep old data
+            guard_errors = []
+            if validate_board is not None:
+                try:
+                    _ov = load_json(OVERRIDES)
+                    guard_errors, guard_warnings = validate_board(
+                        data, overrides=_ov if isinstance(_ov, list) else [])
+                    for _w in guard_warnings:
+                        log("GUARD-WARN " + _w)
+                    for _e in guard_errors:
+                        log("GUARD-BLOCK " + _e)
+                    if not guard_errors:
+                        log("GUARD ok warnings=%d" % len(guard_warnings))
+                except Exception as _ge:
+                    log("GUARD-FAIL %s" % type(_ge).__name__)
+                    guard_errors = []
+            if guard_errors:
+                log("GUARD blocked publish, keep previous board-data.json")
+            else:
+                tmp = OUT + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(data, f, ensure_ascii=False)
+                os.replace(tmp, OUT)
             log("ok rounds=%s ms=%d" % (
                 {k: len(v["merged_rounds"]) for k, v in data["devices"].items()},
                 int((time.time() - t0) * 1000)))

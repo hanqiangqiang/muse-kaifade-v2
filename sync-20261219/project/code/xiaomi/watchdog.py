@@ -13,6 +13,7 @@ Every incident: alerts-YYYYMMDD.jsonl {found_ts, kind, level, actions, verify, e
 Never tap pay/confirm-payment. Never interrupt guarding （守房等开奖）.
 """
 import json, time, os, subprocess, urllib.request, re, datetime, hashlib
+import uuid
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); LOG_DIR = os.path.join(ROOT, "logs"); RUNNER_DIR = os.path.join(ROOT, "runner")
 STATE_DIR = os.path.join(ROOT, "state")
 os.makedirs(LOG_DIR, exist_ok=True); os.makedirs(STATE_DIR, exist_ok=True)
@@ -64,8 +65,9 @@ def in_night_gap_window(now=None):
     return start <= cur < end if start < end else (cur >= start or cur < end)
 def _pj_future():
     try:
-        pj = json.load(open(os.path.join(STATE_DIR, "possibly_joined.json"), encoding="utf-8"))
-        return float(pj.get("draw_epoch") or 0) > time.time()
+        with open(os.path.join(STATE_DIR, "possibly_joined.json"), encoding="utf-8") as fh:
+            pj = json.load(fh)
+        return pj.get("state") == "unknown" or float(pj.get("draw_epoch") or 0) > time.time()
     except Exception:
         return False
 def organize_blocks_resume(now=None):
@@ -138,6 +140,7 @@ def probe():
     try:
         r = subprocess.run(["adb", "-s", cfg()["device"], "shell", "echo", "ok"], capture_output=True, timeout=10)
         ok_adb = r.stdout.strip() == b"ok"; detail["adb"] = r.stdout.decode(errors="ignore").strip()
+        detail["adb_err"] = r.stderr.decode(errors="replace").strip()
     except Exception as e: detail["adb_err"] = str(e)
     try:
         # health.ok是手机echo结果不是bridge存活: 2026-12-15 22:17-22:40 bridge在8765监听却被报bridge=False, 每分钟白跑FudaiBridge任务。bridge有响应即存活, 手机通不通由ok_adb/health.ok表示
@@ -190,6 +193,11 @@ def heal_channel(ok_adb, ok_bridge, attempt):
         time.sleep(5)
     a, b, _ = probe()
     ok = a and b
+    if not a and _outage_active():
+        if _refused(str(actions)):
+            _note_refusal()
+        clog("channel_repair", f"断档处理中 actions={actions}")
+        return False
     alert("channel", 4, found, actions, f"probe adb={a} bridge={b}", escalate=note_result("channel", ok) if not ok else False)
     return ok
 def quiet_reconnect(ok_adb, ok_bridge):
@@ -219,9 +227,11 @@ def log_age(name):
     try: return time.time() - os.path.getmtime(os.path.join(LOG_DIR, name))
     except Exception: return 1e9
 def guarding():
+    if _pj_future(): return True
     try:
         s = json.load(open(os.path.join(STATE_DIR, "status-now.json"), encoding="utf-8"))
         g = s.get("guard")
+        if g and g.get("state") == "unknown": return True
         if g and g.get("draw_epoch", 0) > time.time() - 60: return True
         if g: return False  # 开奖已过, 旧守房状态不挡拉起
         if "守房" in str(s.get("doing", "")):
@@ -422,6 +432,9 @@ def handle_log_stale(found, act_age, brw_age):
         time.sleep(5)
         age = log_age(f"actions-{today}.jsonl") if not os.path.exists(os.path.join(STATE_DIR, "stop")) else log_age(f"browse-{today}.jsonl")
         if age < before: ok = True; break
+    if _outage_active():
+        clog("runner_resume_attempt", f"等待业务证据 log_advancing={ok}")
+        return ok
     alert("log_stale", 3, found, actions, f"log_advancing={ok}", escalate=note_result("log_stale", ok))
     return ok
 _last_sig = None; _sig_since = 0; _pending_after_guard = None
@@ -520,6 +533,9 @@ def resume_dead_runner(found, act_age, brw_age, wait_cap_s=200):
         time.sleep(5)
         age = log_age(f"browse-{today}.jsonl") if os.path.exists(os.path.join(STATE_DIR, "stop")) else log_age(f"actions-{today}.jsonl")
         if age < before: ok = True; break
+    if _outage_active():
+        clog("runner_resume_attempt", f"等待业务证据 log_advancing={ok}")
+        return True
     alert("log_stale", 3, found, actions, f"log_advancing={ok}", escalate=note_result("log_stale", ok))
     return True
 _last_rate_check = [0]
@@ -574,6 +590,11 @@ def page_review():
     guard = guarding(); runner_active = act_age < 90
     try: failure_rate_check()
     except Exception: pass
+    if guard and act_age > 180 and _pj_future() and DeviceLock is not None:
+        # 仅重启已死的守房进程，活锁或维护锁由原函数判断，不走页面操作。
+        if not os.path.exists(os.path.join(STATE_DIR, "stop")):
+            resume_dead_runner(iso(), act_age, brw_age, wait_cap_s=0)
+        return
     if act_age > 120 and brw_age > 120 and not guard:
         # 程序已停: 先拉起, 不让读屏失败/维护锁挡住拉起(08:59停8分43秒;
         # 2026-12-15 10:35队列临近开奖维护锁被拒, 死runner无人拉起)
@@ -604,6 +625,133 @@ def page_review():
         _last_sig = None; _sig_since = now; return
     if same_s > 180 and page not in ("feed",) and not runner_active:
         _with_maintenance_lock(handle_stuck, found, text); _last_sig = None; _sig_since = now; return
+def _read_outage():
+    try:
+        with open(os.path.join(STATE_DIR, "adb_outage.json"), encoding="utf-8") as fh:
+            return json.load(fh)
+    except FileNotFoundError:
+        return {}
+
+def _outage_active():
+    return _read_outage().get("phase") in ("pending", "alerted", "awaiting_business")
+
+def _store(name, obj):
+    path = os.path.join(STATE_DIR, name)
+    with open(path + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump(obj, fh, ensure_ascii=False)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(path + ".tmp", path)
+
+def _refused(detail):
+    return bool(re.search(r"10061|refused|拒绝", detail, re.I))
+
+def _note_refusal():
+    s = _read_outage()
+    if s and not s.get("refused"):
+        s.update(refused=True, last_retry=time.time())
+        _store("adb_outage.json", s)
+
+def business_after(since, now):
+    # ts_start 和 ts_end 必须都属于新健康区间，拒绝旧动作补写、列表和启动心跳。
+    for t in (now, now - 86400):
+        name = datetime.datetime.fromtimestamp(t).strftime("actions-%Y%m%d.jsonl")
+        try:
+            with open(os.path.join(LOG_DIR, name), "rb") as fh:
+                fh.seek(0, 2)
+                fh.seek(max(0, fh.tell() - 1048576))
+                lines = fh.read().decode("utf-8", "replace").splitlines()
+        except OSError:
+            continue
+        for raw in reversed(lines):
+            try:
+                r = json.loads(raw)
+                start = datetime.datetime.fromisoformat(r["ts_start"]).timestamp()
+                end = datetime.datetime.fromisoformat(r["ts_end"]).timestamp()
+                if not since < start <= end <= now or r.get("mode") != "live": continue
+                room, action, result = r["room"], r["action"], r["result"]
+                if not room or room in ("列表页", "通道", "主页推荐", "查房", "汇总"): continue
+                secs = r.get("countdown_s")
+                panel = (action == "读奖品倒计时" and type(secs) is int and 0 < secs <= 3600
+                         and abs(datetime.datetime.fromisoformat(r["draw_at"]).timestamp() - start - secs) <= 5)
+                joined = action == "确认" and result.startswith(("参加成功 ", "面板已全部达成, 参加成功 ")) and r.get("draw_at")
+                if joined:
+                    joined = end < datetime.datetime.fromisoformat(r["draw_at"]).timestamp() <= end + 3600
+                guard = action == "守房/开奖" and result.startswith(("未中奖（弹窗读到）", "弹窗含中奖字样需核实"))
+                patrol = action == "等图标" and result.startswith("发现[") and r.get("icon_first_seen_s") is not None
+                if panel or joined or guard or patrol:
+                    return {"ts": end, "room": room, "action": action, "code_ver": r.get("code_ver")}
+            except (ValueError, TypeError, AttributeError, KeyError, OverflowError):
+                continue
+
+def outage_tick(ok_adb, ok_bridge, detail, expected, now=None):
+    """先持久化断档事件，再写告警日志和升级文件。桥在线仅开始新的业务观察区间。"""
+    now = time.time() if now is None else now
+    s = _read_outage()
+    old = dict(s)
+    event = None
+    if not ok_adb:
+        if s.get("phase") not in ("pending", "alerted", "awaiting_business"):
+            if not expected: return {}
+            s = dict(incident_id=cfg().get("device_id","device")+"-"+uuid.uuid4().hex,
+                     phase="pending", first_seen=now, events=[])
+        if _refused(str(detail.get("adb_err","")) + str(detail.get("adb",""))):
+            s["refused"] = True
+        if s["phase"] == "awaiting_business":
+            s.update(phase="alerted", healthy_since=None)
+        if s["phase"] == "pending" and not expected:
+            s = {}
+        elif s["phase"] == "pending" and now - s["first_seen"] >= 60:
+            s.update(phase="alerted", opened_at=now)
+            event = "adb_outage"
+    elif s.get("phase") == "pending":
+        s = {}
+    elif s.get("phase") in ("alerted", "awaiting_business"):
+        if not ok_bridge:
+            s.update(phase="alerted", healthy_since=None)
+        elif s["phase"] == "alerted":
+            s.update(phase="awaiting_business", healthy_since=now)
+        else:
+            evidence = business_after(s["healthy_since"], now)
+            if evidence:
+                s.update(phase="recovered", recovered_at=now, evidence=evidence)
+                event = "adb_outage_recovered"
+    if event:
+        row = dict(ts=iso(), incident_id=s["incident_id"], kind=event, src="watchdog",
+                   first_seen=s["first_seen"], escalate=event == "adb_outage", delivery="pending_muse")
+        if row["escalate"]:
+            row["failure"] = "port_refused" if s.get("refused") else "adb_down"
+            row["operator_action"] = "请检查手机连接，若 5555 不监听，请插数据线重新开启无线 ADB。"
+        else:
+            row["evidence"] = s["evidence"]
+        s["events"].append(row)
+    if s != old: _store("adb_outage.json", s)
+    if event:
+        name = datetime.datetime.fromtimestamp(now).strftime("alerts-%Y%m%d.jsonl")
+        with open(os.path.join(LOG_DIR, name), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        if row["escalate"]: _store("escalation.json", row)
+    return s
+
+def monitor_outage(ok_adb, ok_bridge, detail):
+    try:
+        today = f"{datetime.datetime.now():%Y%m%d}"
+        guard = guarding()
+        drawing = guard or log_age(f"actions-{today}.jsonl") <= 180
+        expected = (in_active_window(guard=guard) and (drawing or not cfg().get("four_conditions"))
+                    and not os.path.exists(os.path.join(STATE_DIR, "stop"))
+                    and not (DeviceLock and maintenance_lock_active(read_lock())))
+        return outage_tick(ok_adb, ok_bridge, detail, expected)
+    except Exception as exc:
+        clog("outage_error", str(exc))
+        return {}
+
+def retry_due(s):
+    if time.time() - s.get("last_retry", 0) < 300: return False
+    s["last_retry"] = time.time()
+    _store("adb_outage.json", s)
+    return True
+
 if __name__ == "__main__":
     last = None; fails = 0; heals = 0; last_review = 0
     clog("watchdog_start", f"pid={os.getpid()} {VERSION} graded L1payment L2stuck L3logstale L4channel L5guard-record review=60s")
@@ -613,6 +761,7 @@ if __name__ == "__main__":
         except Exception as e:
             clog("display_profile_err", str(e))
         ok_adb, ok_bridge, detail = probe(); state = (ok_adb, ok_bridge)
+        incident = monitor_outage(ok_adb, ok_bridge, detail)
         if state != last:
             clog("probe_state", f"adb={ok_adb} bridge={ok_bridge} {detail}"); last = state
         if ok_adb and ok_bridge:
@@ -626,8 +775,12 @@ if __name__ == "__main__":
             _t = f"{datetime.datetime.now():%Y%m%d}"
             _act_age = log_age(f"actions-{_t}.jsonl")
             _drawing = _act_age <= 180 or guarding()
-            if _act_age > 180 and not guarding():
+            if _act_age > 180 and not guarding() and (ok_adb or not incident or (not incident.get("refused") and "last_resume" not in incident)):
                 # 走resume_dead_runner统一入口: 维护持锁时等释放再拉, 不许探活失败分支绕锁反复拉起
+                if incident and not ok_adb:
+                    incident["last_resume"] = time.time()
+                    try: _store("adb_outage.json", incident)
+                    except OSError as e: clog("outage_write_error", str(e))
                 resume_dead_runner(iso(), _act_age, log_age(f"browse-{_t}.jsonl"))
                 clog("stale_resume_probe_fail", "probe fail + log stale>180, via resume_dead_runner")
             fails += 1
@@ -646,6 +799,12 @@ if __name__ == "__main__":
                 try: quiet_reconnect(ok_adb, ok_bridge)
                 except Exception as e: clog("quiet_reconnect_err", str(e))
                 fails = 0; last = None
+            elif fails >= 2 and not ok_adb and incident.get("refused"):
+                # 已确认端口拒绝，避免重启公共服务；仍定期重连以发现插线恢复。
+                try:
+                    if retry_due(incident): quiet_reconnect(False, ok_bridge)
+                except Exception as e: clog("outage_retry_err", str(e))
+                fails = 0
             elif fails >= 2:
                 heals += 1
                 try: heal_channel(ok_adb, ok_bridge, attempt=heal_attempt_for(heals))

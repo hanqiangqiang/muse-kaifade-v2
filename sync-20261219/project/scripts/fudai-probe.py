@@ -33,6 +33,19 @@ foreach($pair in @(@('huawei','C:\fudai'),@('xiaomi','C:\fudai-xiaomi'))){
     Write-Output ("STATUS $k ts="+$j.ts+" guard="+$g+" doing="+$j.doing)}
   Get-ChildItem (Join-Path $r 'state') -Filter '*stop*' -ErrorAction SilentlyContinue |
     ForEach-Object { Write-Output ("STOP $k "+$_.Name+" "+$_.LastWriteTime.ToString('yyyy-MM-ddTHH:mm:ss')) }
+  foreach($n in 'adb_outage','escalation'){
+    $p=Join-Path $r "state\$n.json"
+    if(Test-Path $p){try{
+      $j=Get-Content $p -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop
+      Write-Output ("EVENT $k "+($j|ConvertTo-Json -Compress -Depth 8))
+    }catch{}}
+  }
+  foreach($day in @($today,(Get-Date).AddDays(-1).ToString('yyyyMMdd'))){
+    $p=Join-Path $r "logs\alerts-$day.jsonl"
+    if(Test-Path $p){Get-Content $p -Tail 200 -Encoding UTF8 | ForEach-Object {
+      if($_ -match '"incident_id"|"escalate"\s*:\s*true'){Write-Output ("EVENT $k "+$_)}
+    }}
+  }
   $a=Join-Path $r "logs\alerts-$today.jsonl"
   if(Test-Path $a){ Get-Content $a -Tail 20 -Encoding UTF8 | ForEach-Object {
     if($_ -match '付款|pay'){ Write-Output ("PAYALERT $k "+$_) } } }
@@ -53,7 +66,8 @@ foreach($t in @('FudaiRunner','FudaiWatchdog','FudaiXiaomiRunner','FudaiXiaomiWa
 
 def load_state():
     try:
-        return json.load(open(STATE_FILE))
+        with open(STATE_FILE, encoding="utf-8") as fh:
+            return json.load(fh)
     except Exception:
         return {"fps": {}, "ssh_fail": 0}
 
@@ -63,7 +77,10 @@ def save_state(st):
         return
     os.makedirs(STATE_DIR, exist_ok=True)
     tmp = STATE_FILE + ".tmp"
-    json.dump(st, open(tmp, "w"))
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(st, fh)
+        fh.flush()
+        os.fsync(fh.fileno())
     os.replace(tmp, STATE_FILE)
 
 
@@ -77,9 +94,34 @@ def fetch():
 
 
 def parse(text):
-    d = {"files": {}, "status": {}, "stops": [], "tasks": {}, "payalerts": [], "boardfile": None, "boardscore": {}}
+    d = {"events": [], "outages": {}, "files": {}, "status": {}, "stops": [], "tasks": {}, "payalerts": [], "boardfile": None, "boardscore": {}}
     for line in text.splitlines():
-        line = line.strip()
+        line = line.strip().lstrip("\ufeff")
+        if line.startswith("EVENT "):
+            try:
+                _, dev, raw = line.split(" ", 2)
+                row = json.loads(raw)
+                if not isinstance(row, dict): continue
+                if "phase" in row:
+                    d["outages"][dev] = row["phase"]
+                # 兼容仅保存 phase 的旧快照。两种事件可在一次轮询内分别补齐。
+                if "events" not in row and row.get("phase") in ("alerted","awaiting_business","recovered"):
+                    kinds = ["adb_outage"]
+                    if row["phase"] == "recovered": kinds.append("adb_outage_recovered")
+                    row["events"] = [dict(row, kind=k) for k in kinds]
+                for event in row.get("events", [row]):
+                    if not isinstance(event, dict): continue
+                    key, kind = event.get("incident_id"), event.get("kind")
+                    if not key and event.get("escalate") is True and kind != "payment_page":
+                        age = age_secs(event.get("ts"), datetime.datetime.now(TZ))
+                        if age is None or not 0 <= age <= 900: continue
+                        key = dev + "-" + str(event.get("src", "legacy")) + "-" + event["ts"]
+                        event = dict(event, incident_id=key)
+                    if isinstance(key, str) and key and isinstance(kind, str) and kind:
+                        d["events"].append(dict(event, device=dev))
+            except (TypeError, ValueError):
+                continue
+            continue
         if line.startswith("FILE "):
             p = line.split(" ")
             if len(p) >= 4:
@@ -294,10 +336,14 @@ def main():
     per, anoms = anomalies(d, now)
     anoms = anoms + board_anomalies(d, now, st)
     fps = {fp: detail for fp, detail in anoms}
-    decide(st, fps, now, per)
+    for dev, phase in d["outages"].items():
+        if phase in ("alerted", "awaiting_business"):
+            for suffix in ("status_stale", "actions_stale", "resume_failed", "standby_stale"):
+                fps.pop(dev + "_" + suffix, None)
+    decide(st, fps, now, per, d["events"])
 
 
-def decide(st, fps, now, per):
+def decide(st, fps, now, per, events=()):
     epoch = now.timestamp()
     old = st.get("fps", {})
     wake_list, new_fps = [], {}
@@ -312,15 +358,34 @@ def decide(st, fps, now, per):
         else:
             new_fps[fp] = rec
     st["fps"] = new_fps  # 消失的指纹自动清除=恢复
-    save_state(st)
-    if wake_list:
-        payload = {"period": per, "at": now.isoformat(timespec="seconds"),
+    emitted = st.setdefault("incident_wakes", {})
+    fresh = []
+    for event in sorted(events, key=lambda e: e["kind"] == "adb_outage_recovered"):
+        key = json.dumps([event["incident_id"], event["kind"]], separators=(",", ":"))
+        if key not in emitted:
+            emitted[key] = epoch
+            fresh.append(event)
+    if wake_list or fresh:
+        payload = {"period": per, "at": now.isoformat(timespec="seconds"), "events": fresh,
                    "anomalies": [{"fp": f, "detail": d, "kind": k} for f, d, k in wake_list]}
-        reason = "福袋探活异常：" + "；".join(d for _, d, _ in wake_list)[:300]
-        print("WAKE\t%s\t%s" % (reason, json.dumps(payload, ensure_ascii=False)))
+        details = []
+        for e in fresh:
+            msg = e.get("operator_action") or ("业务已恢复" if e["kind"] == "adb_outage_recovered" else "需核查")
+            details.append(f"{e['device']} {e['kind']} {msg}")
+        reason = "福袋探活：" + "；".join(details + [d for _, d, _ in wake_list])[:300]
+        print("WAKE\t%s\t%s" % (" ".join(reason.split()), json.dumps(payload, ensure_ascii=False)), flush=True)
     else:
-        print("SILENT\t探活正常 period=%s active_fps=%s\t{}" % (per, list(fps.keys())))
+        print("SILENT\t无新增告警 period=%s active_fps=%s\t{}" % (per, list(fps.keys())))
+    # 仅记已输出。输出后崩溃可重放，Muse 须按同键幂等转发并另存回执。
+    save_state(st)
 
 
 if __name__ == "__main__":
-    main()
+    if DRY or os.name != "posix":
+        main()
+    else:
+        import fcntl
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(STATE_FILE + ".lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            main()
