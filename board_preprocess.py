@@ -264,6 +264,13 @@ def run_state():
             "updated_at": data.get("updated_at") if parse_iso(data.get("updated_at")) else None}
 
 
+def _is_won(res):
+    """真中奖判定: 含中奖且不含未中/没中/需核实。
+    「弹窗含中奖字样需核实」是优惠券弹窗待查, 不是中奖 (2026-12-20 won2假中奖)。"""
+    res = str(res or "")
+    return "中奖" in res and "未中" not in res and "没中" not in res and "需核实" not in res
+
+
 def merge_and_score(today_rounds, stats_rounds, suggestions, guard_rounds=None):
     """合并去重（同房间+开奖时间），战绩程序聚合。"""
     merged, seen = [], {}
@@ -284,7 +291,7 @@ def merge_and_score(today_rounds, stats_rounds, suggestions, guard_rounds=None):
                     old["confirmed"] = r["confirmed"]
                 old_res, new_res = str(old.get("result") or ""), str(r.get("result") or "")
                 if ("未中" in new_res or "没中" in new_res
-                        or ("中奖" in new_res and "未中" not in new_res)) \
+                        or _is_won(new_res)) \
                         and "未中" not in old_res and "没中" not in old_res:
                     old["result"] = r["result"]
                 continue
@@ -309,7 +316,7 @@ def merge_and_score(today_rounds, stats_rounds, suggestions, guard_rounds=None):
             score["confirmed"] += 1
         elif conf is False or conf is None:
             score["unknown"] += 1
-        if "中奖" in res and "未中" not in res and "没中" not in res:
+        if _is_won(res):
             score["won"] += 1
         elif "未中" in res or "没中" in res:
             score["lost"] += 1
