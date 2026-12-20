@@ -109,7 +109,7 @@ def alert(kind, level, found_ts, actions, verify, escalate=False):
     return row
 def cfg():
     c = {"device": "", "bridge": ""}
-    try: c.update(json.load(open(os.path.join(RUNNER_DIR, "config.json"), encoding="utf-8")))
+    try: c.update(json.load(open(os.path.join(RUNNER_DIR, "config.json"), encoding="utf-8-sig")))
     except Exception: pass
     return c
 def token():
