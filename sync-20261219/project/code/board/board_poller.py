@@ -180,7 +180,7 @@ def build_powershell(today):
         parts.append(
             "$p='%s\\logs\\actions-%s.jsonl';"
             "try{if(Test-Path $p){$sel=@(Select-String -Path $p "
-            "-Pattern '\"action\"\\s*:\\s*\"(错过|轮次汇总|参加成功截图|守房截图未确认|守房/开奖)\"' -Encoding UTF8 "
+            "-Pattern '\"action\"\\s*:\\s*\"(错过|轮次汇总|参加成功截图|守房截图未确认|守房/开奖|确认)\"' -Encoding UTF8 "
             "| ForEach-Object {$_.Line});"
             "[Console]::Out.WriteLine('FRAME %s actions ok '+"
             "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("
@@ -189,6 +189,17 @@ def build_powershell(today):
             "catch{[Console]::Out.WriteLine('FRAME %s actions error')};" %
             (root, today, key, key, key)
         )
+    # 查通知定性覆盖与 Windows 预处理同口径：直读回退也必须套，
+    # 否则 exclude/lost 不生效，云端数字与 Windows 对不上（2026-12-19）。
+    parts.append(
+        "try{if(Test-Path 'C:\\\\fudai-board\\\\result_overrides.json')"
+        "{[Console]::Out.WriteLine('FRAME board overrides ok '+"
+        "[Convert]::ToBase64String([IO.File]::ReadAllBytes("
+        "'C:\\\\fudai-board\\\\result_overrides.json')))}"
+        "else{[Console]::Out.WriteLine('FRAME board overrides missing')}}"
+        "catch{[Console]::Out.WriteLine('FRAME board overrides error')};"
+        "[Console]::Out.Flush();"
+    )
     return "".join(parts)
 
 
@@ -200,7 +211,9 @@ def parse_frames(lines):
         if len(parts) < 4 or parts[0] != "FRAME":
             continue
         _tag, device, kind, state = parts[:4]
-        if device not in ("huawei", "xiaomi", "iphone") or kind not in ("status", "actions", "profile"):
+        if (device, kind) != ("board", "overrides") and (
+                device not in ("huawei", "xiaomi", "iphone")
+                or kind not in ("status", "actions", "profile")):
             continue
         if state not in ("ok", "missing", "error"):
             continue
@@ -221,7 +234,7 @@ def run_fetch(today, deadline_secs=FETCH_DEADLINE_SECS):
     timed_out = False
     try:
         fd = proc.stdout.fileno()
-        while len(parse_frames(lines)) < 7:
+        while len(parse_frames(lines)) < 8:
             remaining = deadline_secs - (time.monotonic() - started)
             if remaining <= 0:
                 timed_out = True
@@ -243,7 +256,7 @@ def run_fetch(today, deadline_secs=FETCH_DEADLINE_SECS):
                     lines.append(line)
         # buf 里残留的无换行内容是截断帧，丢弃不解析，防半帧串台。
         truncated = bool(buf.strip())
-        if timed_out or len(parse_frames(lines)) < 7:
+        if timed_out or len(parse_frames(lines)) < 8:
             if proc.poll() is None:
                 proc.kill()
         try:
@@ -264,7 +277,7 @@ def run_fetch(today, deadline_secs=FETCH_DEADLINE_SECS):
         raise FetchError(cat, msg, duration_ms, payload)
     return {
         "frames": frames,
-        "partial_actions": len(frames) < 7,
+        "partial_actions": len(frames) < 8,
         "truncated": truncated,
         "timed_out": timed_out,
         "duration_ms": duration_ms,
@@ -687,6 +700,13 @@ def clean_prize_display(prize):
     return "奖品没读清"
 
 
+def _is_won(res):
+    """真中奖判定: 含中奖且不含未中/没中/需核实。
+    「弹窗含中奖字样需核实」是优惠券弹窗待查, 不是中奖 (2026-12-20 won2假中奖)。"""
+    res = str(res or "")
+    return "中奖" in res and "未中" not in res and "没中" not in res and "需核实" not in res
+
+
 def merge_and_score(today_rounds, stats_rounds, guard_rounds=None):
     """合并去重（同房间+开奖时间），战绩聚合。与 board_preprocess 同口径。"""
     merged, seen = [], {}
@@ -707,7 +727,7 @@ def merge_and_score(today_rounds, stats_rounds, guard_rounds=None):
                     old["confirmed"] = r["confirmed"]
                 old_res, new_res = str(old.get("result") or ""), str(r.get("result") or "")
                 if ("未中" in new_res or "没中" in new_res
-                        or ("中奖" in new_res and "未中" not in new_res)) \
+                        or _is_won(new_res)) \
                         and "未中" not in old_res and "没中" not in old_res:
                     old["result"] = r["result"]
                 continue
@@ -732,7 +752,7 @@ def merge_and_score(today_rounds, stats_rounds, guard_rounds=None):
             score["confirmed"] += 1
         elif conf is False or conf is None:
             score["unknown"] += 1
-        if "中奖" in res and "未中" not in res and "没中" not in res:
+        if _is_won(res):
             score["won"] += 1
         elif "未中" in res or "没中" in res:
             score["lost"] += 1
@@ -741,6 +761,52 @@ def merge_and_score(today_rounds, stats_rounds, guard_rounds=None):
         p = r["prize_display"]
         score["by_prize"][p] = score["by_prize"].get(p, 0) + 1
     return merged, score
+
+
+def apply_overrides(key, merged, overrides):
+    """查通知定性覆盖，与 Windows board_preprocess.apply_overrides 同口径。
+
+    exclude=查无通知且没参加成功，不计入参加数；lost=通知确认未中。
+    按台+房名包含+开奖分钟匹配，原始日志不改。直读回退必须套，
+    否则云端战绩与 Windows 预处理对不上（2026-12-19 探活异常）。
+    """
+    if not isinstance(overrides, list) or not merged:
+        return merged, None
+    out = []
+    for r in merged:
+        hit = None
+        for o in overrides:
+            if not isinstance(o, dict) or o.get("device") != key:
+                continue
+            if str(o.get("draw_minute") or "") != str(r.get("draw_at") or "")[:16]:
+                continue
+            if str(o.get("room_contains") or "") not in str(r.get("room") or ""):
+                continue
+            hit = o
+            break
+        if hit and hit.get("action") == "exclude":
+            continue
+        if hit and hit.get("action") == "lost":
+            r = dict(r)
+            r["result"] = "未中奖（通知确认）"
+            r["confirmed"] = True
+            r["unconfirmed_shot"] = None
+        out.append(r)
+    if len(out) == len(merged) and all(
+            str(r.get("result") or "") != "未中奖（通知确认）" for r in out):
+        return merged, None
+    merged2, score = merge_and_score(out, [])
+    return merged2, score
+
+
+def parse_overrides(frame):
+    if not frame or frame[0] != "ok" or not frame[1]:
+        return None
+    try:
+        data = json.loads(base64.b64decode(frame[1]).decode("utf-8", "replace"))
+    except Exception:
+        return None
+    return data if isinstance(data, list) else None
 
 
 def normalize_no_today_record(dev, today, fetched_dt):
@@ -780,6 +846,7 @@ def build_devices(frames, fetched_dt, today, actions_cache, shot_sink=None):
     shot_sink 收集匹配上的截图内部记录，供后台线程增量读取；不进快照。
     """
     devices = {}
+    overrides = parse_overrides(frames.get(("board", "overrides")))
     for key, label, _root in DEVICES:
         s_frame = frames.get((key, "status"))
         a_frame = frames.get((key, "actions"))
@@ -842,6 +909,9 @@ def build_devices(frames, fetched_dt, today, actions_cache, shot_sink=None):
             # 直读回退与预处理同口径：合并轮次+战绩，未确认轮不贴成功图。
             dev["merged_rounds"], dev["score"] = merge_and_score(
                 dev["today_rounds"], stats_rounds, guard_rounds)
+            _m, _s = apply_overrides(key, dev["merged_rounds"], overrides)
+            if _s is not None:
+                dev["merged_rounds"], dev["score"] = _m, _s
             # 当前守房那一轮的核验成功截图贴到设备卡；未确认不贴。
             guard = (dev.get("status") or {}).get("guard") or {}
             draw_epoch = guard.get("draw_epoch")
@@ -872,6 +942,9 @@ def build_devices(frames, fetched_dt, today, actions_cache, shot_sink=None):
                 stats_rounds = ((dev.get("status") or {}).get("stats") or {}).get("rounds") or []
                 dev["merged_rounds"], dev["score"] = merge_and_score(
                     dev["today_rounds"], stats_rounds)
+                _m, _s = apply_overrides(key, dev["merged_rounds"], overrides)
+                if _s is not None:
+                    dev["merged_rounds"], dev["score"] = _m, _s
             else:
                 dev["actions_error"] = "今日记录这次没读到，今日数不完整"
         if key == "xiaomi":
@@ -892,10 +965,12 @@ def fetch_preprocessed(today, fetched_dt, shot_sink):
           "catch{[Console]::Out.WriteLine('MISSING')}")
     enc = base64.b64encode(ps.encode("utf-16le")).decode()
     try:
+        # 通道慢时连接就要十几秒，20 秒会误判预处理读不到而掉直读回退
+        # （2026-12-19）；放宽到 45 秒，仍读不到才回退。
         proc = subprocess.run(SSH + ["powershell", "-NoProfile",
                                      "-EncodedCommand", enc],
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              timeout=20)
+                              timeout=45)
         lines = proc.stdout.decode("ascii", "ignore").strip().splitlines()
         if not lines or lines[0] == "MISSING":
             return None
