@@ -1798,6 +1798,35 @@ def room_frame(room, d):
         raise RoomLost("无法确认原主播，停止本次房内操作")
     return d
 
+def comment_composer_ok(room, d):
+    """点去发表评论后评论框/键盘遮住顶部名片(2026-12-20 23:14陈泽原始帧:
+    名片消失, 预设评论+发送钮在屏), same_host必误拦、评论发不出连丢四轮
+    (旭旭宝宝22:41/陈伯22:51,23:01/陈泽23:14)。身份已在点按钮前同帧
+    核验(room_frame at attempt start); 此帧只认评论框正向证据放行:
+    发送钮(y>350)+预设评论/大家说文字。名片在屏且确属他人仍拦;
+    列表/锁屏/登录页不放行。"""
+    if not d or is_live_list(d) or is_lock_screen(d) or is_login_page(d):
+        return False
+    offset = geo("exit_xy")[1] - GEO_DEFAULT["exit_xy"][1]
+    names = [l for l in d.get("lines", []) if 100 <= l.get("x", 0) <= 320
+             and 82 + offset <= l.get("y", 0) <= 102 + offset
+             and re.search(r"[A-Za-z\u4e00-\u9fff]", l["text"])
+             and not re.search(r"点赞|本场|人气第|^(已关注|关注|会员|小时榜)$", l["text"].strip())]
+    if len(names) == 1 and names[0].get("score", 1) >= .85:
+        nm = names[0]["text"].strip()
+        if is_followed(nm) and not (COORD is not None and hasattr(COORD, "core_match")
+                                     and COORD.core_match(nm, room)):
+            return False  # 名片确属他人: 真跨房, 拦
+    lines = d.get("lines", [])
+    has_send = any(l["text"].strip() == "发送" and l.get("y", 0) > 350 for l in lines)
+    has_preset = any(("点点关注" in l["text"] or "大家说" in l["text"]) for l in lines)
+    return bool(has_send and has_preset)
+
+def room_frame_after_comment_tap(room, d):
+    if d is not None and (same_host(room, d) or comment_composer_ok(room, d)):
+        return d
+    return room_frame(room, d)  # 抛RoomLost, 保持原保护
+
 
 def wait_icon(room, wait=30, selected_return=False):
     """返回 (hits, d, meta): meta含icon_first_seen_s(首次可见秒数, 供50次样本校准)、
@@ -2454,12 +2483,12 @@ def _join_panel_inner(room, d, secs, prize):
         tap(btn[0]["x"], btn[0]["y"]); clicked_kinds.add(btn_kind(btn[0]["text"]))
         alog(room, "参加", f"第{attempt+1}次延迟{delay:.1f}秒点{btn[0]['text']}({btn[0]['x']},{btn[0]['y']})参加时剩余约{secs}秒",
              t0, tap={"x": btn[0]["x"], "y": btn[0]["y"]}, countdown_s=secs, prize=prize)
-        time.sleep(1.5); d = room_frame(room, ocr_safe())
+        time.sleep(1.5); d = room_frame_after_comment_tap(room, ocr_safe()) if btn_kind(btn[0]["text"]) == "comment" else room_frame(room, ocr_safe())
         txt2, _ = panel(d)
         # 去发表评论形态(陈伯实测): 点按钮弹出评论框(预设"点点关注"), 还要点发送才算参加
         snd = [l for l in d.get("lines", []) if l["text"].strip() == "发送"]
         if snd and btn_kind(btn[0]["text"]) == "comment":
-            tap(snd[0]["x"], snd[0]["y"]); time.sleep(3); d = room_frame(room, ocr_safe()); txt2, _ = panel(d)
+            tap(snd[0]["x"], snd[0]["y"]); time.sleep(3); d = room_frame_after_comment_tap(room, ocr_safe()); txt2, _ = panel(d)
             alog(room, "参加", f"去发表评论后点发送({snd[0]['x']},{snd[0]['y']})")
         # diamond confirm dialog: <=1 pay, >1 stop
         dm = diamond_fee(txt2)
