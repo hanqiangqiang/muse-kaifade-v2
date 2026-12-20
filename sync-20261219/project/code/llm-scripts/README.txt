@@ -1,0 +1,1 @@
+Qwen3-4B Q4_K_M via llama.cpp b13408 Vulkan. On-demand only, no autostart. Chat: llama-cli -m C:\llm\models\Qwen3-4B-Q4_K_M.gguf -ngl 99 -c 4096 -t 4 --prio -1. Server: llama-server -m C:\llm\models\Qwen3-4B-Q4_K_M.gguf -ngl 99 -c 4096 -t 4 --host 127.0.0.1 --port 18080

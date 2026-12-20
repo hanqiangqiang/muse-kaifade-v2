@@ -376,13 +376,21 @@ def prize_period_end(now_epoch=None):
 EXPLICIT_NON_TARGET_PRODUCTS = (
     "电动自行车", "电瓶车", "电动车", "自行车", "摩托车", "Osmo", "大疆", "拍立得", "一次成像", "洗衣凝珠", "洗衣液",
     "凝珠", "手机壳", "保护壳", "保护套", "儿童手表", "扫地机器人", "大疆相机",
-    "相机", "耳机", "手环", "充电器", "数据线", "钢化膜", "表带", "支架",
+    "相机", "耳机", "FreeBuds", "面霜", "手环", "充电器", "数据线", "钢化膜", "表带", "支架",
     "空调", "冰箱", "洗衣机", "电视机", "音箱", "音响", "键盘", "鼠标")
 def explicit_non_target_product(seg):
     """奖品段明确读到不抽的产品名才返回该产品, 否则None(纯函数可单测)。"""
     t = normalize_prize_text(seg or "") if "normalize_prize_text" in globals() else (seg or "")
     for p in EXPLICIT_NON_TARGET_PRODUCTS:
         if p.lower() in t.lower():
+            if p in ("FreeBuds", "面霜"):
+                if is_target_prize(t):
+                    continue  # 混奖保留原目标名称，避免清洗后丢失手机门禁依据。
+                # seg 可能还带任务、评论或赠品，新增词只认主奖正文。
+                main = re.split(r"0元带走|共\s*\d+\s*份|参考价值|福袋任务|参与任务|参与条件|评论|广告|口播|赠|另送",
+                                t.split("后开奖", 1)[-1], 1)[0]
+                if p.lower() not in main.lower() or re.search(r"…|\.{2,}|[?？\ufffd]|不明|未知|读不清|待定", main):
+                    continue
             return p
     return None
 def clean_prize_name(prize, product=None):
@@ -1834,7 +1842,7 @@ def wait_icon(room, wait=30, selected_return=False):
                 # 点头像12秒后两次全屏仍是直播列表=未进房, 不等满30/32/42秒
                 # (2026-12-18 list_page 8次, 陈泽22:08:23/旭旭同型漏已排队iPhone轮);
                 # 等图标窗口本身不变, 进房后无图标仍等满窗口
-                alog(room, "等图标", f"等{round(time.time()-t0)}秒仍在直播列表未进房, 提前退出换坐标重进, 不计无图标", t0,
+                alog(room, "等图标", f"等{round(time.time()-t0)}秒仍在直播列表未进房, 提前结束等待, 不计无图标", t0,
                      icon_wait_s=round(time.time()-t0), icon_complete=False, icon_reason="list_page")
                 return None, last_d, {"icon_first_seen_s": None, "complete": False,
                                       "ui_unresolved": True, "reason": "list_page"}
@@ -2872,6 +2880,14 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
     t0 = time.time(); tap(ax, ay); _patrol_sleep(3)
     alog(room, "进房", f"点头像圈({ax},{ay})", t0, tap={"x": ax, "y": ay})
     hit, d, wm = wait_icon(room, icon_wait_for(room), selected_return=expected is not None)
+    if not hit and wm.get("reason") == "list_page":
+        # 列表没有主播名片，无需退房。仅巡房退避，返房交 return_to 按剩余时间重试。
+        if expected is None:
+            wait_s, _ = record_no_icon(room, complete=False, reason="list_page")
+            alog(room, "跳过", f"等图标原因=list_page, 不计无图标次数, 巡房{wait_s}秒后复查")
+        else:
+            alog(room, "返房", "等图标原因=list_page, 不计无图标次数, 按返房余量决定重试")
+        return "ui_unresolved"
     if not hit and not same_host(room, d):
         return "room_blocked"
     if not hit and wm.get("reason") == "patrol_deadline":
@@ -2879,7 +2895,7 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
     if not hit:
         wait_s, streak = record_no_icon(room, complete=wm.get("complete", True), reason=wm.get("reason"))
         if not wm.get("complete", True):
-            alog(room, "跳过", f"等图标原因={wm.get('reason','unknown')}, 不计无图标次数, {'立刻可重进' if wm.get('reason')=='list_page' else '2分钟后复查'}")
+            alog(room, "跳过", f"等图标原因={wm.get('reason','unknown')}, 不计无图标次数, 2分钟后复查")
             exit_room(room); return "ui_unresolved"
         kind = ("重点房有产出退避5/10/20/30分钟" if is_focus(room) and is_productive_focus(room)
                 else "重点房零产出退避10/30/60分钟" if is_focus(room) else "普通房无图标冷却")
