@@ -23,6 +23,7 @@ def iso(t=None):
 def pause_decision(status, queue, now, budget_s=600, return_lead_s=180):
     """纯函数: 守房中/已进返房窗口/预算越过下一返房时刻 -> 拒绝普通暂停。"""
     guard = (status or {}).get("guard") or {}
+    if guard.get("state") == "unknown": return False, "守房结束时间未知，不暂停"
     if guard.get("draw_epoch", 0) > now:
         return False, f"守房中({guard.get('room')} {iso(guard['draw_epoch'])}开奖), 不暂停"
     nxt = min([q["draw"] for q in (queue or []) if q.get("draw", 0) > now], default=None)
@@ -75,6 +76,9 @@ def log_mtime():
 
 def pause(budget_s=600, force=False):
     status = _read_json(os.path.join(STATE, "status-now.json"), {})
+    pj = _read_json(os.path.join(STATE, "possibly_joined.json"), {})
+    if pj.get("state") == "unknown" or pj.get("draw_epoch", 0) > time.time():
+        status = dict(status, guard=pj)
     queue = _read_json(os.path.join(STATE, "queue.json"), [])
     cfg = _read_json(os.path.join(HERE, "config.json"), {})
     ok, reason = pause_decision(status, queue, time.time(), budget_s,

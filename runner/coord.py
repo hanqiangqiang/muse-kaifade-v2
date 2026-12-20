@@ -2,7 +2,7 @@
 """双台协同(2026-12-16用户): 华为/小米数据互通分工, 不各抽各的。
 共享状态 C:\\fudai-shared\\state.json, 文件锁+原子写+过期判定。纯函数decide可单测。
 规则:
-1 同批次对方已守: 有其他已知轮->我去别的; 无其他轮->双账号同守。
+1 同批次对方已守: 有其他已知轮分工, 没别的轮双守(现行口径); 点名轮/贾乃亮<=100秒恒双守。调度同批次<90秒近似, 删除/释放仍精确键/token。
 2 对方发现更近的iPhone/MacBook轮(早>=60秒, 360秒内开奖), 我当前轮更晚:
    两台都去近的(用户例: 小米5分钟/华为3分钟都去华为3分钟那个), 本轮记队列开奖后还能赶。
 3 跨台撞时间: 我非iPhone/MacBook, 对方队列/守房有差<180秒iPhone/MacBook -> 让位。
@@ -12,6 +12,7 @@
 7 刷视频错开: 对方10分钟内到期/正在刷, 我延后15分钟(逾期>20分钟不延)。
 """
 import json, os, re, time
+import uuid
 
 SHARED_DIR = r"C:\fudai-shared"
 STATE_PATH = os.path.join(SHARED_DIR, "state.json")
@@ -70,7 +71,7 @@ def publish(device_id, queue, guard, recent_checks, browse_due_at, doing="", nob
     try:
         st = read_state()
         claims = [c for c in (st.get(device_id) or {}).get("claims", [])
-                  if c.get("draw", 0) > time.time() - 600]
+                  if c.get("protected") or c.get("draw", 0) > time.time() - 600]
         st[device_id] = {"ts": time.time(), "queue": list(queue or []),
                          "guard": guard, "recent_checks": dict(recent_checks or {}),
                          "browse_due_at": browse_due_at, "doing": doing,
@@ -93,15 +94,22 @@ def peer_of(state, device_id):
 def peer_alive(peer, now):
     return bool(peer) and now - peer.get("ts", 0) <= PEER_OFFLINE_S
 
+_ACCESSORY_RE = re.compile(r"(?:iPhone|iPad|MacBook|华为|小米|苹果|红米|Redmi|OPPO|vivo|三星|Samsung|荣耀|一加|OnePlus|真我|realme)[^，。；]{0,24}?(?:手机壳|保护壳|保护套|耳机|手环|充电器|数据线|钢化膜|支架|表带)", re.I)
 def _prio(prize):
-    # 配件段不算iPhone级(Codex四轮: iPhone17手机壳曾按iPhone优先挡别的轮)
-    p = re.sub(r"(?:iPhone\s*\d*\s*(?:Pro|Max)?|华为|小米|苹果|红米|Redmi)\s*(?:手机壳|保护壳|耳机|充电器|数据线|钢化膜|支架)", "", prize or "", flags=re.I)
+    # prize_rules内联(不新增模块, 双台少一个落盘依赖): 与runner._ACCESSORY_RE同一正则,
+    # 配件段不算iPhone级(iPhone17ProMax手机壳/iPad保护壳/小米手环曾进参加)。
+    p = _ACCESSORY_RE.sub("", prize or "")
     return 0 if re.search(r"iPhone|MacBook|苹果\s*(?:1[678]|Duo)", p, re.I) else 1
 
 def _same_batch(room_key, room, draw, other_room, other_draw):
-    return room_key(room) == room_key(other_room or "") and abs(draw - (other_draw or 0)) < 90
+    """调度层同批次近似: 同房(core变体归一)且开奖差<90秒。
+    只用于decide/peer_claimed/pick_divided分工判定; 认领复用/删除/释放
+    仍走精确claim_key/token/draw(_change_claim), 不用本函数猜轮。"""
+    if not draw or not other_draw:
+        return False
+    return core_match(room, other_room) and abs(draw - other_draw) < 90
 
-def decide(room_key, room, prize, draw, my_queue, peer, now, can_join=None, double_room=False):
+def decide(room_key, room, prize, draw, my_queue, peer, now, can_join=None, double_room=False, user_round=False):
     """参加前协同判定。返回(action, detail, target_queue_entry或None)
     action: join / skip_other / redirect_near / yield_peer_iphone"""
     if not peer_alive(peer, now):
@@ -120,14 +128,14 @@ def decide(room_key, room, prize, draw, my_queue, peer, now, can_join=None, doub
                and (can_join is None or can_join(q.get("room"))):
                 return "yield_peer_iphone", f"对方队列有未认领撞时间iPhone/MacBook轮{q.get('room')}且本机可接, 本轮让位", q
     # 1 同批次对方已守
-    if double_room and draw - now <= 100:
-        return "join", "指定双账号房剩余100秒内双账号同轮都参加(用户2026-12-18)", None
+    if user_round or (double_room and strict_room_key(room) == "贾乃亮" and 0 < draw - now <= 100):
+        return "join", "白名单双账号同轮都参加(用户2026-12-18)", None
     if guard and _same_batch(room_key, room, draw, guard.get("room"), guard.get("draw_epoch")):
         if draw - now > 180:
             return "skip_other", "对方已守同批次且开奖>180秒, 等待窗口去巡未覆盖房", None
         others = [q for q in list(my_queue or []) + peer_queue
                   if not _same_batch(room_key, room, draw, q.get("room"), q.get("draw"))
-                  and q.get("draw", 0) - now <= 900]
+                  and now + 20 < q.get("draw", 0) <= now + 900]
         if others:
             return "skip_other", f"对方已守同批次, 另有{len(others)}轮已知, 我去别的轮", \
                    min(others, key=lambda q: (_prio(q.get("prize")), q["draw"]))
@@ -324,9 +332,11 @@ def try_scan_claim(device_id, room_key, room, within, now=None, bypass_peer_guar
     finally:
         _unlock(f)
 
-def try_join_claim(device_id, room_key, room, draw, now=None, prefer_peer=False, account=None, allow_double=False):
-    """参加认领按(轮次,账号)原子认领(P0-3): 同账号同轮唯一; 默认单抽
-    对方已认领/已守则拒绝, 双守由decide无其他轮时放行后以allow_double调用。
+def try_join_claim(device_id, room_key, room, draw, now=None, prefer_peer=False, account=None, allow_double=False, user_round=False, double_decided=False):
+    """参加认领按(轮次,账号)原子认领(P0-3): 同账号同轮唯一; 默认单抽。
+    双守放行: 用户点名/贾乃亮<=100秒, 或decide已判定对方守同批次且无其他
+    已知轮(double_decided, 现行没别的轮双守口径; 单独allow_double不算)。
+    复用只认原始开奖值。
     返回(ok, detail)。锁/读/写失败一律不算认领成功。"""
     now = now or time.time(); account = account or device_id
     f = _lock()
@@ -336,12 +346,31 @@ def try_join_claim(device_id, room_key, room, draw, now=None, prefer_peer=False,
         st = read_state()
         peer_id, peer = peer_of(st, device_id)
         peer_age = round(now - peer.get("ts", now), 1) if peer else None
+        if draw <= now:
+            return False, {"reason": "expired"}
+        allow_double = allow_double and (user_round or double_decided or
+                        (strict_room_key(room) == "贾乃亮" and draw - now <= 100))
         joins = {k: v for k, v in (st.get("join_claims") or {}).items()
-                 if v.get("draw", 0) > now - 600}
-        # 同一任务同一账号重复认领=持有者复用(Codex二轮: return_to认领后
-        # handle_panel再认领曾被already_claimed拒绝, 正常参加被自己拦住)
-        if any(v.get("account") == account and _same_batch(room_key, room, draw, v.get("room"), v.get("draw")) for v in joins.values()):
-            return True, {"reason": "already_claimed_same_account_reuse", "owner": device_id, "peer_age": peer_age}
+                 if v.get("protected") or v.get("draw", 0) > now - 600}
+        key = f"{room_key(room or '')}|{int(draw)}|{account}"
+        old = joins.get(key)
+        if old and (old.get("claim_key") != key or old.get("owner") != device_id or old.get("account") != account
+                    or old.get("draw") != draw or not old.get("claim_token")
+                    or strict_room_key(old.get("room")) != strict_room_key(room)
+                    or old.get("protected")):
+            return False, {"reason": "claim_collision_or_protected"}
+        for other in joins.values():
+            if strict_room_key(other.get("room")) != strict_room_key(room):
+                continue
+            if other.get("protected") and (other.get("owner") == device_id or other.get("unknown")):
+                return False, {"reason": "guard_active"}
+            if other.get("owner") != device_id and not allow_double and (
+                    abs((other.get("draw") or 0) - draw) < 90
+                    and (other.get("protected") or other.get("draw", 0) > now)):
+                return False, {"reason": "peer_claim"}
+        guard = (peer or {}).get("guard") or {}
+        if guard.get("state") == "unknown" and strict_room_key(guard.get("room")) == strict_room_key(room):
+            return False, {"reason": "peer_unknown"}
         if peer_alive(peer, now) and not allow_double:
             # 对方刚进同房巡查(<60秒, 还没来得及参加认领): 我不重复返房, 保留队列稍后重试
             _sc = (st.get("scan_claims") or {}).get(room_key(room or ""))
@@ -349,57 +378,69 @@ def try_join_claim(device_id, room_key, room, draw, now=None, prefer_peer=False,
                 return False, {"reason": "peer_scan_claim", "owner": _sc.get("owner"), "peer_age": peer_age}
             if peer_claimed(room_key, room, draw, peer, now):
                 return False, {"reason": "peer_join_claim_or_guard", "owner": peer_id, "peer_age": peer_age}
-            # prefer_peer/huawei_first_queue已删(Codex二轮真机12:03: 小米已在房内
-            # 读到面板被华为队列同轮挡住, 华为随后无图标双漏): 先到先认领,
-            # 对方已认领/已守由peer_claimed拦, 不再按设备优先级空等
-        key = f"{room_key(room or '')}|{int(draw)}|{account}"
-        joins[key] = {"owner": device_id, "account": account, "room": room,
-                      "draw": draw, "ts": now}
+        token = old["claim_token"] if old else uuid.uuid4().hex
+        detail = {"claim_key": key, "claim_draw": draw, "claim_token": token,
+                  "account": account, "owner": device_id, "peer_age": peer_age}
+        if old:
+            return True, dict(detail, reason="reuse")
+        joins[key] = dict(detail, room=room, draw=draw, ts=now)
         st["join_claims"] = joins
-        me = st.get(device_id) or {}
-        claims = [x for x in me.get("claims", []) if x.get("draw", 0) > now - 600]
-        if not any(_same_batch(room_key, room, draw, x.get("room"), x.get("draw")) for x in claims):
-            claims.append({"room": room, "draw": draw, "ts": now, "account": account})
-        me["claims"] = claims; me["ts"] = now; st[device_id] = me
+        me = st.setdefault(device_id, {})
+        me.setdefault("claims", []).append(dict(joins[key]))
+        me["ts"] = now
         _write_state(st)
-        return True, {"reason": "claimed", "owner": device_id, "peer_age": peer_age}
+        return True, dict(detail, reason="claimed")
     except Exception as e:
         return False, {"reason": f"claim_error:{e}", "owner": None, "peer_age": None}
     finally:
         _unlock(f)
 
-def release_join_claim(device_id, room_key, room, draw, now=None):
-    """明确没点参加(找房失败/主动放弃)立即释放认领, 对方才能接管(Codex二轮:
-    原版无释放, 无效认领占任务到过期致双漏)。已守房同批次绝不释放。"""
-    now = now or time.time()
-    f = _lock()
-    if f is None:
+def protect_join_claim(device_id, room_key, room, claim, guard_draw):
+    return _change_claim(device_id, room_key, room, claim, "protect", guard_draw)
+
+def release_join_claim(device_id, room_key, room, claim, reason="attempt_end", now=None):
+    if reason not in ("attempt_end", "exception", "draw_cleanup", "result_popup"):
         return False
+    return _change_claim(device_id, room_key, room, claim, reason, now=now)
+
+def _change_claim(device_id, room_key, room, claim, op, guard_draw=0, now=None):
+    """锁内比较键、代次、原开奖、账户、持有者。镜像不能单独授权删除。"""
+    if not isinstance(claim, dict) or not claim.get("claim_token") or not claim.get("claim_key"):
+        return False
+    now = time.time() if now is None else now
+    f = _lock()
+    if f is None: return False
     try:
         st = read_state()
         me = st.get(device_id) or {}
-        guard = me.get("guard") or {}
-        if guard and _same_batch(room_key, room, draw, guard.get("room"), guard.get("draw_epoch")) and guard.get("draw_epoch", 0) > now:
-            return False
-        if draw <= now:
-            return False  # 已过开奖旧批次不释放, 防误删同房新认领(2026-12-19合批)
-        # 只删开奖时刻接近(<=45秒)的本机认领: 同房新一轮认领(draw差更大)保留;
-        # 没删到任何认领返回False, 上层不记"明确未点参加"误报日志
-        def _mine(v):
-            return (v.get("owner") == device_id
-                    and room_key(v.get("room") or "") == room_key(room or "")
-                    and abs((v.get("draw") or 0) - draw) <= 45)
-        _before = len(st.get("join_claims") or {})
-        joins = {k: v for k, v in (st.get("join_claims") or {}).items() if not _mine(v)}
-        st["join_claims"] = joins
-        _claims_before = len(me.get("claims", []))
-        me["claims"] = [x for x in me.get("claims", [])
-                        if not (room_key(x.get("room") or "") == room_key(room or "")
-                                and abs((x.get("draw") or 0) - draw) <= 45)]
-        deleted = (_before - len(joins)) + (_claims_before - len(me["claims"]))
-        if not deleted:
-            return False
-        me["ts"] = now; st[device_id] = me
+        key = claim["claim_key"]
+        v = (st.get("join_claims") or {}).get(key)
+        def matches(x):
+            return (x.get("owner") == device_id == claim.get("owner")
+                    and x.get("account") == claim.get("account")
+                    and x.get("claim_key") == key and x.get("claim_token") == claim["claim_token"]
+                    and x.get("draw") == claim.get("claim_draw")
+                    and strict_room_key(x.get("room")) == strict_room_key(room))
+        if not v or not matches(v): return False
+        mirrors = me.get("claims", [])
+        if op == "protect":
+            for x in [v] + [x for x in mirrors if matches(x)]:
+                x.update(protected=True, unknown=not guard_draw, guard_draw=guard_draw)
+        else:
+            g = me.get("guard") or {}
+            if g and strict_room_key(g.get("room")) == strict_room_key(room):
+                gc = g.get("claim") or {}
+                if not gc.get("claim_key") or gc.get("claim_key") == key:
+                    return False
+            if op in ("draw_cleanup", "result_popup"):
+                if not v.get("protected"): return False
+                if op == "result_popup" and claim.get("result_round") != v["claim_token"]: return False
+                if op == "draw_cleanup" and (not v.get("guard_draw") or v["guard_draw"] > now):
+                    return False
+            elif v.get("protected"):
+                return False
+            del st["join_claims"][key]
+            me["claims"] = [x for x in mirrors if not matches(x)]
         _write_state(st)
         return True
     except Exception:
@@ -412,18 +453,24 @@ def try_claim(device_id, room_key, room, draw, now=None, prefer_peer=False):
     return ok
 
 def peer_claimed(room_key, room, draw, peer, now):
-    """对方已认领/已守同批次(开奖差<90秒同房)。"""
+    """对方已认领/已守同批次(调度近似: 同房开奖差<90秒)。
+    对方unknown守房无开奖值可比, 同房仍挡; 已过期非protected认领不挡。
+    本函数只做分工判定, 不授权删除任何认领。"""
     if not peer_alive(peer, now):
         return False
     guard = peer.get("guard") or {}
-    if guard and _same_batch(room_key, room, draw, guard.get("room"), guard.get("draw_epoch")):
+    if guard and core_match(room, guard.get("room")) and (
+            guard.get("state") == "unknown"
+            or (guard.get("draw_epoch", 0) > now
+                and _same_batch(room_key, room, draw, guard.get("room"), guard.get("draw_epoch")))):
         return True
     return any(_same_batch(room_key, room, draw, c.get("room"), c.get("draw"))
-               for c in peer.get("claims", []) if now - c.get("ts", 0) < 900)
+               and (c.get("protected") or c.get("draw", 0) > now)
+               for c in peer.get("claims", []))
 
 def pick_divided(room_key, qs, peer, now, lead=300, prio=None, double_rooms=()):
     """撞时间分工选轮: 到返房时间的轮里, 对方已认领/已守的同批次让给对方,
-    我选差<180秒的未认领轮; 无替代轮才双守。未关注的共享轮
+    我选差<180秒的未认领轮; 返房路径双守仅点名/贾乃亮, 已进房decide没别的轮双守。未关注的共享轮
     (followed_known=False)不选(列表找不到, 2026-12-17孙铱/宜婴实测)。"""
     prio = prio or (lambda q: _prio(q.get("prize")))
     # 只选已到返房时间的轮(Codex二轮: 175秒普通轮 vs 345秒iPhone轮曾选345
