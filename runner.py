@@ -3319,7 +3319,14 @@ def biz_alert_check(now=None):
         recent = [t for t in times if now - t < 3600]
         SEEN_FOCUS[canon] = recent
         entered = [t for t in ENTERED_FOCUS.get(canon, []) if now - t < 3600]
-        if len(recent) >= 3 and not entered and now - _BIZ_ALERTED.get(canon, 0) > 3600:
+        # 本时段奖品变非目标跳过(period_skip)不是漏进, 不报业务告警
+        # (2026-12-20 潮爸老刘拍立得 seen_1h=115 误报)
+        _skip = period_skip_active(canon, now) or any(
+            (st.get("period_skip_until") or 0) > now and
+            (room_key(st.get("name") or "") == room_key(canon)
+             or canon in str(st.get("name") or "") or str(st.get("name") or "") in canon)
+            for st in room_state.values() if isinstance(st, dict))
+        if len(recent) >= 3 and not entered and not _skip and now - _BIZ_ALERTED.get(canon, 0) > 3600:
             _BIZ_ALERTED[canon] = now
             alog(canon, "业务告警", f"重点房1小时内列表见到{len(recent)}次但0进房, " + ("本账号已关注, 查去重/退避/对方认领为何没进" if is_followed(canon) else "本账号未关注/变体候选, 别名放行须报人确认不自动放行"))
             _append("alerts", {"ts": iso(), "kind": "focus_seen_no_enter", "room": canon,
