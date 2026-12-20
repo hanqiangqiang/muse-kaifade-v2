@@ -1,0 +1,17 @@
+[
+ {"device":"huawei","room_contains":"陈伯","draw_minute":"2026-12-20T23:45","action":"lost","reason":"直播通知遗憾未中奖卡确认 2026-12-21 01:35晚间核查（超级福袋助手+直播通知两筛选读完本时段）"},
+ {"device":"huawei","room_contains":"陈伯","draw_minute":"2026-12-20T23:55","action":"lost","reason":"直播通知遗憾未中奖卡确认 2026-12-21 01:35晚间核查"},
+ {"device":"huawei","room_contains":"陈泽","draw_minute":"2026-12-21T00:10","action":"lost","reason":"直播通知遗憾未中奖卡确认 2026-12-21 01:35晚间核查"},
+ {"device":"huawei","room_contains":"陈泽","draw_minute":"2026-12-21T00:20","action":"lost","reason":"直播通知遗憾未中奖卡确认 2026-12-21 01:35晚间核查"},
+ {"device":"huawei","room_contains":"陈伯","draw_minute":"2026-12-21T00:27","action":"lost","reason":"直播通知遗憾未中奖卡确认 2026-12-21 01:35晚间核查"},
+ {"device":"huawei","room_contains":"陈泽","draw_minute":"2026-12-21T00:30","action":"lost","reason":"直播通知遗憾未中奖卡确认 2026-12-21 01:35晚间核查"},
+ {"device":"huawei","room_contains":"旭旭宝宝","draw_minute":"2026-12-20T22:42","action":"exclude","reason":"超级福袋助手+直播通知两筛选查无卡，原始日志评论未发送（身份保护拦发送前）核验未达成，定性没参加成功不计入 2026-12-21 01:35晚间核查"},
+ {"device":"huawei","room_contains":"陈伯","draw_minute":"2026-12-20T22:52","action":"exclude","reason":"两筛选查无卡，评论未发送核验未达成，定性没参加成功不计入 2026-12-21 01:35晚间核查"},
+ {"device":"huawei","room_contains":"陈伯","draw_minute":"2026-12-20T23:03","action":"exclude","reason":"两筛选查无卡，评论未发送核验未达成，定性没参加成功不计入 2026-12-21 01:35晚间核查"},
+ {"device":"huawei","room_contains":"陈泽","draw_minute":"2026-12-20T23:15","action":"exclude","reason":"两筛选查无卡，评论未发送核验未达成，定性没参加成功不计入 2026-12-21 01:35晚间核查"},
+ {"device":"huawei","room_contains":"陈伯","draw_minute":"2026-12-20T23:24","action":"exclude","reason":"两筛选查无卡，评论未发送核验未达成，定性没参加成功不计入 2026-12-21 01:35晚间核查"},
+ {"device":"huawei","room_contains":"陈泽","draw_minute":"2026-12-20T23:26","action":"exclude","reason":"两筛选查无卡，评论已发送但核验未达成，定性没参加成功不计入 2026-12-21 01:35晚间核查"},
+ {"device":"huawei","room_contains":"旭旭宝宝","draw_minute":"2026-12-20T23:36","action":"exclude","reason":"两筛选查无卡，评论已发送但粉丝团/核验未达成，定性没参加成功不计入 2026-12-21 01:35晚间核查"},
+ {"device":"huawei","room_contains":"陈伯","draw_minute":"2026-12-21T00:06","action":"exclude","reason":"两筛选查无卡，评论已发送但核验未达成，定性没参加成功不计入 2026-12-21 01:35晚间核查"},
+ {"device":"huawei","room_contains":"陈伯","draw_minute":"2026-12-21T00:16","action":"exclude","reason":"两筛选查无卡，评论已发送但核验未达成，定性没参加成功不计入 2026-12-21 01:35晚间核查"}
+]
