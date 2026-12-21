@@ -485,3 +485,17 @@ print("redpacket slot fallback ok (2026-12-17 01:06 sample)")
 
 # 空列表不绕过三人翻屏(2026-12-17心跳: 空分支须先查trio_scan_due再continue)
 assert "空列表翻屏找三人异常" in src and src.index("空列表翻屏找三人异常") < src.index("正在直播列表为空")
+
+# --- 点按手法+抽屉页(2026-12-21 17:01-17:10实测) ---
+assert 'return _action_req("/tap", {"x": int(x), "y": int(y)})' in src
+_nv_fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "nav_tap_variant")
+_nv_ns = {}; exec(compile(ast.Module([_nv_fn], []), "runner.py", "exec"), _nv_ns)
+assert [_nv_ns["nav_tap_variant"](i) for i in range(4)] == [("tap",0),("tap",-30),("swipe120",-15),("tap",0)]
+_dr_fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "is_drawer")
+_dr_ns = {"texts": lambda d: [l["text"] for l in d.get("lines", [])]}
+exec(compile(ast.Module([_dr_fn], []), "runner.py", "exec"), _dr_ns)
+assert _dr_ns["is_drawer"]({"lines":[{"text":"扫一扫"},{"text":"通知消息"},{"text":"常用功能"},{"text":"首页"}]})
+assert not _dr_ns["is_drawer"]({"lines":[{"text":"通知消息"},{"text":"超级福袋助手"}]})
+assert not _dr_ns["is_drawer"](None)
+assert src.count("if is_drawer(d):") >= 3 and "nav_tap(hit[0]" in src
+print("tap input + nav variant + drawer guard ok (2026-12-21 17:01 sample)")

@@ -1354,9 +1354,22 @@ def _action_req(path, data, retries=0):
                 _patrol_sleep(2)
     return {"ok": False, "err": str(last)}
 def tap(x, y):
-    # 120ms按压式点按(2026-12-21: 瞬时input tap在华为上间歇被吞, 进房/开袋/
-    # 退房X同坐标时成时败; 120ms低于长按阈值, 仍是普通点按)
-    return _action_req("/swipe", {"x1": int(x), "y1": int(y), "x2": int(x), "y2": int(y), "ms": 120})
+    # 普通点按input tap(2026-12-21 17:02-17:10实测: 同点滑动120ms点底栏
+    # 「我」下午几十次全失败、17:02又失败, 改input tap同坐标一次进主页,
+    # 随后关注/直播中/福袋图标均由input tap打开; 点按仍间歇被吞, 回列表
+    # 重试走nav_tap换落点/换手法, 不靠单一手法硬点)
+    return _action_req("/tap", {"x": int(x), "y": int(y)})
+def nav_tap_variant(attempt):
+    # 回列表每步重试变体: (手法, dy)。同一步被吞时换落点(底栏图标在文字
+    # 上方约30px, 17:08点首页y1400成/y1431败)并轮换一次120ms按压。
+    return (("tap", 0), ("tap", -30), ("swipe120", -15), ("tap", 0),
+            ("tap", -30), ("swipe120", 0), ("tap", -15), ("tap", 0))[attempt % 8]
+def nav_tap(x, y, attempt):
+    method, dy = nav_tap_variant(attempt)
+    if method == "swipe120":
+        return _action_req("/swipe", {"x1": int(x), "y1": int(y) + dy,
+                                      "x2": int(x), "y2": int(y) + dy, "ms": 120})
+    return tap(x, int(y) + dy)
 def key(c): return _action_req("/key", {"code": c})
 def swipe(x1, y1, x2, y2): return _action_req("/swipe", {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "ms": 400}, retries=1)
 def texts(d): return [l["text"] for l in d.get("lines", [])]
@@ -1685,6 +1698,15 @@ def is_live_list(d):
             and not any("我的关注" in t or "隐私设置" in t for t in tx)
             and not any("你关注的人暂未开播" in t for t in tx))
 
+def is_drawer(d):
+    # 首页左上角菜单抽屉(2026-12-21 17:01截图: 扫一扫/通知消息/常用功能
+    # 盖住大半屏, 右侧只露推荐页一角和底栏「首页」; 刷视频误认底栏
+    # 「首页」反复点、每5分钟重试困住一下午, 返回键一次可关)
+    if not d: return False
+    tx = texts(d)
+    return (any("通知消息" in t for t in tx)
+            and any(k in t for t in tx for k in ("常用功能", "扫一扫", "常用小程序")))
+
 def is_login_page(d):
     # 账号退出登录(2026-12-15 11:56实测): 停在手机号登录页, 回列表点按/返回键全无效,
     # 反复强停重开只会打断用户手动登录; 认到就停手等待, 只读屏复查。
@@ -1790,19 +1812,19 @@ def _navigate_once():
             hit = [l for l in d["lines"] if l["text"].startswith("直播") and geo("live_tab2_y")[0] < l["y"] < geo("live_tab2_y")[1] and l["x"] < 420]
             if hit:
                 alog("列表页", "回列表路线", f"我→关注→直播中: 点关注页直播中({hit[0]['x']},{hit[0]['y']})")
-                tap(hit[0]["x"], hit[0]["y"]); _patrol_sleep(2); continue
+                nav_tap(hit[0]["x"], hit[0]["y"], attempt); _patrol_sleep(2); continue
         # 路线第2步(已在我的主页): 点「关注」计数进关注页。须有主页
         # 标志, 防把推荐页顶部关注页签当主页关注数。
         if any(k in " ".join(tx) for k in ("编辑主页", "编辑资料", "抖音号", "获赞")):
             hit = [l for l in d["lines"] if l["text"] == "关注" and l["x"] < 420 and 450 < l["y"] < 650]
             if hit:
                 alog("列表页", "回列表路线", f"我→关注→直播中: 点主页关注({hit[0]['x']},{hit[0]['y']})")
-                tap(hit[0]["x"], hit[0]["y"]); _patrol_sleep(2); continue
+                nav_tap(hit[0]["x"], hit[0]["y"], attempt); _patrol_sleep(2); continue
         # 路线第1步: 点右下角「我」。
         hit = [l for l in d["lines"] if l["text"] == "我" and l["y"] > 1350 and l["x"] > 550]
         if hit:
             alog("列表页", "回列表路线", f"我→关注→直播中: 点右下角我({hit[0]['x']},{hit[0]['y']})")
-            tap(hit[0]["x"], hit[0]["y"]); _patrol_sleep(2); continue
+            nav_tap(hit[0]["x"], hit[0]["y"], attempt); _patrol_sleep(2); continue
         key(4); _patrol_sleep(2)
     d = ocr()
     if is_login_page(d): return d
@@ -3385,6 +3407,7 @@ def is_douyin_recommend_page(d):
     # 2026-12-17 15:32小米实测: 顶部 热点/直播/团购/关注/商城 齐全但"推荐"二字漏读
     # 15:37实测: 个人主页(编辑主页)也含关注等字样被误判推荐页, 必须排除
     if "编辑主页" in tx: return False
+    if is_drawer(d): return False
     return ("推荐" in tx or "热点" in tx) and "正在直播" not in tx
 
 def browse_one():
@@ -3398,6 +3421,8 @@ def browse_one():
                 d = close_popup("主页推荐", d, allow_back=True) or d
                 tx = texts(d); alltxt = " ".join(tx)
             if any(k in alltxt for k in PAY_KEYS):
+                key(4); time.sleep(1); continue
+            if is_drawer(d):
                 key(4); time.sleep(1); continue
             if is_douyin_recommend_page(d):
                 break
@@ -3464,6 +3489,8 @@ def browse_gap_three():
                 d = close_popup("主页推荐", d, allow_back=True) or d
                 tx = texts(d); alltxt = " ".join(tx)
             if any(k in alltxt for k in PAY_KEYS):
+                key(4); time.sleep(1); continue
+            if is_drawer(d):
                 key(4); time.sleep(1); continue
             hit = [l for l in d["lines"] if l["text"].strip() == "推荐" and l["y"] < 250]
             if hit and "编辑主页" not in alltxt:
