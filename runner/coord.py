@@ -94,6 +94,13 @@ def peer_of(state, device_id):
 def peer_alive(peer, now):
     return bool(peer) and now - peer.get("ts", 0) <= PEER_OFFLINE_S
 
+def takeover_min_s(device_id):
+    """接手门槛分手机(用户2026-12-21 17:43定, 覆盖60->20秒):
+    按接手那台算, 还剩>=门槛才赶过去参加, 不到不赶准备下一轮。
+    小米40秒(12-18实测中位参加约23秒), 华为75秒(含确认约75秒)。
+    未知设备按华为75保守。"""
+    return 40 if str(device_id or "").lower() == "xiaomi" else 75
+
 _ACCESSORY_RE = re.compile(r"(?:iPhone|iPad|MacBook|华为|小米|苹果|红米|Redmi|OPPO|vivo|三星|Samsung|荣耀|一加|OnePlus|真我|realme)[^，。；]{0,24}?(?:手机壳|保护壳|保护套|耳机|手环|充电器|数据线|钢化膜|支架|表带)", re.I)
 def _prio(prize):
     # prize_rules内联(不新增模块, 双台少一个落盘依赖): 与runner._ACCESSORY_RE同一正则,
@@ -112,19 +119,21 @@ def _same_batch(room_key, room, draw, other_room, other_draw):
         return False
     return core_match(room, other_room) and abs(draw - other_draw) < 90
 
-def decide(room_key, room, prize, draw, my_queue, peer, now, can_join=None, double_room=False, user_round=False):
+def decide(room_key, room, prize, draw, my_queue, peer, now, can_join=None, double_room=False, user_round=False, my_device=None):
     """参加前协同判定。返回(action, detail, target_queue_entry或None)
     action: join / skip_other / redirect_near / yield_peer_iphone"""
     if not peer_alive(peer, now):
         return "join", "对方离线/无状态, 独立参加", None
     guard = peer.get("guard") or {}
     peer_queue = [q for q in peer.get("queue", []) if q.get("draw", 0) > now + 20]
+    # 接手对方未认领轮按本机门槛: 不到门槛不让位/不改道去赶(用户2026-12-21)
+    _takeable = [q for q in peer_queue if q.get("draw", 0) - now >= takeover_min_s(my_device)]
     # 3 跨台撞时间让位(Codex四轮: 对方已守/已认领的不同轮是对方在处理,
     # 不是本机取舍, 不得挡本机可参加轮; 16:28华为刘媛媛红米剩123秒被
     # 小米已守陈三废iPhone挡退房, 59秒后重找只剩64秒。本机未关注接不了的
     # 轮同样不挡。只剩对方队列里未认领且本机能接的iPhone轮才让位去接)
     if not user_round and _prio(prize) >= 1:
-        for q in peer_queue:
+        for q in _takeable:
             if _prio(q.get("prize")) < _prio(prize) and abs(q.get("draw", 0) - draw) < 180 \
                and not _same_batch(room_key, room, draw, q.get("room"), q.get("draw")) \
                and not peer_claimed(room_key, q.get("room"), q.get("draw"), peer, now) \
@@ -145,7 +154,7 @@ def decide(room_key, room, prize, draw, my_queue, peer, now, can_join=None, doub
         return "join", "对方已守同批次且无其他已知轮, 双账号同守", None
     # 2 对方更近的高优先轮: 两台都去近的
     if _prio(prize) <= 1:
-        near = [q for q in peer_queue
+        near = [q for q in _takeable
                 if _prio(q.get("prize")) <= 1 and (_prio(q.get("prize")) <= _prio(prize) or draw - q["draw"] >= 180) and draw - q["draw"] >= 60
                 and q["draw"] - now <= 360 and q["draw"] - now > 45
                 and not _same_batch(room_key, room, draw, q.get("room"), q["draw"])
@@ -162,14 +171,14 @@ def shadow_peer_queue(peer, now):
         return []
     return [dict(q, shadow=True) for q in peer.get("queue", []) if q.get("draw", 0) > now + 20]
 
-def import_peer_queue(room_key, my_queue, peer, now, takeover=False, seen=None, followed_rooms=None):
+def import_peer_queue(room_key, my_queue, peer, now, takeover=False, seen=None, followed_rooms=None, device_id=None):
     """仅离线接管才把对方队列变可执行; 在线共享只进影子, 不复制执行权。"""
     if not peer or not takeover:
         return []
     out = []
     for q in peer.get("queue", []):
-        if q.get("draw", 0) <= now + 20:  # 接管门槛与影子生成一致(原60秒丢归还后临近轮)
-            continue
+        if q.get("draw", 0) - now < takeover_min_s(device_id):
+            continue  # 接手门槛分手机: 小米>=40秒/华为>=75秒才接(用户2026-12-21)
         batch = (room_key(q.get("room", "")), int(q["draw"]))
         if seen is not None and batch in seen:
             continue  # already imported/handled once; re-import after miss caused 2026-12-16 tight loop

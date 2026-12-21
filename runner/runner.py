@@ -411,14 +411,15 @@ def coord_sync():
         # 不把本机队列塞进COORD_SEEN(Codex二轮: 条目被删后影子轮永不重生成,
         # 对方释放认领也无法合法接管); 去重靠下面queue同批次检查
         COORD_SEEN.difference_update({b for b in COORD_SEEN if b[1] < now - 3600})
-        imp = COORD.import_peer_queue(room_key, queue, peer, now, takeover=takeover, seen=COORD_SEEN, followed_rooms=CFG.get("followed_rooms"))
+        imp = COORD.import_peer_queue(room_key, queue, peer, now, takeover=takeover, seen=COORD_SEEN, followed_rooms=CFG.get("followed_rooms"), device_id=COORD_ID)
         for q in imp:
             queue.append(q)
             alog(q["room"], "协同", f"对方离线接管 {q.get('prize')} {iso(q['draw'])}开奖记队列 本账号关注={'是' if q.get('followed_known') else '否, 不返房找交对方' if q.get('followed_known') is False else '未知'}")
         # 影子到期未认领生成执行条目(认领在return_to原子判定, 双台生成也只一台返)
         if not takeover:
             for q in COORD_SHADOW:
-                if q["draw"] - now > CFG.get("return_lead_s", 180) or q["draw"] - now <= 20:
+                # 影子未认领生成本机条目=接手, 按本机门槛(小米40/华为75, 用户2026-12-21)
+                if q["draw"] - now > CFG.get("return_lead_s", 180) or q["draw"] - now < COORD.takeover_min_s(COORD_ID):
                     continue
                 batch = (room_key(q.get("room", "")), int(q["draw"]))
                 if batch in COORD_SEEN or any(b[0] == batch[0] and abs(b[1] - q["draw"]) < 90 for b in COORD_SEEN):
@@ -3069,14 +3070,14 @@ def handle_panel(room, d, _retry=0, expected=None):
             _act, _detail, _tq = COORD.decide(room_key, room, prize, _draw_id,
                                               queue, COORD_PEER[0], time.time(),
                                               can_join=is_followed,
-                                              double_room=_allow_double, user_round=_named)
+                                              double_room=_allow_double, user_round=_named, my_device=COORD_ID)
             if _act == "join" and "双账号同守" in _detail:
                 _double_decided = True  # 对方守同批次且无其他已知轮, 现行双守口径
                 alog(room, "协同", _detail, countdown_s=secs, prize=prize, draw_at=drawt)
             if _act != "join":
                 # 让位闭环(2026-12-18): 先用本机身份验证目标可执行并建接管任务才让位, 建不了不让位
                 _takeover = None
-                if _tq and _tq.get("draw", 0) > time.time() + 20 and is_followed(_tq.get("room", "")):
+                if _tq and _tq.get("draw", 0) - time.time() >= COORD.takeover_min_s(COORD_ID) and is_followed(_tq.get("room", "")):
                     _takeover = {"room": _tq["room"], "prize": _tq.get("prize"), "draw": _tq["draw"],
                                  "found_at": iso(), "shared_from": "yield_takeover"}
                 if _act in ("yield_peer_iphone", "redirect_near") and _takeover is None:
@@ -3166,6 +3167,89 @@ def check_room(room, ax, ay, claimed=False, expected=None):
         if _PATROL_CUTOFF[0] is not None:
             _PATROL_CUTOFF[0] = previous
 
+
+def _entry_frame_state(room, d):
+    """进房点按后这一帧算什么: entered=已进目标房(或已在房内待身份复读,
+    停点交wait_icon身份保护), list=仍在直播列表可再点, wrong=抽屉/主页/
+    锁屏/登录/别人直播间(停点不乱点), unknown=没读清/加载中(停点复读)。"""
+    if not d or not d.get("lines"):
+        return "unknown"
+    if is_live_list(d):
+        return "list"
+    if is_drawer(d) or is_lock_screen(d) or is_login_page(d):
+        return "wrong"
+    if page_stable(d):
+        return "wrong" if host_state(room, d) == "other" else "entered"
+    tx = " ".join(texts(d))
+    if any(k in tx for k in ("编辑主页", "编辑资料", "我的关注", "通知消息", "超级福袋助手")):
+        return "wrong"
+    return "unknown"
+
+def try_enter_room(room, ax, ay):
+    """用户2026-12-21 17:41定: 列表点直播间没进去不傻等12秒。
+    0/3/6/9秒共点4次(卡片中心与房名落点交替, 每次用新一帧列表
+    重新定位房名防列表重排点错房), 12秒仍在列表就走; 哪次进去了
+    立刻停点; 进错页面/没读清不继续乱点。返回 (state, d):
+    state=entered/list/wrong/unknown。"""
+    t0 = time.time(); d = None; state = "unknown"
+    cx = 180 if ax < 360 else 540; cy = max(300, ay - 150)
+    name_hit = None
+    for i, offset in enumerate((0, 3, 6, 9)):
+        wait = t0 + offset - time.time()
+        if wait > 0:
+            _patrol_sleep(wait)
+        if i == 0 or name_hit is None:
+            x, y = cx, cy
+        elif i % 2 == 1:
+            x, y = name_hit["x"], name_hit["y"]  # 房名落点
+        else:
+            x, y = cx, max(300, name_hit["y"] - 150)  # 新位置的卡片中心
+        tap(x, y)
+        alog(room, "进房", f"点直播间第{i+1}/4次({x},{y}) t+{time.time()-t0:.1f}秒",
+             t0, tap={"x": x, "y": y})
+        # 等到下一个3秒格(第4次等到12秒)再读帧判定
+        nxt = t0 + (offset + 3) - time.time()
+        if nxt > 0:
+            _patrol_sleep(nxt)
+        d = ocr_safe()
+        state = _entry_frame_state(room, d)
+        if state == "entered":
+            alog(room, "进房", f"第{i+1}次点按已进房, 停点等图标", t0)
+            return state, d
+        if state == "wrong":
+            alog(room, "进房", f"第{i+1}次点按后不在列表也不在目标房, 停点不乱点", t0)
+            return state, d
+        if state == "list":
+            hits = [l for l in d.get("lines", [])
+                    if room_key(l["text"]) == room_key(room) and l["y"] >= geo("room_min_y")]
+            name_hit = hits[0] if hits else None
+            if name_hit is None and i < 3:
+                alog(room, "进房", "仍在列表但房名已不在本屏, 不点旧坐标, 提前离开", t0)
+                return "list", d
+        # unknown: 不盲点, 下一格先复读; 复读仍unknown则本格不点
+        while state == "unknown" and i < 3:
+            d = ocr_safe()
+            state = _entry_frame_state(room, d)
+            if state != "unknown":
+                break
+            # 已过下一格时刻仍读不清: 放弃后续点按, 交上层回列表
+            if time.time() >= t0 + offset + 3:
+                alog(room, "进房", "点按后页面连续没读清, 不盲点, 离开回列表", t0)
+                return "unknown", d
+        if state == "entered":
+            return state, d
+        if state == "wrong":
+            return state, d
+        if state == "list":
+            hits = [l for l in d.get("lines", [])
+                    if room_key(l["text"]) == room_key(room) and l["y"] >= geo("room_min_y")]
+            name_hit = hits[0] if hits else None
+            if name_hit is None and i < 3:
+                return "list", d
+    if state == "list":
+        alog(room, "进房", f"点4次12秒仍在直播列表未进房, 离开去看别的", t0)
+    return state, d
+
 def _check_room(room, ax, ay, claimed=False, expected=None):
     if expected is None and not claimed:
         _blocked, _nxt, _to = patrol_deadline(queue, time.time(), CFG.get("return_lead_s", 180), room)
@@ -3185,24 +3269,20 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
     COORD_RECENT[room] = time.time(); coord_publish("查房认领", force=True)
     globals()["LAST_PANEL_SLOT"] = None; COUPON_SLOTS.clear()
     write_status(room, "进房查福袋", "见记录")
-    # 主落点卡片中心(2026-12-21截图: 头像/房名在卡片底部叠层, 点那里间歇
-    # 无效; 卡片中心手动实测一次进房)。ax=65/405为列标记, 中心180/540,
-    # 房名y-150为卡片中部。未进房仍在列表时下方点房名复进一次。
-    _cx = 180 if ax < 360 else 540; _cy = max(300, ay - 150)
-    t0 = time.time(); tap(_cx, _cy); _patrol_sleep(3)
-    alog(room, "进房", f"点卡片中心({_cx},{_cy})", t0, tap={"x": _cx, "y": _cy})
-    hit, d, wm = wait_icon(room, icon_wait_for(room), selected_return=expected is not None)
-    if not hit and wm.get("reason") == "list_page" and d is not None:
-        _name_hit = [l for l in d.get("lines", [])
-                     if room_key(l["text"]) == room_key(room) and l["y"] >= geo("room_min_y")]
-        _stop, _nxt = (False, None) if expected is not None else patrol_must_stop(room)
-        if expected is not None and expected.get("draw", 0) - time.time() < 70:
-            _stop = True  # 返房剩余太紧不复进拖过开奖, 交return_to原逻辑
-        if _name_hit and not _stop:
-            alog(room, "进房", f"点卡片未进房仍在列表, 点房名卡片({_name_hit[0]['x']},{_name_hit[0]['y']})复进一次", t0,
-                 tap={"x": _name_hit[0]["x"], "y": _name_hit[0]["y"]})
-            tap(_name_hit[0]["x"], _name_hit[0]["y"]); _patrol_sleep(3)
-            hit, d, wm = wait_icon(room, icon_wait_for(room), selected_return=expected is not None)
+    # 进房点法(用户2026-12-21 17:41定): 0/3/6/9秒共点4次, 12秒仍在
+    # 列表就走, 进去了立刻停点。主落点卡片中心(ax=65/405为列标记,
+    # 中心180/540, 房名y-150为卡片中部), 与房名落点交替。
+    t0 = time.time()
+    _estate, d = try_enter_room(room, ax, ay)
+    if _estate == "entered":
+        hit, d, wm = wait_icon(room, icon_wait_for(room), selected_return=expected is not None)
+    elif _estate == "list":
+        hit, wm = None, {"reason": "list_page", "complete": False, "ui_unresolved": True}
+    else:
+        diag_shot(room, "entry-wrong-page")
+        alog(room, "进房", f"进房点按后页面状态={_estate}, 不计无图标, 回列表", t0)
+        navigate_to_list()
+        return "ui_unresolved"
     if not hit and wm.get("reason") == "list_page":
         diag_shot(room, "entry-list")
         # 列表没有主播名片，无需退房。仅巡房退避，返房交 return_to 按剩余时间重试。
