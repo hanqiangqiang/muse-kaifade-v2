@@ -1,7 +1,7 @@
 import ast, pathlib, re
 src = pathlib.Path(__file__).with_name("runner.py").read_text(encoding="utf-8")
 tree = ast.parse(src)
-ns = {"re": re, "geo": lambda k: {"icon_fallback_xy": [60, 255], "icon_y": [240, 320]}[k]}
+ns = {"re": re, "geo": lambda k: {"icon_fallback_xy": [45, 265], "icon_y": [240, 320]}[k]}
 for _assign in ("ROOM_ALIAS", "ROOM_PREFIX_ALIAS"):
     _node = next(n for n in tree.body if isinstance(n, ast.Assign)
                  and getattr(n.targets[0], "id", "") == _assign)
@@ -100,9 +100,9 @@ nav = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 
 nav_src = ast.get_source_segment(src, nav)
 assert "_nav_fail_streak[0] >= 3" in nav_src and 'recover_app("列表页")' in nav_src
 # 点图标状态机(2026-12-14 GPT损耗: 左60误开券208/打开71, 同坐标重试131次仍误开券)
-assert ns["icon_candidates"]([{"x": 142, "y": 273}]) == [(142, 235), (60, 255)]  # 右优先, 左兜底, 同侧不重复
-assert ns["icon_candidates"]([]) == [(60, 255)]  # 删140盲点只用OCR位置
-assert ns["icon_candidates"]([{"x": 60, "y": 293}, {"x": 142, "y": 273}]) == [(142, 235), (60, 255)]
+assert ns["icon_candidates"]([{"x": 142, "y": 273}]) == [(130, 268), (45, 265)]  # 右优先, 左兜底, 同侧不重复
+assert ns["icon_candidates"]([]) == [(45, 265)]  # 删140盲点只用OCR位置
+assert ns["icon_candidates"]([{"x": 60, "y": 293}, {"x": 142, "y": 273}]) == [(130, 268), (48, 288)]
 # 图标y收窄(2026-12-15 17:01时钟17:01 y225误认倒计时丢陈三废iPhone轮; 当天303命中302次y264-276)
 assert ns["icon_hits"]({"lines":[{"text":"17:01","x":146,"y":225}]}) == []
 assert len(ns["icon_hits"]({"lines":[{"text":"709:12","x":143,"y":273}]})) == 1
@@ -480,7 +480,7 @@ assert "attempt=heal_attempt_for(heals)" in _wd_src and "min(fails // 2, 2)" not
 print("channel heal attempt2 reachable + bridge alive probe ok (2026-12-15 22:36 sample)")
 
 # --- 陈泽/陈伯/旭旭宝宝只读到一个图标误开红包页后换槽位(2026-12-17 01:06陈伯) ---
-assert "for c in ((144, 235), (229, 235), (59, 235)):" in src
+assert "for c in ((132, 265), (217, 265), (45, 265)):" in src
 print("redpacket slot fallback ok (2026-12-17 01:06 sample)")
 
 # 空列表不绕过三人翻屏(2026-12-17心跳: 空分支须先查trio_scan_due再continue)
