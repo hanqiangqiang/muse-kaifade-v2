@@ -106,7 +106,7 @@ def load_config():
 CFG = load_config()
 
 # --- device geometry (per-device config "geometry"; defaults = huawei measured) ---
-GEO_DEFAULT = {"live_title_y": 150, "live_tab_y": 220, "live_tab2_y": (300, 460),
+GEO_DEFAULT = {"live_title_y": 150, "live_tab2_y": (300, 460),
                "room_min_y": 500, "exit_xy": (675, 100), "icon_y": (240, 320),
                "icon_fallback_xy": (60, 255), "popup_unresponsive_xy": (247, 1288),
                "popup_coupon_xy": (360, 1159), "popup_result_xy": (360, 1149)}
@@ -1694,20 +1694,11 @@ def ensure_douyin_foreground(room="列表页"):
     alog(room, "通道断恢复", f"非抖音页面(前台={pkg})已拉起抖音, 前台复核={foreground_pkg()}", t0)
     return True
 
-def is_follow_live_list(d):
-    # 用户路线(2026-12-21): 右下角我→关注→直播中, 落在「我的关注」
-    # 页的直播中筛选, 这就是巡房列表; 旧逻辑只认顶部直播页签进的
-    # 「正在直播」页, 还把我的关注排除在外, 路线走对了也不认。
-    if not d: return False
-    tx = texts(d)
-    return any("我的关注" in t for t in tx) and any("直播中" in t for t in tx)
-
 def is_live_list(d):
     tx = texts(d)
-    return (is_follow_live_list(d)
-            or (any(l["text"] == "正在直播" and l["y"] < geo("live_title_y") for l in d.get("lines", []))
-                and not any("我的关注" in t or "隐私设置" in t for t in tx)
-                and not any("你关注的人暂未开播" in t for t in tx)))
+    return (any(l["text"] == "正在直播" and l["y"] < geo("live_title_y") for l in d.get("lines", []))
+            and not any("我的关注" in t or "隐私设置" in t for t in tx)
+            and not any("你关注的人暂未开播" in t for t in tx))
 
 def is_login_page(d):
     # 账号退出登录(2026-12-15 11:56实测): 停在手机号登录页, 回列表点按/返回键全无效,
@@ -1760,9 +1751,9 @@ def navigate_to_list():
             return d
         _nav_fail_streak[0] += 1
         # 连续回列表失败3次强停一次; 10分钟内不重复强停(2026-12-21实测:
-        # 重开落推荐页、顶部页签点按被抖音忽略, 反复强停只打转加重风控,
+        # 重开落推荐页后仍回不了列表, 反复强停只打转加重风控,
         # 12:19-12:26多次强停仍回不了列表)。强停后仍失败就退避45秒只读屏
-        # 复查, 页签恢复/页面变化后自然继续, 不再连环强停。
+        # 复查, 页面恢复后自然继续, 不再连环强停。
         if _nav_fail_streak[0] >= 3:
             _nav_fail_streak[0] = 0
             if time.time() - _nav_last_force[0] < 600:
@@ -1775,37 +1766,12 @@ def navigate_to_list():
             continue
         return None
 
-def top_tab_live_xy(d):
-    """顶部页签直播位置(纯函数): 页签条会横向滚动, 位置随滚动变(2026-12-21
-    截图/识图: 直播129团购211同城303关注386商城480推荐568; 旧固定推算
-    商城左380得100, 点到菜单边缘)。先用识图实测的直播/播位置, 再按锚点
-    相对间距推: 团购左82/同城左174/关注左257/商城左351。粘连行
-    (团购同城合并读成一行, x为合并中心)按中心左142推。"""
-    if not d:
-        return None
-    top = [l for l in d.get("lines", []) if l.get("y", 9999) < geo("live_tab_y")]
-    for l in top:
-        # 页签直播y约94; 关注上方红色直播角标y约72 x约414, 不作页签
-        if l["text"].strip() == "直播" and l["x"] < 420 and l["y"] >= 80:
-            return (l["x"], l["y"])
-    for l in top:
-        if l["text"].strip() in ("播", "三播") and l["x"] < 200:
-            return (l["x"], l["y"])
-    tx = " ".join(l["text"] for l in top)
-    if "推荐" in tx or "商城" in tx or "关注" in tx:
-        for name, dx in (("团购", 82), ("同城", 174), ("关注", 257), ("商城", 351)):
-            hit = [l for l in top if l["text"].strip() == name]
-            if hit and hit[0]["x"] - dx >= 40:
-                return (hit[0]["x"] - dx, hit[0]["y"])
-        for l in top:
-            if "团购" in l["text"] and "同城" in l["text"] and l["x"] - 142 >= 40:
-                return (l["x"] - 142, l["y"])
-    return None
-
 def _navigate_once():
+    """回关注直播列表只走用户2026-12-09定的路线: 右下角「我」→主页「关注」→
+    关注页「直播中」。禁止点首页顶部「直播」页签(2026-12-14自加兜底插到
+    路线前面, 2026-12-21页签点按被吞时5轮全耗在顶部, 永远走不到「我」)。"""
     ensure_screen_awake()  # 息屏先唤醒再回列表, 否则点按/强停全无效(2026-12-16实测)
     ensure_douyin_foreground()
-    _tapped_live_tab = False  # 我的关注页本轮已点过直播中筛选
     for attempt in range(8):
         d = ocr()
         if is_lock_screen(d): return d  # 交navigate_to_list停手等待解锁, 不输入密码
@@ -1823,59 +1789,35 @@ def _navigate_once():
             key(4); _patrol_sleep(1); continue
         if any(t.startswith("作品") for t in tx) and any("橱窗" in t for t in tx):
             key(4); _patrol_sleep(1); continue
-        # 回列表路线(2026-12-21用户纠正): 右下角我→关注→直播中。
-        # 旧逻辑每轮先点顶部直播页签, 页签点按被抖音忽略时5轮全耗在
-        # 同一落点, 永远走不到我/关注; 顶部页签只作路线不可用时兜底。
-        if is_follow_live_list(d):
-            if _tapped_live_tab:
-                return d  # 已点直播中筛选, 本页就是巡房列表
-            hit = [l for l in d["lines"] if "直播中" in l["text"] and l["y"] < 450]
-            if hit:
-                tap(hit[0]["x"], hit[0]["y"]); _tapped_live_tab = True
-                alog("列表页", "回列表", "我的关注页点直播中筛选")
-                _patrol_sleep(2); continue
-            return d
         if is_live_list(d): return d
-        # 个人主页(点我之后): 点关注数进我的关注。认编辑资料/抖音号/
-        # 获赞, 防把推荐页顶部关注页签当个人主页的关注数点。
-        if any(k in " ".join(tx) for k in ("编辑资料", "抖音号", "获赞")):
-            hit = [l for l in d["lines"] if l["text"] == "关注" and l["x"] < 360 and 250 < l["y"] < 750]
-            if hit:
-                tap(hit[0]["x"], hit[0]["y"])
-                alog("列表页", "回列表", "个人主页点关注进我的关注")
-                _patrol_sleep(2); continue
-        # 底栏右下角我: 路线第一步, 优先于顶部页签
-        hit = [l for l in d["lines"] if l["text"] == "我" and l["y"] > 1350 and l["x"] > 550]
-        if hit:
-            tap(hit[0]["x"], hit[0]["y"])
-            alog("列表页", "回列表", "点右下角我走关注直播中路线")
-            _patrol_sleep(2); continue
-        _live_xy = top_tab_live_xy(d)
-        if _live_xy:
-            tap(*_live_xy); _patrol_sleep(2); continue
+        if any("你关注的人暂未开播" in t for t in tx):
+            return d
         if any("隐私设置" in t for t in tx):
             key(4); _patrol_sleep(1); continue
         if any("打开看看" in t or "复制的口令" in t for t in tx):
             key(4); _patrol_sleep(1); continue
         if any("直播已结束" in t for t in tx):
-            hit = [l for l in d["lines"] if "去关注频道" in l["text"]]
-            if hit: tap(hit[0]["x"], hit[0]["y"])
-            else: key(4)
-            _patrol_sleep(3); continue
-        hit = [l for l in d["lines"] if l["text"] == "直播" and l["y"] < geo("live_tab_y") and l["x"] < 420]
-        if hit:
-            tap(hit[0]["x"], hit[0]["y"]); _patrol_sleep(1.5); continue
-        hit = [l for l in d["lines"] if l["text"].startswith("直播") and geo("live_tab2_y")[0] < l["y"] < geo("live_tab2_y")[1] and l["x"] < 420]
-        if hit:
-            tap(hit[0]["x"], hit[0]["y"]); _patrol_sleep(1.5); continue
-        hit = [l for l in d["lines"] if l["text"] == "关注" and 450 < l["y"] < 650]
-        if hit:
-            tap(hit[0]["x"], hit[0]["y"]); _patrol_sleep(1.5); continue
+            key(4); _patrol_sleep(3); continue
+        # 路线第3步(已在关注页): 点「直播(N)」卡片进「正在直播」网格。
+        # 只认关注页中段(live_tab2_y, 华为300-460/小米300-520)且须有
+        # 关注页标志, 首页顶部页签不在此列。
+        if any(k in " ".join(tx) for k in ("我的关注", "综合排序", "搜索用户备注")):
+            hit = [l for l in d["lines"] if l["text"].startswith("直播") and geo("live_tab2_y")[0] < l["y"] < geo("live_tab2_y")[1] and l["x"] < 420]
+            if hit:
+                alog("列表页", "回列表路线", f"我→关注→直播中: 点关注页直播中({hit[0]['x']},{hit[0]['y']})")
+                tap(hit[0]["x"], hit[0]["y"]); _patrol_sleep(2); continue
+        # 路线第2步(已在我的主页): 点「关注」计数进关注页。须有主页
+        # 标志, 防把推荐页顶部关注页签当主页关注数。
+        if any(k in " ".join(tx) for k in ("编辑主页", "编辑资料", "抖音号", "获赞")):
+            hit = [l for l in d["lines"] if l["text"] == "关注" and l["x"] < 420 and 450 < l["y"] < 650]
+            if hit:
+                alog("列表页", "回列表路线", f"我→关注→直播中: 点主页关注({hit[0]['x']},{hit[0]['y']})")
+                tap(hit[0]["x"], hit[0]["y"]); _patrol_sleep(2); continue
+        # 路线第1步: 点右下角「我」。
         hit = [l for l in d["lines"] if l["text"] == "我" and l["y"] > 1350 and l["x"] > 550]
         if hit:
-            tap(hit[0]["x"], hit[0]["y"]); _patrol_sleep(1.5); continue
-        if any("你关注的人暂未开播" in t for t in tx):
-            return d
+            alog("列表页", "回列表路线", f"我→关注→直播中: 点右下角我({hit[0]['x']},{hit[0]['y']})")
+            tap(hit[0]["x"], hit[0]["y"]); _patrol_sleep(2); continue
         key(4); _patrol_sleep(2)
     d = ocr()
     if is_login_page(d): return d
@@ -1893,11 +1835,6 @@ def refresh_empty_list(d):
 
 def list_rooms():
     d = ocr()
-    if is_follow_live_list(d):
-        # 已在我的关注页: 先经navigate点直播中筛选再读房, 防读到
-        # 全部关注里没开播的人当巡房候选
-        d = navigate_to_list()
-        if d is None: return [], ocr()
     if any("你关注的人暂未开播" in t for t in texts(d)):
         d = refresh_empty_list(d)
         if any("你关注的人暂未开播" in t for t in texts(d)):
