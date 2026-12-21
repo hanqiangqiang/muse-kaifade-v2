@@ -1475,8 +1475,8 @@ def close_popup(room, d, allow_back=False):
     return d2
 
 def gate_check():
-    """小米启动/停止四条件(2026-12-16 11:29用户): 家里WiFi Younger的wifi_5G + 充电中 +
-    没人用(前台非其他应用) + Windows局域网adb连通授权。返回(ok,reason)。
+    """小米两条标准(2026-12-21用户): 连家里WiFi Younger的wifi_5G + 插电充电即可操作,
+    插电有人用也接管; Windows局域网adb连通只是技术前提。返回(ok,reason)。
     实现在display_profile.gate_check, runner与watchdog共用同一份判定。"""
     if display_profile is None:
         return False, "display_profile模块缺失, 不启动"
@@ -3703,26 +3703,26 @@ def main():
             _append("alerts", {"ts": iso(), "kind": "followed_rooms_empty", "escalate": True, "src": "runner"})
         alog("通道", "跳过", "followed_rooms为空, 停抽不进任何房, 已告警等配置修复")
         _cleanup_locks(lock); return
-    _gok,_greason=(gate_check() if CFG.get("four_conditions") else (True, "本机无四条件门禁"))
+    _gok,_greason=(gate_check() if CFG.get("four_conditions") else (True, "本机无两条标准门禁"))
     alog("通道","触发检查",_greason)
     if not _gok:
-        alog("通道","停抽",f"四条件不满足不启动: {_greason}")
-        restore_original(f"四条件不满足: {_greason}")
+        alog("通道","停抽",f"两条标准不满足不启动: {_greason}")
+        restore_original(f"两条标准不满足: {_greason}")
         _cleanup_locks(lock)
         return
     if organize_gate(pj=load_possibly_joined()) == "organize_wait" or gap_gate(pj=load_possibly_joined()) == "gap_wait":
-        alog("整理阶段","停抽待命","整理/中间时段启动不切抽奖显示配置, 主循环待命到恢复时间再查四条件切配置")
+        alog("整理阶段","停抽待命","整理/中间时段启动不切抽奖显示配置, 主循环待命到恢复时间再查两条标准切配置")
     elif not CFG.get("display_profile"):
         pass
     else:
-        _dok,_ddata=apply_display("draw", "四条件满足开抽前切抽奖配置")
+        _dok,_ddata=apply_display("draw", "两条标准满足开抽前切抽奖配置")
         if not _dok:
             alog("通道","停抽","抽奖显示配置未切成/读回不符, 不按错坐标抽, 恢复原版待重试")
             restore_original("抽奖配置切换失败")
             _cleanup_locks(lock)
             return
     if CFG.get("mode") == "live" and not h.get("ok"):
-        alog("通道", "跳过", f"手机/识图health不通, 不启动live health={h}; 四条件仍满足暂留抽奖配置等通道恢复, 条件失效由watchdog恢复原版")
+        alog("通道", "跳过", f"手机/识图health不通, 不启动live health={h}; 两条标准仍满足暂留抽奖配置等通道恢复, 条件失效由watchdog恢复原版")
         _cleanup_locks(lock)
         return
     qualification_table()
@@ -3751,8 +3751,8 @@ def main():
             if CFG.get("four_conditions") and time.time()-_last_gate>60:
                 _last_gate=time.time()
                 _gok,_greason=gate_check()
-                if not _gok and guarding_future() and "前台未知" in _greason:
-                    alog("通道","守房","已守房中前台未知不打断守房, 开奖后再查四条件")
+                if not _gok and guarding_future() and "门禁未知" in _greason:
+                    alog("通道","守房","已守房中门禁未知不打断守房, 开奖后再查两条标准")
                 elif not _gok:
                     alog("通道","停抽归还",f"触发条件失效立刻停抽: {_greason}")
                     _exit_reason=f"gate_fail: {_greason}"
@@ -3828,7 +3828,7 @@ def main():
                 if CFG.get("four_conditions"):
                     _gok, _greason = gate_check()
                     if not _gok:
-                        alog("中间时段", "停抽归还", f"恢复时间已到但四条件不满足不抽: {_greason}")
+                        alog("中间时段", "停抽归还", f"恢复时间已到但两条标准不满足不抽: {_greason}")
                         _exit_reason = f"gate_fail: {_greason}"; return
                     _dok, _ddata = apply_display("draw", "中间时段结束恢复开抽切抽奖配置")
                     if not _dok:
@@ -3846,7 +3846,7 @@ def main():
                         time.sleep(30); continue
                 _gok, _greason = (gate_check() if CFG.get("four_conditions") else (True, ""))
                 if not _gok:
-                    alog("整理阶段", "停抽归还", f"恢复时间已到但四条件不满足不抽: {_greason}")
+                    alog("整理阶段", "停抽归还", f"恢复时间已到但两条标准不满足不抽: {_greason}")
                     _exit_reason = f"gate_fail: {_greason}"; return
                 _dok, _ddata = (apply_display("draw", "整理阶段结束恢复开抽切抽奖配置") if CFG.get("display_profile") else (True, {}))
                 if not _dok:
@@ -3857,7 +3857,7 @@ def main():
                     # 整理阶段不刷视频; 恢复后重新计抽满1小时再刷, 不一开抽先刷
                     next_browse_at = time.time() + CFG.get("browse_interval_s", 3600)
                     _organize_browse_reset = True
-                alog("整理阶段", "恢复抽奖", "整理阶段结束且四条件满足, 已切抽奖配置恢复巡房参加")
+                alog("整理阶段", "恢复抽奖", "整理阶段结束且两条标准满足, 已切抽奖配置恢复巡房参加")
             if CFG.get("mode") == "live" and stats["joined"] >= CFG.get("max_joins", 3):
                 alog("汇总", "达到max_joins", f"已参加{stats['joined']}轮，停止验证")
                 _exit_reason="max_joins"
@@ -4119,8 +4119,8 @@ def main():
         try:
             if GUARD: write_status(GUARD.get("room", "列表页"), "守房等开奖", "runner退出守房状态已落盘待重启续守")
         except Exception: pass
-        # 停抽/拔电/归还恢复原版(2026-12-16用户): 明确停抽或四条件失效才恢复;
-        # 通道/程序瞬时故障且四条件仍满足时留抽奖配置等watchdog拉起续抽, 不来回切。
+        # 停抽/拔电/归还恢复原版(2026-12-16用户): 明确停抽或两条标准失效才恢复;
+        # 通道/程序瞬时故障且两条标准仍满足时留抽奖配置等watchdog拉起续抽, 不来回切。
         # 正在等开奖时restore_original自己会跳过, 开奖后watchdog按条件失效恢复。
         try:
             if _exit_reason.startswith("gate_fail") or _exit_reason in ("max_joins", "deadline_or_stop_file"):
@@ -4128,9 +4128,9 @@ def main():
             else:
                 _gok2,_greason2=gate_check()
                 if not _gok2:
-                    restore_original(f"runner结束 {_exit_reason} 且四条件失效: {_greason2}")
+                    restore_original(f"runner结束 {_exit_reason} 且两条标准失效: {_greason2}")
                 else:
-                    alog("通道","显示配置",f"runner结束 {_exit_reason} 但四条件仍满足, 暂留抽奖配置等拉起续抽")
+                    alog("通道","显示配置",f"runner结束 {_exit_reason} 但两条标准仍满足, 暂留抽奖配置等拉起续抽")
         except Exception as _e:
             alog("通道","显示配置",f"退出恢复原版异常 {_e}, 期望配置已落盘待watchdog重试")
         alog("汇总", "runner结束", f"mode={CFG.get('mode')} 参加成功{stats['joined']}轮 发现{stats['discovered']} "

@@ -276,28 +276,21 @@ def foreground_pkg(device, adb_path=None, run=None):
 
 
 def gate_check(device, adb_path=None, run=None):
-    """Xiaomi start/stop four conditions (2026-12-16 user rule): home WiFi
-    Younger + charging + nobody using it (foreground not another app) +
-    Windows LAN adb connected/authorized. Returns (ok, reason, adb_ok)."""
+    """Xiaomi两条标准(2026-12-21用户改定, 覆盖2026-12-16四条件): 连家里WiFi
+    Younger + 插电充电, 两条满足即可操作, 插电有人在用也接管控制权;
+    Windows局域网adb连通只是技术前提。少一条安静不管。返回(ok, reason, adb_ok)。"""
     run = run or _default_run
     adb = adb_path or default_adb_path()
     try:
         _rc, out, _err = run([adb, "-s", device, "get-state"], 10)
         if out.strip() != "device":
-            return False, "Windows局域网adb未连通授权", False
+            return False, "Windows局域网adb未连通(技术前提)", False
         _rc, wifi, _err = _shell(device, "dumpsys wifi | grep -m1 -E 'mWifiInfo|SSID:'", adb_path, run)
         if "Younger" not in wifi:
             return False, "不在家里WiFi(%s)" % wifi.strip()[:80], True
         _rc, bat, _err = _shell(device, "dumpsys battery | grep -E 'AC powered|USB powered|status:'", adb_path, run)
         if "AC powered: true" not in bat and "USB powered: true" not in bat:
-            return False, "未充电(拔电)", True
-        fg = foreground_pkg(device, adb_path, run)
-        if not fg:
-            # 前台未知不当空闲(Codex四轮: 16:21:38前台=None也启动开抽);
-            # 未开抽等现有下一次检查, 不额外轮询
-            return False, "前台未知, 不开抽等下一次检查", True
-        if fg not in ALLOWED_FOREGROUND:
-            return False, "有人在用其他应用(%s)" % fg, True
-        return True, "四条件满足 wifi=Younger的wifi_5G 充电中 前台=%s adb=device" % fg, True
+            return False, "未插电充电", True
+        return True, "两条标准满足 wifi=Younger的wifi_5G 插电充电中", True
     except Exception as e:
         return False, "gate检查异常%s" % e, False

@@ -4,7 +4,10 @@ pause: 队列感知动态截止(守房/返房窗口拒绝普通暂停) -> 禁用
        -> 等runner退出 -> 建独立超时恢复计划任务(不依赖被禁watchdog)。
 resume: 只删task_id匹配的stop -> 启用watchdog -> 唯一启动runner -> 验日志推进。
 config-patch: 锁内读最新只patch指定键, 原子替换+读回, 不覆盖整份config。
-用法: python maint.py pause [--budget 600] [--force] | resume [--task-id X] | status
+用法: python maint.py pause [--budget 600] [--force] | resume [--task-id X] [--user] | status
+      python maint.py user-stop [--reason X]   # 用户停令: watchdog永不删永不拉回, resume --user才解除
+      python maint.py task-start --name 查结果 [--budget 1800] | task-heartbeat | task-end
+      # 任务状态: 查结果/收尾核对开始时写, watchdog先认状态不打断; 有期限+心跳, 过期不挡恢复
       python maint.py config-patch '{"focus_rooms":[...]}'
 """
 if __name__ == "__main__":
@@ -103,9 +106,10 @@ def pause(budget_s=600, force=False):
         return 2
     task_id = uuid.uuid4().hex[:12]
     deadline = time.time() + budget_s
-    _ps(f"Disable-ScheduledTask -TaskName {WD_TASK} | Out-Null; Stop-ScheduledTask -TaskName {WD_TASK} -ErrorAction SilentlyContinue")
-    meta = {"task_id": task_id, "reason": "maint pause", "started_at": iso(),
+    # 2026-12-21用户: 不再靠先禁用watchdog躲开; 写维护类stop+任务状态, watchdog先认状态不打断
+    meta = {"kind": "maintenance", "task_id": task_id, "reason": "maint pause", "started_at": iso(),
             "deadline": iso(deadline), "budget_s": budget_s}
+    _write_task_state("maint_pause", budget_s, task_id)
     with open(os.path.join(STATE, "stop"), "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False)
     for _ in range(36):
@@ -122,15 +126,56 @@ def pause(budget_s=600, force=False):
           f"auto_resume_task={'ok' if r.returncode == 0 else r.stderr.decode(errors='ignore')[:200]}")
     return 0 if not alive else 3
 
-def resume(task_id=None):
+def _write_task_state(name, budget_s=1800, task_id=None):
+    now = time.time()
+    state = {"name": name, "task_id": task_id, "started_at": iso(now),
+             "heartbeat_at": iso(now), "deadline": iso(now + budget_s), "budget_s": budget_s}
+    with open(os.path.join(STATE, "task_state.json"), "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False)
+    return state
+
+def task_start(name, budget_s=1800):
+    print(f"task_state={_write_task_state(name, budget_s)}")
+    return 0
+
+def task_heartbeat():
+    path = os.path.join(STATE, "task_state.json")
+    state = _read_json(path, None)
+    if not state:
+        print("no task_state"); return 2
+    state["heartbeat_at"] = iso()
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False)
+    print(f"task_heartbeat={state}")
+    return 0
+
+def task_end():
+    path = os.path.join(STATE, "task_state.json")
+    if os.path.exists(path):
+        os.remove(path)
+    print("task_state cleared")
+    return 0
+
+def user_stop(reason="user stop"):
+    meta = {"kind": "user", "reason": reason, "started_at": iso()}
+    with open(os.path.join(STATE, "stop"), "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False)
+    print(f"user_stop written {meta}; watchdog永不删永不拉回, resume --user解除")
+    return 0
+
+def resume(task_id=None, user=False):
     if not controller_available(): return 2
     stop_path = os.path.join(STATE, "stop")
     meta = _read_json(stop_path, None)
+    if isinstance(meta, dict) and meta.get("kind") == "user" and not user:
+        print("用户停令在, 普通resume不解除; 用户确认恢复用 resume --user")
+        return 2
     if meta and task_id and meta.get("task_id") not in (None, task_id):
         print(f"stop属于新维护{meta.get('task_id')}, 旧恢复任务{task_id}不误删")
         return 2
     if os.path.exists(stop_path):
         os.remove(stop_path)
+    task_end()
     _ps(f"Enable-ScheduledTask -TaskName {WD_TASK} | Out-Null")
     before = log_mtime()
     if not runner_pids():
@@ -165,7 +210,18 @@ if __name__ == "__main__":
         sys.exit(pause(budget, force="--force" in sys.argv))
     if cmd == "resume":
         tid = sys.argv[sys.argv.index("--task-id") + 1] if "--task-id" in sys.argv else None
-        sys.exit(resume(tid))
+        sys.exit(resume(tid, user="--user" in sys.argv))
+    if cmd == "user-stop":
+        reason = sys.argv[sys.argv.index("--reason") + 1] if "--reason" in sys.argv else "user stop"
+        sys.exit(user_stop(reason))
+    if cmd == "task-start":
+        name = sys.argv[sys.argv.index("--name") + 1] if "--name" in sys.argv else "task"
+        budget = int(sys.argv[sys.argv.index("--budget") + 1]) if "--budget" in sys.argv else 1800
+        sys.exit(task_start(name, budget))
+    if cmd == "task-heartbeat":
+        sys.exit(task_heartbeat())
+    if cmd == "task-end":
+        sys.exit(task_end())
     if cmd == "config-patch":
         sys.exit(config_patch(json.loads(sys.argv[2])))
     print(f"root={ROOT} wd={WD_TASK} run={RUN_TASK} stop={_read_json(os.path.join(STATE,'stop'))} "
