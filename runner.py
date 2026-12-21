@@ -1368,7 +1368,10 @@ def _action_req(path, data, retries=0):
             if i < retries:
                 _patrol_sleep(2)
     return {"ok": False, "err": str(last)}
-def tap(x, y): return _action_req("/tap", {"x": int(x), "y": int(y)})
+def tap(x, y):
+    # 120ms按压式点按(2026-12-21: 瞬时input tap在华为上间歇被吞, 进房/开袋/
+    # 退房X同坐标时成时败; 120ms低于长按阈值, 仍是普通点按)
+    return _action_req("/swipe", {"x1": int(x), "y1": int(y), "x2": int(x), "y2": int(y), "ms": 120})
 def key(c): return _action_req("/key", {"code": c})
 def swipe(x1, y1, x2, y2): return _action_req("/swipe", {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "ms": 400}, retries=1)
 def texts(d): return [l["text"] for l in d.get("lines", [])]
@@ -3095,8 +3098,12 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
     ENTERED_FOCUS.setdefault(canon_room(room), []).append(time.time())
     globals()["LAST_PANEL_SLOT"] = None; COUPON_SLOTS.clear()
     write_status(room, "进房查福袋", "见记录")
-    t0 = time.time(); tap(ax, ay); _patrol_sleep(3)
-    alog(room, "进房", f"点头像圈({ax},{ay})", t0, tap={"x": ax, "y": ay})
+    # 主落点卡片中心(2026-12-21截图: 头像/房名在卡片底部叠层, 点那里间歇
+    # 无效; 卡片中心手动实测一次进房)。ax=65/405为列标记, 中心180/540,
+    # 房名y-150为卡片中部。未进房仍在列表时下方点房名复进一次。
+    _cx = 180 if ax < 360 else 540; _cy = max(300, ay - 150)
+    t0 = time.time(); tap(_cx, _cy); _patrol_sleep(3)
+    alog(room, "进房", f"点卡片中心({_cx},{_cy})", t0, tap={"x": _cx, "y": _cy})
     hit, d, wm = wait_icon(room, icon_wait_for(room), selected_return=expected is not None)
     if not hit and wm.get("reason") == "list_page" and d is not None:
         _name_hit = [l for l in d.get("lines", [])
@@ -3105,7 +3112,7 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
         if expected is not None and expected.get("draw", 0) - time.time() < 70:
             _stop = True  # 返房剩余太紧不复进拖过开奖, 交return_to原逻辑
         if _name_hit and not _stop:
-            alog(room, "进房", f"点头像未进房仍在列表, 点房名卡片({_name_hit[0]['x']},{_name_hit[0]['y']})复进一次", t0,
+            alog(room, "进房", f"点卡片未进房仍在列表, 点房名卡片({_name_hit[0]['x']},{_name_hit[0]['y']})复进一次", t0,
                  tap={"x": _name_hit[0]["x"], "y": _name_hit[0]["y"]})
             tap(_name_hit[0]["x"], _name_hit[0]["y"]); _patrol_sleep(3)
             hit, d, wm = wait_icon(room, icon_wait_for(room), selected_return=expected is not None)
