@@ -3,6 +3,10 @@
 Windows=server/executor, Muse=brain. All actions JSONL-logged on disk.
 Modes: readonly (check rooms, never join) / live (join+stay). Config re-read each loop.
 """
+if __name__ == "__main__":
+    from config_check import preflight
+    preflight(__file__)
+
 import json, time, re, random, datetime, os, sys, hashlib, subprocess, urllib.request, traceback
 import uuid
 from contextvars import ContextVar
@@ -30,7 +34,29 @@ def iso(t=None):
 def day():
     return now_dt().strftime("%Y%m%d")
 
+def _journal(stream, event, **fields):
+    # Also usable at import before CFG, before device lock and without write_status.
+    try:
+        item = dict(ts=now_dt().isoformat(timespec="milliseconds"), event=event,
+                    code_ver=CODE_VER, **fields)
+        with open(os.path.join(LOG_DIR, f"{stream}-{day()}.jsonl"), "a", encoding="utf8") as f:
+            f.write(json.dumps(item, ensure_ascii=False, default=str) + "\n")
+    except Exception as exc:
+        try: print("LOG_WRITE_FAILED", stream, event, type(exc).__name__, flush=True)
+        except Exception: pass
+
+
+def _alert(kind, **fields):
+    _journal("alerts", kind, kind=kind, escalate=True, src="runner", **fields)
+
+
+from config_check import validate as validate_profile
+_config_notice = None
+_last_config = None
+
+
 def load_config():
+    global _config_notice, _last_config
     cfg = {"mode": "readonly", "run_minutes": 10, "max_joins": 3,
            "device": "", "bridge": "", "device_id": "", "bridge_token_script": "",
            "low_value_gate": True,  # 2026-12-19用户: iPhone大于红米双台一致, 除非红米马上抽且iPhone还有5分钟 "four_conditions": False, "display_profile": False,
@@ -45,11 +71,32 @@ def load_config():
                        "琦儿", "王一楠", "广东夫妇", "骆王宇", "罗拉", "秦磊", "张白鸽", "绽家囤货", "高芋芋"],
            "focus_rooms": ["彩虹夫妇", "琦儿", "陈三废", "高芋芋"],
            "skip_rooms": ["森觅美学"]}
+    path = os.path.join(RUNNER_DIR, "config.json")
+    error = None
     try:
-        with open(os.path.join(RUNNER_DIR, "config.json"), encoding="utf-8-sig") as f:
-            cfg.update(json.load(f))
-    except Exception:
-        pass
+        with open(path, encoding="utf-8-sig") as f:
+            raw = json.load(f)
+        validate_profile(raw, ROOT, _last_config)
+        cfg.update(raw)
+        _last_config = cfg
+    except Exception as exc:
+        error = type(exc).__name__
+        if _last_config is not None:
+            cfg = _last_config
+    effective = {k: cfg.get(k) for k in (
+        "device_id", "mode", "return_lead_s", "join_at_s", "icon_wait_s",
+        "icon_wait_ordinary_s", "icon_wait_focus_s", "icon_wait_trio_s", "icon_wait_extend_s",
+        "run_minutes", "max_joins", "all_prizes", "four_conditions", "display_profile")}
+    for gate in ("four_conditions", "display_profile"):
+        effective[gate] = bool(cfg.get(gate))
+    if _last_config is None:
+        effective = {"operation": "disabled"}
+    signature = (path, error, effective)
+    if signature != _config_notice:
+        if error:
+            _alert("CONFIG_LOAD_FAILED", path=path, error=error, effective=effective)
+        _journal("channel", "CONFIG_EFFECTIVE", path=path, error=error, effective=effective)
+        _config_notice = signature
     return cfg
 CFG = load_config()
 
@@ -161,7 +208,7 @@ def load_token():
     except Exception:
         pass
     return ""
-TOKEN = load_token()
+TOKEN = load_token() if _last_config else ""
 BASE = CFG["bridge"]
 
 _ocr_seq = [0]
@@ -3392,6 +3439,10 @@ def biz_alert_check(now=None):
 
 def main():
     global CFG
+    if _last_config is None or not TOKEN:
+        if _last_config is not None:
+            _alert("BRIDGE_TOKEN_UNAVAILABLE")
+        return
     _status_snapshot = _load_status_snapshot()  # 首次启动日志前保存原快照供恢复(Codex五轮)
     lock = os.path.join(STATE_DIR, "runner.lock")
     if os.path.exists(lock):

@@ -7,6 +7,10 @@ config-patch: 锁内读最新只patch指定键, 原子替换+读回, 不覆盖�
 用法: python maint.py pause [--budget 600] [--force] | resume [--task-id X] | status
       python maint.py config-patch '{"focus_rooms":[...]}'
 """
+if __name__ == "__main__":
+    from config_check import preflight
+    preflight(__file__)
+
 import json, os, subprocess, sys, time, datetime, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -130,8 +134,9 @@ def resume(task_id=None):
 
 def config_patch(patch):
     path = os.path.join(HERE, "config.json")
-    cur = _read_json(path, {})
-    merged = merge_config_patch(cur, patch)
+    from config_check import validate
+    cur = validate(_read_json(path), ROOT)
+    merged = validate(merge_config_patch(cur, patch), ROOT, cur)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(merged, f, ensure_ascii=False, indent=1)

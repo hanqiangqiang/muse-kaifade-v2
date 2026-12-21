@@ -1,8 +1,12 @@
 # -*- coding: utf-8 -*-
 """Browse recommend feed like a real user. No like/comment/follow. Logged."""
+if __name__ == "__main__":
+    from config_check import preflight
+    preflight(__file__)
+
 import json, time, random, datetime, os, re, urllib.request
 
-ROOT = r"C:\fudai"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE = "http://127.0.0.1:8765"
 def _token():
     t = os.environ.get("BRIDGE_TOKEN")
@@ -12,7 +16,7 @@ def _token():
     s = open(r"C:\fudai-bridge\start-bridge.ps1", encoding="utf-8", errors="ignore").read()
     m = re.search(r"BRIDGE_TOKEN\s*=\s*'([^']+)'", s) or re.search(r'BRIDGE_TOKEN\s*=\s*"([^"]+)"', s)
     return m.group(1) if m else ""
-TOKEN = _token()
+TOKEN = ""
 LOG = os.path.join(ROOT, "logs", f"browse-{datetime.datetime.now():%Y%m%d}.jsonl")
 STOP = os.path.join(ROOT, "state", "browse-stop")
 import sys as _sys; _sys.path.insert(0, os.path.join(ROOT, "runner"))
@@ -89,6 +93,14 @@ def goto_feed():
     return False
 
 def main():
+    global BASE, TOKEN
+    if LOCK is None: return
+    from config_check import validate
+    with open(os.path.join(ROOT,"runner","config.json"),encoding="utf-8-sig") as f:
+        profile = validate(json.load(f), ROOT)
+    BASE = profile["bridge"]
+    TOKEN = _token()
+    if not TOKEN: return
     blocked, reason = guard_block() if DeviceLock else (False, "")
     if blocked:
         log("browse_deferred_guard", reason); return

@@ -12,6 +12,10 @@ Auto-handle fails 2x consecutively -> escalation file + alert for user report.
 Every incident: alerts-YYYYMMDD.jsonl {found_ts, kind, level, actions, verify, escalate}
 Never tap pay/confirm-payment. Never interrupt guarding （守房等开奖）.
 """
+if __name__ == "__main__":
+    from config_check import preflight
+    preflight(__file__)
+
 import json, time, os, subprocess, urllib.request, re, datetime, hashlib
 import uuid
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); LOG_DIR = os.path.join(ROOT, "logs"); RUNNER_DIR = os.path.join(ROOT, "runner")
@@ -107,11 +111,34 @@ def alert(kind, level, found_ts, actions, verify, escalate=False):
         with open(os.path.join(STATE_DIR, "escalation.json"), "w", encoding="utf-8") as f:
             json.dump(row, f, ensure_ascii=False)
     return row
+from config_check import validate
+_profile = None
+_current = None
+
+
+_last_fault = None
+
+def refresh_profile():
+    global _profile, _last_fault
+    try:
+        with open(os.path.join(RUNNER_DIR, "config.json"), encoding="utf-8-sig") as f:
+            _profile = validate(json.load(f), ROOT, _profile)
+    except Exception as exc:
+        kind = type(exc).__name__
+        if _last_fault != kind:
+            alert("CONFIG_LOAD_FAILED", 4, iso(), [], kind)
+            _last_fault = kind
+    else:
+        _last_fault = None
+    return _profile is not None
+
+
 def cfg():
-    c = {"device": "", "bridge": ""}
-    try: c.update(json.load(open(os.path.join(RUNNER_DIR, "config.json"), encoding="utf-8-sig")))
-    except Exception: pass
-    return c
+    if _profile is None and not refresh_profile():
+        raise ValueError("CONFIG_LOAD_FAILED")
+    return _profile
+
+
 def token():
     try:
         s = open(cfg().get("bridge_token_script") or os.path.join(ROOT, "bridge", "start-bridge.ps1"), encoding="utf-8", errors="ignore").read()
@@ -756,6 +783,9 @@ if __name__ == "__main__":
     last = None; fails = 0; heals = 0; last_review = 0
     clog("watchdog_start", f"pid={os.getpid()} {VERSION} graded L1payment L2stuck L3logstale L4channel L5guard-record review=60s")
     while True:
+        if not refresh_profile():
+            time.sleep(30)
+            continue
         try:
             maybe_restore_original()
         except Exception as e:
