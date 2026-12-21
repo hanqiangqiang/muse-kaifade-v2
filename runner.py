@@ -1694,11 +1694,20 @@ def ensure_douyin_foreground(room="列表页"):
     alog(room, "通道断恢复", f"非抖音页面(前台={pkg})已拉起抖音, 前台复核={foreground_pkg()}", t0)
     return True
 
+def is_follow_live_list(d):
+    # 用户路线(2026-12-21): 右下角我→关注→直播中, 落在「我的关注」
+    # 页的直播中筛选, 这就是巡房列表; 旧逻辑只认顶部直播页签进的
+    # 「正在直播」页, 还把我的关注排除在外, 路线走对了也不认。
+    if not d: return False
+    tx = texts(d)
+    return any("我的关注" in t for t in tx) and any("直播中" in t for t in tx)
+
 def is_live_list(d):
     tx = texts(d)
-    return (any(l["text"] == "正在直播" and l["y"] < geo("live_title_y") for l in d.get("lines", []))
-            and not any("我的关注" in t or "隐私设置" in t for t in tx)
-            and not any("你关注的人暂未开播" in t for t in tx))
+    return (is_follow_live_list(d)
+            or (any(l["text"] == "正在直播" and l["y"] < geo("live_title_y") for l in d.get("lines", []))
+                and not any("我的关注" in t or "隐私设置" in t for t in tx)
+                and not any("你关注的人暂未开播" in t for t in tx)))
 
 def is_login_page(d):
     # 账号退出登录(2026-12-15 11:56实测): 停在手机号登录页, 回列表点按/返回键全无效,
@@ -1796,7 +1805,8 @@ def top_tab_live_xy(d):
 def _navigate_once():
     ensure_screen_awake()  # 息屏先唤醒再回列表, 否则点按/强停全无效(2026-12-16实测)
     ensure_douyin_foreground()
-    for attempt in range(5):
+    _tapped_live_tab = False  # 我的关注页本轮已点过直播中筛选
+    for attempt in range(8):
         d = ocr()
         if is_lock_screen(d): return d  # 交navigate_to_list停手等待解锁, 不输入密码
         if popup_kind(" ".join(texts(d))):
@@ -1813,7 +1823,33 @@ def _navigate_once():
             key(4); _patrol_sleep(1); continue
         if any(t.startswith("作品") for t in tx) and any("橱窗" in t for t in tx):
             key(4); _patrol_sleep(1); continue
+        # 回列表路线(2026-12-21用户纠正): 右下角我→关注→直播中。
+        # 旧逻辑每轮先点顶部直播页签, 页签点按被抖音忽略时5轮全耗在
+        # 同一落点, 永远走不到我/关注; 顶部页签只作路线不可用时兜底。
+        if is_follow_live_list(d):
+            if _tapped_live_tab:
+                return d  # 已点直播中筛选, 本页就是巡房列表
+            hit = [l for l in d["lines"] if "直播中" in l["text"] and l["y"] < 450]
+            if hit:
+                tap(hit[0]["x"], hit[0]["y"]); _tapped_live_tab = True
+                alog("列表页", "回列表", "我的关注页点直播中筛选")
+                _patrol_sleep(2); continue
+            return d
         if is_live_list(d): return d
+        # 个人主页(点我之后): 点关注数进我的关注。认编辑资料/抖音号/
+        # 获赞, 防把推荐页顶部关注页签当个人主页的关注数点。
+        if any(k in " ".join(tx) for k in ("编辑资料", "抖音号", "获赞")):
+            hit = [l for l in d["lines"] if l["text"] == "关注" and l["x"] < 360 and 250 < l["y"] < 750]
+            if hit:
+                tap(hit[0]["x"], hit[0]["y"])
+                alog("列表页", "回列表", "个人主页点关注进我的关注")
+                _patrol_sleep(2); continue
+        # 底栏右下角我: 路线第一步, 优先于顶部页签
+        hit = [l for l in d["lines"] if l["text"] == "我" and l["y"] > 1350 and l["x"] > 550]
+        if hit:
+            tap(hit[0]["x"], hit[0]["y"])
+            alog("列表页", "回列表", "点右下角我走关注直播中路线")
+            _patrol_sleep(2); continue
         _live_xy = top_tab_live_xy(d)
         if _live_xy:
             tap(*_live_xy); _patrol_sleep(2); continue
@@ -1857,6 +1893,11 @@ def refresh_empty_list(d):
 
 def list_rooms():
     d = ocr()
+    if is_follow_live_list(d):
+        # 已在我的关注页: 先经navigate点直播中筛选再读房, 防读到
+        # 全部关注里没开播的人当巡房候选
+        d = navigate_to_list()
+        if d is None: return [], ocr()
     if any("你关注的人暂未开播" in t for t in texts(d)):
         d = refresh_empty_list(d)
         if any("你关注的人暂未开播" in t for t in texts(d)):
