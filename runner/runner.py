@@ -107,7 +107,7 @@ CFG = load_config()
 # --- device geometry (per-device config "geometry"; defaults = huawei measured) ---
 GEO_DEFAULT = {"live_title_y": 150, "live_tab2_y": (300, 460),
                "room_min_y": 500, "exit_xy": (675, 100), "icon_y": (240, 320),
-               "icon_fallback_xy": (60, 255), "popup_unresponsive_xy": (247, 1288),
+               "icon_fallback_xy": (45, 265), "popup_unresponsive_xy": (247, 1288),
                "popup_coupon_xy": (360, 1159), "popup_result_xy": (360, 1149)}
 def geo(key):
     g = dict(GEO_DEFAULT); g.update(CFG.get("geometry") or {})
@@ -2116,7 +2116,7 @@ def icon_candidates(hits):
     右(~142,235)打开率明显高; 误开券后同坐标重试131次仍误开券。"""
     cands = []
     for h in sorted(hits, key=lambda h: 0 if h["x"] > 100 else 1):
-        c = (h["x"], h["y"] - 38)
+        c = (max(45, h["x"] - 12), h["y"] - 5)  # 2026-12-21实测: 图形中心(57,233)连点不开, 图标落定后点左下(45,265)/(57,255)打开; 12-08成功点法同为最左边约(45,265)普通点一次
         if all(abs(c[0] - u[0]) >= 40 for u in cands):
             cands.append(c)
     for c in (tuple(geo("icon_fallback_xy")),):  # 删(140,255)盲点: 只用OCR图标位置, 左坐标仅兜底
@@ -2143,14 +2143,14 @@ def open_panel(room, hit, prefer_slot=None):
         hits = sorted(hits, key=_secs, reverse=True)
         cands = []
         for h in hits:
-            c = (h["x"], h["y"] - 38)
+            c = (max(45, h["x"] - 12), h["y"] - 5)  # 2026-12-21实测: 图形中心(57,233)连点不开, 图标落定后点左下(45,265)/(57,255)打开; 12-08成功点法同为最左边约(45,265)普通点一次
             if all(abs(c[0] - u[0]) >= 40 for u in cands):
                 cands.append(c)
         # 三人房三图标槽位已多次OCR实测(x=59/144/229,y=235); 只读到一个倒计时时
         # 误开红包页后必须还能换其他槽位(2026-12-17 01:06/01:08陈伯只读到x=59,
         # 误开会员红包页后无候选panelfail, 又被120秒查房间隔挡住, 丢轮)。
         # 仅限已确认在三人房内、且排在OCR最长倒计时之后, 不是未知页面盲点。
-        for c in ((144, 235), (229, 235), (59, 235)):
+        for c in ((132, 265), (217, 265), (45, 265)):
             if all(abs(c[0] - u[0]) >= 40 for u in cands):
                 cands.append(c)
         if prefer_slot:  # 核验重开: 先点刚才打开面板的同一槽位, 不先试优惠券/人气红包槽位
@@ -2172,7 +2172,7 @@ def open_panel(room, hit, prefer_slot=None):
             _pass[0] += 1
             # 第二轮点原始槽位倒计时文字处(图形处点按被吞时换落点),
             # 第三轮回图形处; 原始槽位优先, 最后读屏新图标随后, 券槽剔除
-            _src = [(c[0], c[1] + 38) if _pass[0] == 2 else c for c in _orig_cands]
+            _src = list(_orig_cands) if _pass[0] == 2 else [(c[0], c[1] - 32) for c in _orig_cands]  # 第2轮同落点重试(点按间歇被吞), 第3轮才换图形中心
             fresh = []
             for c in _src + icon_candidates(icon_hits(_last_d[0])):
                 if any(abs(c[0] - _s * 40) < 40 for _s in COUPON_SLOTS):
