@@ -1047,16 +1047,19 @@ def load_queue():
             queue = []
     save_queue()
 def prize_priority(prize, room=None):
-    # 撞时间优先 iPhone/MacBook(用户规则; 2026-12-14 11:29守红米撞掉彩虹iPhone17)
+    # 撞时间优先顺序(2026-12-21用户定): iPhone(0) > MacBook(1) > 其他手机(2),
+    # 只在两轮开奖差<180秒只能选一轮时分高下; 差在窗口外按开奖先后两轮都抽。
     # 2026-12-16 23:36实测: 陈伯会员红包队列prize被截断成"总10钻石..."无iPhone字样,
     # 只看奖品文字与琦儿红米同级, 按最早选了琦儿丢陈伯iPhone轮; 红包房按房名判iPhone级。
     if room and any(r in str(room) for r in ("陈伯", "陈泽", "旭旭宝宝")): return 0
     _p = _ACCESSORY_RE.sub("", ocr_fix(prize)) if "_ACCESSORY_RE" in globals() else ocr_fix(prize)
-    return 0 if re.search(r"iPhone|MacBook|苹果\s*(?:1[678]|Duo)", _p, re.I) else 1
+    if re.search(r"iPhone|苹果\s*(?:1[678]|Duo)", _p, re.I): return 0
+    if re.search(r"MacBook", _p, re.I): return 1
+    return 2
 def is_low_value_phone(prize):
     """低价值手机(2026-12-19用户双台规则): 非iPhone/MacBook的手机奖品;
     iPad/平板不在此列(供给<5时iPad口径不变)。"""
-    if prize_priority(prize) == 0: return False
+    if prize_priority(prize) <= 1: return False  # iPhone/MacBook都不是低价值
     _p = _ACCESSORY_RE.sub("", normalize_prize_text(prize or ""))
     if re.search(r"iPad|平板", _p, re.I): return False
     return bool(re.search(r"红米|Redmi|(?:小米|华为|荣耀|OPPO|vivo|三星|Samsung|一加|OnePlus|真我|realme)\s*[A-Za-z0-9]|手机(?!壳)", _p, re.I))
@@ -1069,7 +1072,7 @@ def xiaomi_low_value_gate(prize, secs, known_rounds, now, room=None):
     if secs is None or secs > 120:
         return False, f"低价值轮剩余{secs}秒>120, 只记队列不守房巡房找iPhone", None
     tops = [q for q in (known_rounds or [])
-            if prize_priority(q.get("prize"), q.get("room")) == 0 and q.get("draw", 0) > now
+            if prize_priority(q.get("prize"), q.get("room")) <= 1 and q.get("draw", 0) > now
             and q.get("followed_known") is not False
             and not (room and room_key(q.get("room", "")) == room_key(room)
                      and abs(q["draw"] - (now + secs)) < 90)]
@@ -1092,7 +1095,7 @@ def xiaomi_low_gate_block(room, prize, secs):
     _known = list(queue) + list(COORD_SHADOW)
     # 对方已认领/已守的顶级轮不挡小米(华为已覆盖, 小米抽低价值不撞它)
     if COORD is not None and hasattr(COORD, "peer_claimed"):
-        _known = [q for q in _known if not (prize_priority(q.get("prize"), q.get("room")) == 0
+        _known = [q for q in _known if not (prize_priority(q.get("prize"), q.get("room")) <= 1
                   and COORD.peer_claimed(room_key, q.get("room"), q["draw"], COORD_PEER[0], time.time()))]
     _ok, _reason, _near = xiaomi_low_value_gate(prize, secs, _known, time.time(), room)
     return None if _ok else _reason
@@ -1118,7 +1121,7 @@ def first_action_prize_gate(room, prize, draw_epoch):
             if peer:
                 known.extend(COORD.shadow_peer_queue(peer, now))
                 known = [q for q in known if not (
-                    prize_priority(q.get("prize"), q.get("room")) == 0
+                    prize_priority(q.get("prize"), q.get("room")) <= 1
                     and COORD.peer_claimed(room_key, q.get("room"), q["draw"], peer, now))]
         except Exception as e:
             return f"共享队列读失败，不能当空队列（{type(e).__name__}）"
@@ -1186,7 +1189,7 @@ def is_target_prize(seg, room=None, txt=""):
         return True
     return False
 def pick_queue(qs, now, lead=300):
-    """队列取舍纯函数: 到返房时间的轮次里, 与最早轮开奖差<180秒的iPhone/MacBook优先"""
+    """队列取舍纯函数: 到返房时间的轮次里, 与最早轮开奖差<180秒时按iPhone>MacBook>其他手机取舍"""
     due = [q for q in qs if q["draw"] - now <= lead and q.get("_claim_retry_at", 0) <= now and q.get("followed_known") is not False]
     if not due: return None
     rec = [q for q in due if q.get("_recover_guard")]
@@ -1194,21 +1197,25 @@ def pick_queue(qs, now, lead=300):
     def _pr(q):
         try: return prize_priority(q.get("prize"), q.get("room"))
         except TypeError: return prize_priority(q.get("prize"), q.get("room"))
-    due = [q for q in due if _pr(q) == 0 or not any(o is not q and _pr(o) == 0 and abs(o["draw"] - q["draw"]) < 180 and o.get("followed_known") is not False for o in qs)]  # 本机接不了的轮不挡(Codex四轮)
+    due = [q for q in due if q.get("shared_from") == "user" or not any(o is not q and _pr(o) < _pr(q) and abs(o["draw"] - q["draw"]) < 180 and o.get("followed_known") is not False for o in qs)]  # 撞<180秒更高档轮挡低档出发(iPhone>MacBook>其他); 本机接不了的轮不挡(Codex四轮)
     if not due: return None  # 出发前决定撞时间, 不进房后才拦(Codex三轮)
     earliest = min(due, key=lambda q: q["draw"])
     # 只在已到期轮里撞时间取舍(Codex二轮: 未到期iPhone轮不抢175秒普通轮)
     cands = [q for q in due if abs(q["draw"] - earliest["draw"]) < 180]
     return min(cands, key=lambda q: (prize_priority(q.get("prize"), q.get("room")), q["draw"]))
 def conflict_top(qs, draw_epoch, prize, room=None, peer=None):
-    """本机自己队列撞时间iPhone/MacBook轮才让位(Codex四轮): 对方已守/
-    已认领或本机未关注接不了的队列轮不挡本机可参加轮。"""
-    if prize_priority(prize, room) == 0: return None
+    """本机自己队列有撞时间更高档轮才让位(Codex四轮): iPhone>MacBook>其他手机,
+    MacBook撞iPhone让位、其他手机撞iPhone/MacBook让位; 对方已守/已认领或
+    本机未关注接不了的队列轮不挡本机可参加轮。"""
+    _rnd = globals().get("_ROUND")
+    if _rnd is not None and (_rnd.get() or {}).get("user_round"): return None  # 用户提醒最高优先, 不让位
+    _tier = prize_priority(prize, room)
+    if _tier == 0: return None
     for q in qs:
         if q.get("followed_known") is False: continue
         if peer is not None and COORD is not None and hasattr(COORD, "peer_claimed") \
            and COORD.peer_claimed(room_key, q.get("room"), q["draw"], peer, time.time()): continue
-        if prize_priority(q.get("prize"), q.get("room")) == 0 and abs(q["draw"] - draw_epoch) < 180:
+        if prize_priority(q.get("prize"), q.get("room")) < _tier and abs(q["draw"] - draw_epoch) < 180:
             return q
     return None
 def known_far_round(name, now):
@@ -3050,7 +3057,7 @@ def handle_panel(room, d, _retry=0, expected=None):
         coord_publish("参加认领", force=True)
     cq = None if is_redpacket(room) else conflict_top(queue, time.time() + secs, prize, room, peer=COORD_PEER[0])
     if cq:
-        alog(room, "跳过", f"撞时间让位: 本轮{prize}开奖{drawt}与队列{cq['room']} {cq.get('prize')}开奖差<180秒, 优先iPhone/MacBook不参加本轮",
+        alog(room, "跳过", f"撞时间让位: 本轮{prize}开奖{drawt}与队列{cq['room']} {cq.get('prize')}开奖差<180秒, 优先更高档奖品(iPhone>MacBook>其他)不参加本轮",
              countdown_s=secs, prize=prize, draw_at=drawt)
         YIELD_SUPPRESS[(room_key(room), int(time.time() + secs))] = time.time() + 180
         YIELD_EVENTS.append({"ts": time.time(), "room": room, "draw": time.time() + secs,
@@ -3871,7 +3878,7 @@ def main():
                     save_queue(); q = None
             if q:
                 if q is not queue[0]:
-                    alog(q["room"], "队列取舍", f"撞时间优先iPhone/MacBook: 先返{q['room']} {q.get('prize')}, {queue[0]['room']} {queue[0].get('prize')}让位")
+                    alog(q["room"], "队列取舍", f"撞时间优先(iPhone>MacBook>其他): 先返{q['room']} {q.get('prize')}, {queue[0]['room']} {queue[0].get('prize')}让位")
                 # 2026-12-15 13:23/13:25实测: 先remove落盘再返房, 进程死在返房途中
                 # 陈三废13:24:52与植然iPad13:27:01两轮从队列消失再也回不来。
                 # 返房完成前保留队列条目(崩溃重启load_queue能读回重返), 完成后才删。

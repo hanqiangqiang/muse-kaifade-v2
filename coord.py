@@ -98,8 +98,11 @@ _ACCESSORY_RE = re.compile(r"(?:iPhone|iPad|MacBook|华为|小米|苹果|红米|
 def _prio(prize):
     # prize_rules内联(不新增模块, 双台少一个落盘依赖): 与runner._ACCESSORY_RE同一正则,
     # 配件段不算iPhone级(iPhone17ProMax手机壳/iPad保护壳/小米手环曾进参加)。
+    # 2026-12-21用户定顺序: iPhone(0) > MacBook(1) > 其他手机(2), 与runner.prize_priority一致。
     p = _ACCESSORY_RE.sub("", prize or "")
-    return 0 if re.search(r"iPhone|MacBook|苹果\s*(?:1[678]|Duo)", p, re.I) else 1
+    if re.search(r"iPhone|苹果\s*(?:1[678]|Duo)", p, re.I): return 0
+    if re.search(r"MacBook", p, re.I): return 1
+    return 2
 
 def _same_batch(room_key, room, draw, other_room, other_draw):
     """调度层同批次近似: 同房(core变体归一)且开奖差<90秒。
@@ -120,13 +123,13 @@ def decide(room_key, room, prize, draw, my_queue, peer, now, can_join=None, doub
     # 不是本机取舍, 不得挡本机可参加轮; 16:28华为刘媛媛红米剩123秒被
     # 小米已守陈三废iPhone挡退房, 59秒后重找只剩64秒。本机未关注接不了的
     # 轮同样不挡。只剩对方队列里未认领且本机能接的iPhone轮才让位去接)
-    if _prio(prize) == 1:
+    if not user_round and _prio(prize) >= 1:
         for q in peer_queue:
-            if _prio(q.get("prize")) == 0 and abs(q.get("draw", 0) - draw) < 180 \
+            if _prio(q.get("prize")) < _prio(prize) and abs(q.get("draw", 0) - draw) < 180 \
                and not _same_batch(room_key, room, draw, q.get("room"), q.get("draw")) \
                and not peer_claimed(room_key, q.get("room"), q.get("draw"), peer, now) \
                and (can_join is None or can_join(q.get("room"))):
-                return "yield_peer_iphone", f"对方队列有未认领撞时间iPhone/MacBook轮{q.get('room')}且本机可接, 本轮让位", q
+                return "yield_peer_iphone", f"对方队列有未认领撞时间更高档轮(iPhone>MacBook>其他){q.get('room')}且本机可接, 本轮让位", q
     # 1 同批次对方已守
     if user_round or (double_room and strict_room_key(room) == "贾乃亮" and 0 < draw - now <= 100):
         return "join", "白名单双账号同轮都参加(用户2026-12-18)", None
@@ -141,9 +144,9 @@ def decide(room_key, room, prize, draw, my_queue, peer, now, can_join=None, doub
                    min(others, key=lambda q: (_prio(q.get("prize")), q["draw"]))
         return "join", "对方已守同批次且无其他已知轮, 双账号同守", None
     # 2 对方更近的高优先轮: 两台都去近的
-    if _prio(prize) == 0:
+    if _prio(prize) <= 1:
         near = [q for q in peer_queue
-                if _prio(q.get("prize")) == 0 and draw - q["draw"] >= 60
+                if _prio(q.get("prize")) <= 1 and (_prio(q.get("prize")) <= _prio(prize) or draw - q["draw"] >= 180) and draw - q["draw"] >= 60
                 and q["draw"] - now <= 360 and q["draw"] - now > 45
                 and not _same_batch(room_key, room, draw, q.get("room"), q["draw"])
                 and not peer_claimed(room_key, q.get("room"), q["draw"], peer, now)
@@ -485,12 +488,12 @@ def pick_divided(room_key, qs, peer, now, lead=300, prio=None, double_rooms=()):
     if rec:
         return min(rec, key=lambda q: q["draw"])
     # 出发前一次决定撞时间(Codex三轮: 175秒红米先选、进房后conflict_top才拦白跑):
-    # 队列里有差<180秒iPhone/MacBook轮(哪怕还没到返房时间)就不出发去非优先轮,
+    # 队列里有差<180秒更高档轮(iPhone>MacBook>其他, 哪怕还没到返房时间)就不出发去低档轮,
     # 等优先轮到期直接去它; 期间主循环巡别的房, 不房外干等
     # 挡路的优先轮必须本机真能接(Codex四轮): 对方已守/已认领或本机未关注
     # 的iPhone轮不算本机取舍, 不挡本机可参加轮
-    due = [q for q in due if prio(q) == 0 or not any(
-        o is not q and prio(o) == 0 and abs(o["draw"] - q["draw"]) < 180
+    due = [q for q in due if q.get("shared_from") == "user" or not any(
+        o is not q and prio(o) < prio(q) and abs(o["draw"] - q["draw"]) < 180
         and o.get("followed_known") is not False
         and not peer_claimed(room_key, o.get("room"), o["draw"], peer, now)
         and not _same_batch(room_key, q.get("room"), q["draw"], o.get("room"), o["draw"])
