@@ -1781,7 +1781,9 @@ def _navigate_once():
     路线前面, 2026-12-21页签点按被吞时5轮全耗在顶部, 永远走不到「我」)。"""
     ensure_screen_awake()  # 息屏先唤醒再回列表, 否则点按/强停全无效(2026-12-16实测)
     ensure_douyin_foreground()
-    for attempt in range(8):
+    # 14次: 前面步骤(关抽屉/返回/点我)会耗掉尝试, 点关注被吞时须留足重试
+    # (2026-12-21 17:20陌生主页回列表8次耗尽停在自己主页)
+    for attempt in range(14):
         d = ocr()
         if is_lock_screen(d): return d  # 交navigate_to_list停手等待解锁, 不输入密码
         if popup_kind(" ".join(texts(d))):
@@ -1817,7 +1819,9 @@ def _navigate_once():
                 nav_tap(hit[0]["x"], hit[0]["y"], attempt); _patrol_sleep(2); continue
         # 路线第2步(已在我的主页): 点「关注」计数进关注页。须有主页
         # 标志, 防把推荐页顶部关注页签当主页关注数。
-        if any(k in " ".join(tx) for k in ("编辑主页", "编辑资料", "抖音号", "获赞")):
+        # 只认自己主页标志: 别人主页也有抖音号/获赞/关注计数, 误认会点进
+        # 对方关注列表(2026-12-21 17:18刷视频误入剑灵主页实测)
+        if any(k in " ".join(tx) for k in ("编辑主页", "编辑资料")):
             hit = [l for l in d["lines"] if l["text"] == "关注" and l["x"] < 420 and 450 < l["y"] < 650]
             if hit:
                 alog("列表页", "回列表路线", f"我→关注→直播中: 点主页关注({hit[0]['x']},{hit[0]['y']})")
@@ -3579,8 +3583,8 @@ def browse_gap_three():
             _ct = " ".join(texts(d2)) if d2 is not None else ""
             _seen = any(k in _ct for k in ("评论", "说点什么", "全部评论", "条评论", "留下你的精彩评论"))
             alog("主页推荐", "刷视频", f"中间时段第{i}个{'已打开评论看一下' if _seen else '点评论后未确认评论页'}; 页面:{_ct[:80]}")
-            if _seen:
-                key(4); time.sleep(2)
+            # 点评论误入别人主页/别页也要返回推荐页, 不留在陌生页面等20:00
+            key(4); time.sleep(2)
             d3 = ocr_safe()
             if d3 is None or not is_douyin_page(d3):
                 alog("主页推荐", "刷视频", f"中间时段第{i}个看完评论复核不在抖音页, 本组停", t0)
