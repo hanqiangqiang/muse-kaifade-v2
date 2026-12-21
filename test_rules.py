@@ -499,3 +499,23 @@ assert not _dr_ns["is_drawer"]({"lines":[{"text":"通知消息"},{"text":"超级
 assert not _dr_ns["is_drawer"](None)
 assert src.count("if is_drawer(d):") >= 3 and "nav_tap(hit[0]" in src
 print("tap input + nav variant + drawer guard ok (2026-12-21 17:01 sample)")
+
+# --- 状态不明守房+10秒 / 奖品变不抽只取消1小时 / 支付分界(2026-12-21用户定) ---
+assert "end = draw_epoch + 10" in src and "draw_epoch + 8" not in src
+assert "skip_until = now + 3600" in src and "skip_until = prize_period_end(now)" not in src
+assert "只取消1小时" in src
+_cf_fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "coin_fee")
+_pd_fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "payment_decision")
+_pay_ns = {"re": re}
+exec(compile(ast.Module([_cf_fn, _pd_fn], []), "runner.py", "exec"), _pay_ns)
+assert _pay_ns["coin_fee"]("实付 1抖币 立即支付") == 1
+assert _pay_ns["coin_fee"]("需支付 6抖币") == 6
+assert _pay_ns["coin_fee"]("1抖币 另需10抖币") == 10  # 取最大防掩盖
+assert _pay_ns["coin_fee"]("总10000钻石") is None
+_pd = _pay_ns["payment_decision"]
+assert _pd(1, None) == "pay" and _pd(None, 1) == "pay" and _pd(1, 1) == "pay"
+assert _pd(2, None) == "stop" and _pd(None, 2) == "stop" and _pd(None, 1, paid_coin=1) == "stop"
+assert _pd(5, None, trio=True) == "pay" and _pd(5, 2, trio=True) == "stop"  # 三人钻石例外, 抖币仍守1
+assert _pd(None, None) is None
+assert "payment_over_limit" in src and 'diag_shot(room, "payment-over-limit")' in src
+print("stay+10s + prize skip 1h + payment boundary ok (2026-12-21 user)")
