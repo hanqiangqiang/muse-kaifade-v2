@@ -78,7 +78,18 @@ def log_mtime():
     except Exception:
         return 0
 
+def controller_available():
+    # Task orchestration only. Never seize a device or kill a lock holder.
+    from device_lock import read_lock, _acquire_gate, LOCK_PATH
+    with _acquire_gate(LOCK_PATH) as entered:
+        if not entered:
+            return False
+        lock = read_lock(LOCK_PATH)
+        return lock is None or (not lock.get("_invalid") and lock.get("owner") == "runner")
+
+
 def pause(budget_s=600, force=False):
+    if not controller_available(): return 2
     status = _read_json(os.path.join(STATE, "status-now.json"), {})
     pj = _read_json(os.path.join(STATE, "possibly_joined.json"), {})
     if pj.get("state") == "unknown" or pj.get("draw_epoch", 0) > time.time():
@@ -112,6 +123,7 @@ def pause(budget_s=600, force=False):
     return 0 if not alive else 3
 
 def resume(task_id=None):
+    if not controller_available(): return 2
     stop_path = os.path.join(STATE, "stop")
     meta = _read_json(stop_path, None)
     if meta and task_id and meta.get("task_id") not in (None, task_id):

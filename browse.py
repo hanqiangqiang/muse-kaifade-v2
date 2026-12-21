@@ -21,14 +21,14 @@ LOG = os.path.join(ROOT, "logs", f"browse-{datetime.datetime.now():%Y%m%d}.jsonl
 STOP = os.path.join(ROOT, "state", "browse-stop")
 import sys as _sys; _sys.path.insert(0, os.path.join(ROOT, "runner"))
 try:
-    from device_lock import DeviceLock, guard_block
+    from device_lock import DeviceLock, guard_block, LockLost
 except Exception:
     DeviceLock = None
 LOCK = DeviceLock("browse") if DeviceLock else None
 def _sleep_hb(sec):
     end = time.time() + sec
     while time.time() < end:
-        if LOCK is not None and LOCK.held: LOCK.heartbeat()
+        if LOCK.heartbeat() is False: raise LockLost("browse")
         time.sleep(min(4, max(0, end - time.time())))
 END = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))) + datetime.timedelta(hours=12)
 
@@ -41,6 +41,12 @@ def log(action, result="", dwell_s=None):
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 def req(path, data=None, timeout=40):
+    if data is not None:
+        return LOCK.perform(_request, path, data, timeout)
+    return _request(path, data, timeout)
+
+
+def _request(path, data, timeout):
     r = urllib.request.Request(BASE + path,
         data=json.dumps(data).encode() if data else None,
         headers={"X-Token": TOKEN, "Content-Type": "application/json"})
@@ -155,4 +161,5 @@ def _main_locked():
     log("browse_end", f"videos={n}")
 
 if __name__ == "__main__":
-    main()
+    try: main()
+    except LockLost: log("DEVICE_LOCK_LOST")

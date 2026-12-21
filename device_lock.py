@@ -10,7 +10,8 @@
   最多等180秒, 拿不到就取消本次, 延后重排。
 - 维护持锁最长180秒, 超时必须释放并告警, 不得为了回收锁强行结束守房。
 """
-import json, os, subprocess, time, uuid
+import json, os, subprocess, time, uuid, math
+from contextlib import contextmanager
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATE_DIR = os.path.join(ROOT, "state")
@@ -32,12 +33,67 @@ def _atomic_write(path, obj):
     os.replace(tmp, path)
 
 
+def _timestamp(value):
+    return type(value) in (int, float) and 0 < value < 1e12 and math.isfinite(value)
+
+
+def _valid_lock(obj):
+    if not isinstance(obj, dict) or obj.get("_invalid"):
+        return False
+    pid = obj.get("pid")
+    if type(pid) is not int or not 0 <= pid < 2**31:
+        return False
+    if not isinstance(obj.get("owner"), str) or not obj["owner"].strip():
+        return False
+    if "task_id" in obj and (not isinstance(obj["task_id"], str) or not obj["task_id"].strip()):
+        return False
+    if not _timestamp(obj.get("heartbeat_at")):
+        return False
+    if any(k in obj and obj[k] is not None and not _timestamp(obj[k])
+           for k in ("started_at", "lease_expiry", "maintenance_deadline")):
+        return False
+    # pid=0 is a cloud maintenance lease, never a dead Windows process.
+    return pid > 0 or (obj["owner"] != "runner" and
+                       _timestamp(obj.get("lease_expiry") or obj.get("maintenance_deadline")))
+
+
 def read_lock(path=LOCK_PATH):
     try:
         with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
+            obj = json.load(f)
+        if not _valid_lock(obj):
+            raise ValueError("invalid lock fields")
+        return obj
+    except FileNotFoundError:
         return None
+    except Exception as exc:
+        reason = "LOCK_UNREADABLE " + str(path) + " " + type(exc).__name__
+        try: print(reason, flush=True)
+        except Exception: pass
+        return {"_invalid": reason, "_io": isinstance(exc, OSError), "owner": "unknown", "heartbeat_at": time.time()}
+
+
+@contextmanager
+def _acquire_gate(path):
+    # Bound competing local read-decide-write sequences. Kernel releases on exit.
+    handle = None
+    try:
+        try:
+            handle = open(os.fspath(path) + ".gate", "a+b")
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+        else:
+            yield True
+    finally:
+        if handle:
+            handle.close()
 
 
 def _process_create_epoch(pid):
@@ -78,6 +134,8 @@ def pid_alive(pid, started_at=None):
             r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}",
                                 "/FO", "CSV", "/NH"],
                                capture_output=True, timeout=10)
+            if r.returncode != 0 or not r.stdout.strip():
+                return True  # process query failed, no evidence of exit
             import csv, io
             rows = list(csv.reader(io.StringIO(
                 r.stdout.decode(errors="replace"))))
@@ -85,7 +143,26 @@ def pid_alive(pid, started_at=None):
                         and row[0].strip().lower() in
                         ("python.exe", "pythonw.exe") for row in rows)
             if not alive:
-                return False
+                # A missing or malformed tasklist row alone cannot prove exit.
+                import ctypes
+                from ctypes import wintypes
+                k = ctypes.WinDLL("kernel32", use_last_error=True)
+                k.OpenProcess.restype = wintypes.HANDLE
+                h = k.OpenProcess(0x101000, False, wintypes.DWORD(pid))
+                if not h:
+                    return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER: no PID
+                try:
+                    # Handles may remain open after exit. A signalled process has exited.
+                    status = k.WaitForSingleObject(wintypes.HANDLE(h), 0)
+                    if status == 0:
+                        return False
+                    if status != 258:  # WAIT_TIMEOUT means still running
+                        return True
+                    # Positive process creation evidence can prove PID reuse.
+                    created = _process_create_epoch(pid)
+                    return not (started_at and created and created > float(started_at) + 120)
+                finally:
+                    k.CloseHandle(wintypes.HANDLE(h))
             if started_at:
                 created = _process_create_epoch(pid)
                 if created and created > float(started_at) + 120:
@@ -100,7 +177,7 @@ def pid_alive(pid, started_at=None):
     except PermissionError:
         return True
     except Exception:
-        return False
+        return True
 
 
 def guard_block(now=None, status_path=STATUS_PATH):
@@ -117,8 +194,10 @@ def guard_block(now=None, status_path=STATUS_PATH):
     try:
         with open(status_path, encoding="utf-8") as f:
             s = json.load(f)
-    except Exception:
+    except FileNotFoundError:
         return False, ""
+    except Exception:
+        return True, "status unreadable"
     g = s.get("guard")
     if g and g.get("state") == "unknown": return True, "守房结束时间未知"
     if g and g.get("draw_epoch", 0) > now - 60:
@@ -141,10 +220,12 @@ def acquire_decision(lock, owner, pid, now, guard_blocked, maintenance=False):
     """纯函数可单测: 返回 (可否拿锁, 原因)。"""
     if maintenance and guard_blocked:
         return False, "守房/临近开奖保护, 维护不抢"
-    if not lock:
+    if lock is None:
         return True, "无锁"
-    if lock.get("pid") == pid and lock.get("owner") == owner:
-        return True, "本进程已持锁"
+    if not _valid_lock(lock):
+        return False, (lock.get("_invalid") if isinstance(lock, dict) else None) or "LOCK_UNREADABLE"
+    if lock["pid"] == 0 and now <= max(lock.get("lease_expiry") or 0, lock.get("maintenance_deadline") or 0):
+        return False, "云端维护租期未结束"
     age = now - float(lock.get("heartbeat_at") or 0)
     if age <= STALE_S:
         return False, f"{lock.get('owner')}持锁中(心跳{age:.0f}秒前)"
@@ -156,6 +237,25 @@ def acquire_decision(lock, owner, pid, now, guard_blocked, maintenance=False):
     return True, "原持锁进程已死且非守房(或runner接管续守)"
 
 
+class GateBusy(Exception):
+    """A competing transaction held the gate. Nothing was dispatched."""
+
+
+@contextmanager
+def _owner_gate(path):
+    for delay in (0, .005, .015, .03):
+        if delay:
+            time.sleep(delay)
+        with _acquire_gate(path) as entered:
+            if entered:
+                yield True
+                return
+    yield False
+
+class LockLost(BaseException):
+    """Do not let device/OCR retry handlers swallow fencing failures."""
+
+
 class DeviceLock:
     def __init__(self, owner, maintenance=False, path=LOCK_PATH, status_path=STATUS_PATH):
         self.owner = owner
@@ -165,6 +265,8 @@ class DeviceLock:
         self.pid = os.getpid()
         self.task_id = uuid.uuid4().hex[:12]
         self.started_at = None
+        self.inherited_guard = None
+        self.lost = False
         self._last_beat = 0
         self.held = False
 
@@ -181,43 +283,122 @@ class DeviceLock:
 
     def acquire(self, wait_s=0, guard_state=None):
         """wait_s内轮询等待(查通知最多180秒), 拿不到返回(False,原因)取消本次。"""
+        if self.lost:
+            return False, "lost ownership"
         deadline = time.time() + max(0, min(wait_s, WAIT_MAX_S))
         while True:
             now = time.time()
+            # Reject an active holder without taking its gate. Always re-read under
+            # the gate when takeover looks possible (including an absent lock).
+            observed = read_lock(self.path)
+            if observed and observed.get("_invalid"):
+                return False, observed["_invalid"]
+            if observed and not self.held:
+                eligible, why = acquire_decision(observed, self.owner, self.pid, now, False)
+                if not eligible:
+                    if time.time() >= deadline:
+                        return False, why
+                    time.sleep(5)
+                    continue
             blocked, breason = guard_block(now, self.status_path)
-            ok, reason = acquire_decision(read_lock(self.path), self.owner,
-                                          self.pid, now, blocked, self.maintenance)
-            if ok:
-                self.started_at = now
-                self._write(guard_state)
-                self.held = True
-                return True, reason
+            with _acquire_gate(self.path) as entered:
+                reason = "设备锁申请忙碌"
+                if entered:
+                    cur = read_lock(self.path)
+                    if cur and cur.get("_invalid"):
+                        return False, cur["_invalid"]  # no automatic takeover, even after timeout
+                    if self.held:
+                        if self._owns():
+                            return True, "本任务已持锁"
+                        return self._lose(), "lost ownership"
+                    ok, reason = acquire_decision(cur, self.owner, self.pid, now,
+                                                  blocked, self.maintenance)
+                    if ok:
+                        inherited = (cur or {}).get("guard_state")
+                        if inherited and self.owner == "runner":
+                            if not isinstance(inherited, dict) or not inherited.get("room"):
+                                return False, "guard recovery unclear"
+                            inherited = dict(inherited)
+                            inherited.setdefault("round_id", "inherited-" + self.task_id)
+                            if not inherited.get("draw_epoch"):
+                                inherited["state"] = "unknown"
+                        self.inherited_guard = inherited
+                        self.started_at = now
+                        self._write(guard_state or inherited)
+                        self.held = True
+                        return True, reason
             if time.time() >= deadline:
                 return False, breason if (self.maintenance and blocked) else reason
             time.sleep(5)
 
+    def _owns(self):
+        cur = read_lock(self.path)
+        if cur and cur.get("_io"):
+            raise GateBusy("lock temporarily unreadable")
+        return bool(self.held and not self.lost and cur and not cur.get("_invalid")
+                    and cur.get("task_id") == self.task_id and cur.get("pid") == self.pid
+                    and cur.get("owner") == self.owner and cur.get("started_at") == self.started_at)
+
+    def _lose(self):
+        self.held = False
+        self.lost = True
+        return False
+
+    def _expired(self):
+        return self.maintenance and self.started_at and time.time() - self.started_at > MAINT_MAX_S
+
+    def require_owner(self):
+        if not self._owns() or self._expired():
+            self._lose()
+            raise LockLost(self.owner)
+
+    def perform(self, fn, *args, **kwargs):
+        """Fence each actual write, including display retries. Do not wrap sleeps or OCR."""
+        with _owner_gate(self.path) as entered:
+            if not entered:
+                raise GateBusy(self.owner)
+            self.require_owner()
+            return fn(*args, **kwargs)
+
     def heartbeat(self, guard_state=None, force=False):
-        if not self.held:
+        if not self.held or self.lost:
             return False
-        now = time.time()
-        if self.maintenance and self.started_at and now - self.started_at > MAINT_MAX_S:
+        if self._expired():
             self.release()
-            return False  # 维护超时释放, 调用方必须停手并告警
-        if force or now - self._last_beat >= HEARTBEAT_S:
-            cur = read_lock(self.path)
-            if cur and cur.get("task_id") not in (None, self.task_id) \
-                    and now - float(cur.get("heartbeat_at") or 0) <= STALE_S:
-                self.held = False
-                return False  # 已被别人接管, 立刻停手防双写
-            self._write(guard_state)
+            return self._lose()
+        if not force and time.time() - self._last_beat < HEARTBEAT_S:
+            return True
+        with _owner_gate(self.path) as entered:
+            if not entered:
+                return None  # skipped, each transport still requires a fresh fence
+            try:
+                if not self._owns():
+                    return self._lose()
+            except GateBusy:
+                return None
+            try:
+                self._write(guard_state)
+            except OSError:
+                try:
+                    return None if self._owns() else self._lose()
+                except GateBusy:
+                    return None
         return True
 
     def release(self):
-        if self.held:
-            cur = read_lock(self.path)
-            if cur and cur.get("task_id") == self.task_id:
-                try:
-                    os.remove(self.path)
-                except Exception:
-                    pass
-        self.held = False
+        if not self.held:
+            return False
+        with _owner_gate(self.path) as entered:
+            if not entered:
+                return False
+            if not self._owns():
+                self._lose()
+                raise LockLost(self.owner)
+            try:
+                os.remove(self.path)
+            except OSError:
+                if self._owns(): return False
+                self._lose()
+                raise LockLost(self.owner)
+            self.held = False
+            return True

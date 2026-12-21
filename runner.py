@@ -9,6 +9,11 @@ if __name__ == "__main__":
 
 import json, time, re, random, datetime, os, sys, hashlib, subprocess, urllib.request, traceback
 import uuid
+import math
+import threading
+import collections
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from functools import wraps
 
@@ -307,8 +312,9 @@ nobag_until = {}
 # 设备唯一操作权: 同一时间只许一个程序操作手机(device_lock.py协议)
 sys.path.insert(0, RUNNER_DIR)
 try:
-    from device_lock import DeviceLock, read_lock, pid_alive
+    from device_lock import DeviceLock, read_lock, pid_alive, LockLost, GateBusy
 except Exception:
+    class LockLost(BaseException): pass
     DeviceLock = None
     read_lock = None
     pid_alive = None
@@ -335,7 +341,56 @@ SEEN_FOCUS = {}  # canon->[ts] 重点房见到记录(业务告警)
 ENTERED_FOCUS = {}  # canon->[ts]
 _BIZ_ALERTED = {}
 _coord_pub_at = [0]
+_state_alerts = set()
+
+
+def _state_fault(path, event, **fields):
+    if (path, event) not in _state_alerts:
+        _state_alerts.add((path, event))
+        _alert(event, path=path, **fields)
+
+
+def _commit(path, data):
+    # Same-directory write and verified atomic replacement. Never truncate a live file.
+    dest = Path(path)
+    tmp = dest.with_name(dest.name + "." + uuid.uuid4().hex + ".tmp")
+    try:
+        with tmp.open("x", encoding="utf8") as out:
+            json.dump(data, out, ensure_ascii=False, allow_nan=False)
+            out.flush()
+            os.fsync(out.fileno())
+        with tmp.open(encoding="utf8") as check:
+            if json.load(check) != data:
+                raise ValueError("readback")
+        os.replace(tmp, dest)
+        return True
+    except Exception as exc:
+        _state_fault(path, "STATE_COMMIT_FAILED", error=type(exc).__name__)
+        return False
+    finally:
+        try: tmp.unlink(missing_ok=True)
+        except OSError: pass
+
+
+def _check_ownership():
+    if DEVICE_LOCK is None or DEVICE_LOCK.heartbeat(guard_state=GUARD) is False:
+        if DEVICE_LOCK:
+            DEVICE_LOCK.lost = True
+            DEVICE_LOCK.held = False
+        raise LockLost("runner heartbeat")
+
+
+def _device_run(*args, **kwargs):
+    return DEVICE_LOCK.perform(subprocess.run, *args, **kwargs)
+
+
+def _display_run(*args, **kwargs):
+    return DEVICE_LOCK.perform(display_profile._default_run, *args, **kwargs)
+
+
 def coord_publish(doing="", force=False):
+    if DEVICE_LOCK is None or not DEVICE_LOCK.held:
+        return
     if COORD is None or (not force and time.time() - _coord_pub_at[0] < 10):
         return
     _coord_pub_at[0] = time.time()
@@ -689,13 +744,15 @@ def _capture(ok, detail):
     return True
 
 def _release_claim(room, ctx, reason):
+    if DEVICE_LOCK is None or DEVICE_LOCK.lost or not DEVICE_LOCK.held:
+        return False
     c = ctx.get("claim")
     if not c or ctx.get("released") or COORD is None: return False
     if ctx.get("protected") and reason not in ("draw_cleanup", "result_popup"): return False
     for g in (GUARD, load_possibly_joined()):
         if g and canon_room(g.get("room")) == canon_room(room):
             if not g.get("claim") or not g.get("round_id") or g["round_id"] == ctx["round_id"]: return False
-    if not COORD.release_join_claim(COORD_ID, room_key, room, c, reason=reason):
+    if not DEVICE_LOCK.perform(COORD.release_join_claim, COORD_ID, room_key, room, c, reason=reason):
         return False
     ctx["released"] = True
     alog(room, "协同", f"claim_release reason={reason} key={c['claim_key']} draw={c['claim_draw']}")
@@ -782,6 +839,7 @@ def clear_possibly_joined(round_id):
     return True
 
 def _finish_guard(room, reason):
+    _check_ownership()
     global GUARD
     ctx = _ROUND.get()
     if not ctx or not GUARD or GUARD.get("round_id") != ctx["round_id"]:
@@ -789,7 +847,7 @@ def _finish_guard(room, reason):
     if reason != "result_popup" and (GUARD.get("state") == "unknown" or GUARD["draw_epoch"] > time.time()):
         raise RuntimeError("missing end evidence")
     if reason == "result_popup": ctx["result_seen"] = True
-    if load_possibly_joined() and not clear_possibly_joined(ctx["round_id"]):
+    if load_possibly_joined() and not DEVICE_LOCK.perform(clear_possibly_joined, ctx["round_id"]):
         raise RuntimeError("guard changed, keep state")
     ctx["finished"] = True
     GUARD = None
@@ -1209,9 +1267,9 @@ def queue_str():
     q = queue[0]
     return f"{q['room']} {datetime.datetime.fromtimestamp(q['draw']).strftime('%H:%M:%S')}开奖"
 def write_status(room, doing, last):
-    coord_publish(doing)
     if DEVICE_LOCK is not None and DEVICE_LOCK.held:
-        DEVICE_LOCK.heartbeat(guard_state=GUARD)
+        _check_ownership()
+    coord_publish(doing)
     try:
         with open(os.path.join(STATE_DIR, "status-now.json"), "w", encoding="utf-8") as f:
             json.dump({"ts": iso(), "room": room, "doing": doing, "last": last, "guard": GUARD,
@@ -1301,7 +1359,9 @@ def _action_req(path, data, retries=0):
     last = None
     for i in range(retries + 1):
         try:
-            return _req(path, data)
+            return DEVICE_LOCK.perform(_req, path, data)
+        except GateBusy:
+            return {"ok": False, "err": "gate_busy", "dispatched": False}
         except Exception as e:
             last = e
             clog("action_fail", f"{path} 第{i+1}次失败 {e}")
@@ -1358,7 +1418,7 @@ def close_popup(room, d, allow_back=False):
         _patrol_sleep(3)
         # 关闭后重开抖音, 后续navigate_to_list走我→关注→直播中回列表
         try:
-            subprocess.run(["adb", "-s", CFG["device"], "shell", "monkey", "-p", "com.ss.android.ugc.aweme",
+            _device_run(["adb", "-s", CFG["device"], "shell", "monkey", "-p", "com.ss.android.ugc.aweme",
                             "-c", "android.intent.category.LAUNCHER", "1"],
                            capture_output=True, timeout=20 if _patrol_remaining() is None else min(20, _patrol_remaining()))
         except Exception as e:
@@ -1423,8 +1483,10 @@ def apply_display(profile, reason):
     if display_profile is None:
         alog("通道", "显示配置", f"display_profile模块缺失, 无法切到{profile} reason={reason}")
         return False, {"error": "display_profile missing"}
+    _check_ownership()
+    DEVICE_LOCK.require_owner()
     ok, data = display_profile.apply_display_profile(
-        CFG["device"], profile, reason, STATE_DIR, log=_display_log)
+        CFG["device"], profile, reason, STATE_DIR, log=_display_log, run=_display_run)
     rb = data.get("readback") or {}
     alog("通道", "显示配置",
          f"{'已切到' if ok else '未切成'}{profile} reason={reason} "
@@ -1446,6 +1508,8 @@ def _other_owner_alive():
     """Another live program owns the phone: do not touch display settings."""
     try:
         lk = read_lock() if read_lock else None
+        if lk and lk.get("_invalid"):
+            return True
         return bool(lk and lk.get("pid") not in (None, os.getpid())
                     and pid_alive and pid_alive(lk.get("pid")))
     except Exception:
@@ -1486,8 +1550,8 @@ def adb_reconnect():
         pass
     dev = CFG["device"]
     try:
-        subprocess.run(["adb", "disconnect", dev], capture_output=True, timeout=15)
-        r = subprocess.run(["adb", "connect", dev], capture_output=True, timeout=15)
+        _device_run(["adb", "disconnect", dev], capture_output=True, timeout=15)
+        r = _device_run(["adb", "connect", dev], capture_output=True, timeout=15)
         out = (r.stdout + r.stderr).decode(errors="ignore").strip()
     except Exception as e:
         out = f"err:{e}"
@@ -1500,11 +1564,11 @@ def recover_app(room):
         raise PatrolYield()  # 预算不够强停重开, 先返房, 不拖过返房时刻
     t0 = time.time()
     try:
-        subprocess.run(["adb", "-s", CFG["device"], "shell", "am", "force-stop", "com.ss.android.ugc.aweme"],
+        _device_run(["adb", "-s", CFG["device"], "shell", "am", "force-stop", "com.ss.android.ugc.aweme"],
                        capture_output=True, timeout=15 if left is None else min(15, left))
         _patrol_sleep(2)
         left = _patrol_remaining()
-        subprocess.run(["adb", "-s", CFG["device"], "shell", "monkey", "-p", "com.ss.android.ugc.aweme",
+        _device_run(["adb", "-s", CFG["device"], "shell", "monkey", "-p", "com.ss.android.ugc.aweme",
                         "-c", "android.intent.category.LAUNCHER", "1"],
                        capture_output=True, timeout=20 if left is None else min(20, left))
     except PatrolYield:
@@ -1573,7 +1637,7 @@ def ensure_screen_awake(room="列表页"):
     alog(room, "息屏唤醒", "发现息屏(mWakefulness非Awake), keyevent 224唤醒", t0)
     for _ in range(2):
         try:
-            subprocess.run(["adb", "-s", CFG["device"], "shell", "input", "keyevent", "224"],
+            _device_run(["adb", "-s", CFG["device"], "shell", "input", "keyevent", "224"],
                            capture_output=True, timeout=15)
         except Exception as e:
             alog(room, "息屏唤醒", f"唤醒按键失败 {e}", t0)
@@ -1591,7 +1655,7 @@ def ensure_screen_awake(room="列表页"):
     if screen_state() == "awake":
         # 亮屏但读屏空: 可能是滑动解锁页, 上滑一次再确认(密码页上方已停手)
         try:
-            subprocess.run(["adb", "-s", CFG["device"], "shell", "input", "swipe",
+            _device_run(["adb", "-s", CFG["device"], "shell", "input", "swipe",
                             "360", "1200", "360", "500", "400"],
                            capture_output=True, timeout=15)
         except Exception:
@@ -1617,7 +1681,7 @@ def ensure_douyin_foreground(room="列表页"):
         return False
     t0 = time.time()
     try:
-        subprocess.run(["adb", "-s", CFG["device"], "shell", "monkey", "-p", DOUYIN_PKG,
+        _device_run(["adb", "-s", CFG["device"], "shell", "monkey", "-p", DOUYIN_PKG,
                         "-c", "android.intent.category.LAUNCHER", "1"],
                        capture_output=True, timeout=20)
     except Exception as e:
@@ -2694,7 +2758,7 @@ def stay_unknown(room, prize, max_s=1800):
                 write_status(room, "守房等开奖", f"状态不明{label}继续守房")
         time.sleep(15)
         if DEVICE_LOCK is not None and DEVICE_LOCK.held:
-            DEVICE_LOCK.heartbeat(guard_state=GUARD)
+            _check_ownership()
         d = ocr_safe()
         if d is None: continue
         if not same_host(room, d): continue
@@ -3344,7 +3408,8 @@ def browse_gap_three():
 
 def _load_status_snapshot():
     try:
-        return json.load(open(os.path.join(STATE_DIR, "status-now.json"), encoding="utf-8"))
+        with open(os.path.join(STATE_DIR, "status-now.json"), encoding="utf-8") as saved:
+            return json.load(saved)
     except Exception:
         return None
 def _explicit_leave_evidence(st, pj):
@@ -3438,7 +3503,7 @@ def biz_alert_check(now=None):
                                "room": tgt["room"], "escalate": False, "src": "runner"})
 
 def main():
-    global CFG
+    global CFG, GUARD
     if _last_config is None or not TOKEN:
         if _last_config is not None:
             _alert("BRIDGE_TOKEN_UNAVAILABLE")
@@ -3453,21 +3518,35 @@ def main():
                 print("another runner running pid", pid); return
         except Exception:
             pass
-    open(lock, "w").write(str(os.getpid()))
+    with open(lock, "w") as pid_file:
+        pid_file.write(str(os.getpid()))
     if os.path.exists(os.path.join(STATE_DIR, "stop")):
-        alog("通道", "跳过", "stop文件存在(停抽/刷视频), runner不启动live")
-        if not _other_owner_alive():
-            restore_original("stop文件停抽")
+        clog("runner_stopped", "stop文件存在(停抽/刷视频), runner不启动live")
+        # No display writes before ownership. Watchdog restores under its maintenance lock.
         _cleanup_locks(lock)
         return
+    if DEVICE_LOCK is None:
+        _alert("DEVICE_LOCK_UNAVAILABLE")
+        _cleanup_locks(lock)
+        return
+    ok, reason = DEVICE_LOCK.acquire(wait_s=180)
+    clog("device_lock", f"runner acquire ok={ok} {reason}")
+    if not ok:
+        # No alog before ownership: write_status would publish empty state.
+        if "LOCK_UNREADABLE" in reason:
+            _alert("LOCK_UNREADABLE", reason=reason)
+        print("设备锁忙碌", reason, flush=True)
+        _cleanup_locks(lock)
+        return
+    # Preserve the on-disk round from the very first status publication.
+    GUARD = load_possibly_joined() or DEVICE_LOCK.inherited_guard
+    if GUARD and DEVICE_LOCK.heartbeat(guard_state=GUARD, force=True) is False:
+        raise LockLost("guard startup")
+    if DEVICE_LOCK.inherited_guard:
+        if not load_possibly_joined() and not _commit(POSSIBLY_JOINED_PATH, GUARD):
+            _alert("GUARD_RECOVERY_FAILED")
+            return  # do not discard the only remaining copy in the device lock
     load_queue(); load_room_state()
-    if DEVICE_LOCK is not None:
-        ok, reason = DEVICE_LOCK.acquire(wait_s=180)
-        clog("device_lock", f"runner acquire ok={ok} {reason}")
-        if not ok:
-            alog("通道", "跳过", f"设备被其他程序占用({reason}), runner不启动防双写")
-            _cleanup_locks(lock)
-            return
     elog()
     h = health()
     eff = {k: CFG.get(k) for k in ("mode", "run_minutes", "max_joins", "all_prizes", "join_at_s", "return_lead_s", "icon_wait_s", "skip_rooms", "focus_rooms", "device", "browse_interval_s", "organize_start", "organize_end", "gap_start", "gap_end")}
@@ -3543,7 +3622,7 @@ def main():
                     _exit_reason=f"gate_fail: {_greason}"
                     return
             if DEVICE_LOCK is not None and DEVICE_LOCK.held:
-                DEVICE_LOCK.heartbeat(guard_state=GUARD)
+                _check_ownership()
             CFG = load_config()
             if GUARD or load_possibly_joined():
                 recover_possibly_joined()
@@ -3555,7 +3634,9 @@ def main():
                     _organize_waiting = True
                     alog("整理阶段", "停抽待命", f"{CFG.get('organize_start', '03:00')}-{CFG.get('organize_end', '08:00')}不巡房/不参加新轮/不返房/不刷视频, 已参加守房收尾不受影响, {CFG.get('organize_end', '08:00')}自动恢复")
                     if DEVICE_LOCK is not None and DEVICE_LOCK.held:
-                        DEVICE_LOCK.release()  # 整理查通知/维护可拿锁, 待命不抢手机
+                        if not DEVICE_LOCK.release():
+                            _organize_waiting = False
+                            continue
                 queue[:] = [q for q in queue if q["draw"] > time.time() + 20]
                 save_queue(); coord_publish("整理阶段待命")
                 # 2026-12-20探活实证: 整理待命每轮刷新status心跳(同中间时段分支),
@@ -3571,7 +3652,9 @@ def main():
                         try: restore_original("中间时段不抽")
                         except Exception: pass
                         if DEVICE_LOCK is not None and DEVICE_LOCK.held:
-                            DEVICE_LOCK.release()
+                            if not DEVICE_LOCK.release():
+                                _gap_waiting = False
+                                continue
                 queue[:] = [q for q in queue if q["draw"] > time.time() + 20]
                 save_queue(); coord_publish("中间时段停抽待命")
                 write_status("主页推荐" if CFG.get("gap_browse") else "列表页", "中间时段停抽待命", f"{gap_label()}不抽待命")
@@ -3671,6 +3754,8 @@ def main():
                     alog(q["room"], "执行异常", f"{e}\n{traceback.format_exc()[-500:]}")
                     # return_to 的 finally 已按原认领处理，禁止再用 q.draw 猜键。
                 finally:
+                    if DEVICE_LOCK.lost:
+                        raise LockLost("return interrupted")
                     if _ret == "defer_prize" and q["draw"] > time.time() + 20:
                         alog(q["room"], "队列取舍", "点击前复核让位，保留队列条目")
                     elif _ret == "skip_claimed" and q["draw"] - time.time() > 60:
@@ -3891,6 +3976,8 @@ def main():
         if _exit_reason == "crash_or_unknown":
             _exit_reason="deadline_or_stop_file"
     finally:
+        if DEVICE_LOCK.lost:
+            raise LockLost("keep guard and claim")
         try: save_queue()
         except Exception: pass
         try:
@@ -3915,5 +4002,19 @@ def main():
         elog()
         _cleanup_locks(lock)
 
+def run_owned():
+    try:
+        main()
+    except LockLost as exc:
+        _alert("DEVICE_LOCK_LOST", reason=str(exc), guard_preserved=bool(GUARD))
+        # Never clear possibly_joined, shared claims, display or another runner's PID.
+        marker = Path(STATE_DIR) / "runner.lock"
+        try:
+            if marker.read_text().strip() == str(os.getpid()):
+                marker.unlink()
+        except OSError:
+            pass
+
+
 if __name__ == "__main__":
-    main()
+    run_owned()
