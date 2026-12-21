@@ -1931,9 +1931,12 @@ def maybe_wake_in_wait(room, empty_streak, wake_tries):
 class RoomLost(Exception):
     """本次进房作废。上层只可重新定位列表，不能使用旧坐标。"""
 
+_ENTRY_FROM_FOLLOWED_LIST = [False]  # 本次进房是否从关注->直播中列表点入
 def host_state(room, d):
-    """same=名片确属本房; other=名片确属他人(真跨房,立刻拦);
-    unknown=名片没读清(OCR瞬时漏读/遮挡,应复读而非一帧拦死)。"""
+    """same=名片确属本房; other=名片确属他人/仿冒(立刻拦);
+    unknown=名片没读清。用户2026-12-21 17:46定: 从关注直播中列表
+    点进去就信是本人, 名字看不清不拦(身份太严曾拦掉三人5轮);
+    明确别人/同款旗舰店仿冒才拦; 非关注列表来源读不清仍unknown拦。"""
     if not d or is_live_list(d) or is_lock_screen(d) or is_login_page(d):
         return "other"
     offset = geo("exit_xy")[1] - GEO_DEFAULT["exit_xy"][1]
@@ -1942,10 +1945,17 @@ def host_state(room, d):
              and re.search(r"[A-Za-z\u4e00-\u9fff]", l["text"])
              and not re.search(r"点赞|本场|人气第|^(已关注|关注|会员|小时榜)$", l["text"].strip())]
     if len(names) != 1 or names[0].get("score", 1) < .85:
+        # 名片没读清/被挡: 关注列表点入且目标在关注名单 -> 信是本人放行
+        if _ENTRY_FROM_FOLLOWED_LIST[0] and is_followed(room):
+            return "same"
         return "unknown"
     name = names[0]["text"].strip()
     if not name:
+        if _ENTRY_FROM_FOLLOWED_LIST[0] and is_followed(room):
+            return "same"
         return "unknown"
+    if name != room and re.search(r"同款|旗舰|店$", name):
+        return "other"  # 仿冒明确拦, 不因关注列表来源放行
     if not is_followed(name) or not is_followed(room):
         return "other"
     if COORD is not None and hasattr(COORD, "core_match"):
@@ -3139,6 +3149,16 @@ def icon_wait_for(room):
     return int(CFG.get("icon_wait_s", 30))
 
 def check_room(room, ax, ay, claimed=False, expected=None):
+    # 全部调用方都从关注->直播中列表点入(巡房/翻屏找人/返房find_in_list),
+    # 刷视频不走这里。标记来源供host_state: 名字看不清不拦(用户2026-12-21)。
+    _prev_entry = _ENTRY_FROM_FOLLOWED_LIST[0]
+    _ENTRY_FROM_FOLLOWED_LIST[0] = True
+    try:
+        return _check_room_entry(room, ax, ay, claimed, expected)
+    finally:
+        _ENTRY_FROM_FOLLOWED_LIST[0] = _prev_entry
+
+def _check_room_entry(room, ax, ay, claimed=False, expected=None):
     if expected is not None:
         # 已选返房轮不设巡房预算, 不被普通巡房截止取消
         try:
@@ -3721,6 +3741,7 @@ def recover_possibly_joined(status_snapshot=None):
     ctx = dict(round_id=pj["round_id"], claim=pj.get("claim"), protected=True)
     token = _ROUND.set(ctx)
     GUARD = dict(pj)
+    _ENTRY_FROM_FOLLOWED_LIST[0] = True  # 守房恢复经关注列表返房, 已参加不退
     try:
         if pj.get("state") == "unknown" or not pj.get("draw_epoch"):
             return stay_unknown(room, pj.get("prize", ""))
@@ -3740,6 +3761,7 @@ def recover_possibly_joined(status_snapshot=None):
                 _guard_alert(room, "guard_return_failed", ctx)
         return stay(room, pj["draw_epoch"], pj.get("prize", ""), confirmed=pj.get("state") == "joined")
     finally:
+        _ENTRY_FROM_FOLLOWED_LIST[0] = False
         _ROUND.reset(token)
 
 def biz_alert_check(now=None):
