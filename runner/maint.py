@@ -8,7 +8,7 @@ config-patch: 锁内读最新只patch指定键, 原子替换+读回, 不覆盖�
       python maint.py user-stop [--reason X]   # 用户停令: watchdog永不删永不拉回, resume --user才解除
       python maint.py task-start --name 查结果 [--budget 1800] | task-heartbeat | task-end
       # 任务状态: 查结果/收尾核对开始时写, watchdog先认状态不打断; 有期限+心跳, 过期不挡恢复
-      python maint.py config-patch '{"focus_rooms":[...]}'
+      python maint.py config-patch '{"followed_rooms":[...]}'
 """
 if __name__ == "__main__":
     from config_check import preflight
@@ -42,7 +42,7 @@ def pause_decision(status, queue, now, budget_s=600, return_lead_s=180):
             return False, f"预算{budget_s}秒越过下一返房时刻{iso(return_at)}, 拒绝普通暂停"
     return True, "安全空档可暂停"
 
-def merge_config_patch(current, patch, allowed=("focus_rooms", "followed_rooms")):
+def merge_config_patch(current, patch, allowed=("followed_rooms",)):
     """纯函数: 只patch允许键, 其余原样保留(防覆盖120等参数)。"""
     out = dict(current or {})
     for k, v in (patch or {}).items():
@@ -200,7 +200,7 @@ def config_patch(patch):
     os.replace(tmp, path)
     back = _read_json(path, {})
     print(f"config_patch readback return/join={back.get('return_lead_s')}/{back.get('join_at_s')} "
-          f"focus={back.get('focus_rooms')}")
+          f"followed={len(back.get('followed_rooms') or [])}")
     return 0
 
 if __name__ == "__main__":

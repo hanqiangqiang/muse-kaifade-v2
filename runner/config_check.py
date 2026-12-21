@@ -23,7 +23,7 @@ def validate(raw, root, previous=None):
     if not re.fullmatch(r"http://127\.0\.0\.1:\d{1,5}",raw["bridge"]) or not 0<int(raw["bridge"].split(":")[-1])<=65535:
         raise ValueError("bridge")
     for key in ("run_minutes","max_joins","return_lead_s","join_at_s","icon_wait_s",
-                "icon_wait_ordinary_s","icon_wait_focus_s","icon_wait_trio_s","icon_wait_extend_s","browse_interval_s"):
+                "icon_wait_extend_s","browse_interval_s"):
         if type(raw.get(key)) is not int or raw[key] < (0 if key=="icon_wait_extend_s" else 1):
             raise TypeError(key)
     for key in ("all_prizes","four_conditions","display_profile","low_value_gate","gap_browse","prefer_peer"):
@@ -31,7 +31,7 @@ def validate(raw, root, previous=None):
             raise TypeError(key)
     if type(raw.get("member_special_allow",False)) is not bool:
         raise TypeError("member_special_allow")
-    for key in ("focus_rooms","skip_rooms","followed_rooms","a_rooms"):
+    for key in ("skip_rooms","followed_rooms","a_rooms"):
         if key=="a_rooms" and key not in raw: continue
         if type(raw.get(key)) is not list or not all(type(v) is str and v.strip() for v in raw[key]):
             raise TypeError(key)
