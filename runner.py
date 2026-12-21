@@ -1802,14 +1802,28 @@ def _navigate_once():
     if is_login_page(d): return d
     return d if is_live_list(d) else None
 
+def refresh_empty_list(d):
+    """空列表强制下拉刷新(2026-12-21 08:00-09:01: 页面不重拉,
+    暂未开播一直挂着白等1小时)。刷新后复读,仍空才算真空。"""
+    if not any("你关注的人暂未开播" in t for t in texts(d)):
+        return d
+    alog("列表页", "查房", "关注列表显示暂未开播, 下拉强制刷新复读")
+    swipe(360, 500, 360, 1300); _patrol_sleep(3)
+    d2 = ocr_safe()
+    return d2 if d2 is not None else d
+
 def list_rooms():
     d = ocr()
     if any("你关注的人暂未开播" in t for t in texts(d)):
-        return [], d
+        d = refresh_empty_list(d)
+        if any("你关注的人暂未开播" in t for t in texts(d)):
+            return [], d
     if not is_live_list(d) or any("分享给" in t for t in texts(d)):
         d = navigate_to_list()
         if d is None: return [], ocr()
-        if any("你关注的人暂未开播" in t for t in texts(d)): return [], d
+        if any("你关注的人暂未开播" in t for t in texts(d)):
+            d = refresh_empty_list(d)
+            if any("你关注的人暂未开播" in t for t in texts(d)): return [], d
     if not is_live_list(d): return [], d
     rooms = []
     for l in d["lines"]:
@@ -1882,32 +1896,44 @@ def maybe_wake_in_wait(room, empty_streak, wake_tries):
 class RoomLost(Exception):
     """本次进房作废。上层只可重新定位列表，不能使用旧坐标。"""
 
-def same_host(room, d):
+def host_state(room, d):
+    """same=名片确属本房; other=名片确属他人(真跨房,立刻拦);
+    unknown=名片没读清(OCR瞬时漏读/遮挡,应复读而非一帧拦死)。"""
     if not d or is_live_list(d) or is_lock_screen(d) or is_login_page(d):
-        return False
-    # 名片带收窄(2026-12-20原始帧回放): x100-320,y82-102(小米几何偏移+68),
-    # 恰好1个候选; 身份用core_match变体归一(陈伯(全能.../琦儿12月/深夜徐老...
-    # 截断变体放行, 同款/旗舰/店仿冒仍拦), 保留已关注校验。
-    # 旧带x52-280,y62-143+canon相等: 华为面板帧仅11%通过会大面积误拦;
-    # 新口径回放华为594/639=93%、小米37/40=92.5%(审查实测, 合并后复跑)。
+        return "other"
     offset = geo("exit_xy")[1] - GEO_DEFAULT["exit_xy"][1]
     names = [l for l in d.get("lines", []) if 100 <= l.get("x", 0) <= 320
              and 82 + offset <= l.get("y", 0) <= 102 + offset
              and re.search(r"[A-Za-z\u4e00-\u9fff]", l["text"])
              and not re.search(r"点赞|本场|人气第|^(已关注|关注|会员|小时榜)$", l["text"].strip())]
     if len(names) != 1 or names[0].get("score", 1) < .85:
-        return False
+        return "unknown"
     name = names[0]["text"].strip()
-    if not name or not is_followed(name) or not is_followed(room):
-        return False
+    if not name:
+        return "unknown"
+    if not is_followed(name) or not is_followed(room):
+        return "other"
     if COORD is not None and hasattr(COORD, "core_match"):
-        return bool(COORD.core_match(name, room))
-    return canon_room(name) == canon_room(room)
+        return "same" if COORD.core_match(name, room) else "other"
+    return "same" if canon_room(name) == canon_room(room) else "other"
+
+def same_host(room, d):
+    return host_state(room, d) == "same"
 
 def room_frame(room, d):
-    if not same_host(room, d):
-        raise RoomLost("无法确认原主播，停止本次房内操作")
-    return d
+    # 名片没读清先复读2次(2026-12-21: 一帧OCR漏读就拦死进房/核验);
+    # 名片确属他人/列表/锁屏/登录立刻拦,不复读不放宽跨房保护。
+    for _i in range(3):
+        st = host_state(room, d)
+        if st == "same":
+            return d
+        if st == "other" or _i == 2:
+            break
+        _patrol_sleep(1.2)
+        d2 = ocr_safe()
+        if d2 is not None:
+            d = d2
+    raise RoomLost("无法确认原主播，停止本次房内操作")
 
 def comment_composer_ok(room, d):
     """点去发表评论后评论框/键盘遮住顶部名片(2026-12-20 23:14陈泽原始帧:
@@ -1944,7 +1970,7 @@ def wait_icon(room, wait=30, selected_return=False):
     complete(完整观察且页面稳定, 无图标才可计数)、ui_unresolved(页面未加载完整)。"""
     ensure_screen_awake(room)
     t0 = time.time(); last_d = None; stable_reads = 0; last_kind = "unknown"
-    empty_streak = 0; wake_tries = 0; _poll = 0; _poll_ms = []; _list_full = 0
+    empty_streak = 0; wake_tries = 0; _unknown_streak = 0; _poll = 0; _poll_ms = []; _list_full = 0
     # 2026-12-17实测: 华为图标首次可见中位08时20.6秒->11时31.7秒, 12时26次等图标只发现1次;
     # 同房探针区域识图06:20命中、全屏命中, 裁剪没坏, 是图标渲染晚于30/32秒窗口。
     # 读到福袋卡片(福袋里有/福袋免费抢/左上角福袋)证明本房有福袋、倒计时未渲染时延长到65秒,
@@ -1975,7 +2001,14 @@ def wait_icon(room, wait=30, selected_return=False):
         if _full:
             last_kind = "list_page" if is_live_list(d) else ("loading" if any(k in " ".join(texts(d)) for k in ("加载中", "正在加载", "网络异常", "点击重试")) else ("in_room" if page_stable(d) else "unknown"))
             if last_kind == "in_room" and not same_host(room, d):
-                raise RoomLost("房内名片未知或变化，停止等图标")
+                if host_state(room, d) == "other":
+                    raise RoomLost("房内名片确属他人，停止等图标")
+                _unknown_streak += 1
+                if _unknown_streak >= 3:
+                    raise RoomLost("房内名片连续3次没读清，停止等图标")
+                alog(room, "身份保护", f"名片没读清第{_unknown_streak}次, 复读不拦死", t0)
+            elif last_kind == "in_room":
+                _unknown_streak = 0
             if page_stable(d): stable_reads += 1
             _list_full = _list_full + 1 if last_kind == "list_page" else 0
             if _list_full >= 2 and time.time() - t0 >= 12:
@@ -2782,8 +2815,11 @@ def stay_unknown(room, prize, max_s=1800):
 @_round_scope
 def handle_panel(room, d, _retry=0, expected=None):
     if not same_host(room, d):
-        alog(room, "身份保护", "主播变化或名片不明，本轮停手")
-        return "room_blocked"
+        try:
+            d = room_frame(room, d)  # unknown复读, other立刻抛
+        except RoomLost:
+            alog(room, "身份保护", "主播变化或名片不明，本轮停手")
+            return "room_blocked"
     if not is_followed(room):  # 参加函数入口守名单, 仿冒/未关注不进参加(Codex三轮)
         alog(room, "跳过", "本账号未关注, 只抽已关注, 面板不参加"); return "skip"
     t0 = time.time(); txt, _ = panel(d); secs = find_cd(d)
