@@ -592,3 +592,30 @@ with tempfile.TemporaryDirectory() as _td:
     assert _al("failure_rate", 3, "t", [], "x", escalate=True) is not None
     assert _al("failure_rate", 3, "t", [], "x", escalate=True) is None
 print("disconnect alert per-incident, recovered-then-down re-alerts ok (2026-12-21 user)")
+
+# --- 进房身份简化(2026-12-21 17:46用户定: 关注直播进去就信) ---
+import re as _re2
+_hs_fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "host_state")
+_hns = {"re": _re2, "geo": lambda k: (0, 0), "GEO_DEFAULT": {"exit_xy": (0, 0)},
+        "is_live_list": lambda d: False, "is_lock_screen": lambda d: False,
+        "is_login_page": lambda d: False,
+        "is_followed": lambda n: n in ("陈泽", "陈伯", "旭旭宝宝", "国岳"),
+        "canon_room": lambda n: n, "COORD": None,
+        "_ENTRY_FROM_FOLLOWED_LIST": [True]}
+exec(compile(ast.Module([_hs_fn], []), "runner.py", "exec"), _hns)
+_hs = _hns["host_state"]
+_unread = {"lines": [{"text": "说点什么", "x": 200, "y": 1400}]}  # 名片没读到
+_blocked = {"lines": [{"text": "发送", "x": 600, "y": 900},
+                      {"text": "点点关注", "x": 200, "y": 1000}]}  # 名片被评论框挡
+_other = {"lines": [{"text": "国岳", "x": 180, "y": 90, "score": .99}]}
+_fake = {"lines": [{"text": "国岳同款店", "x": 180, "y": 90, "score": .99}]}
+_low = {"lines": [{"text": "陈", "x": 180, "y": 90, "score": .5}]}
+assert _hs("陈泽", _unread) == "same"    # 关注列表来源+看不清: 放行
+assert _hs("陈泽", _blocked) == "same"   # 名片被挡: 放行
+assert _hs("陈泽", _low) == "same"       # 读不清低分: 放行
+assert _hs("陈泽", _other) == "other"    # 明确别人: 拦
+assert _hs("国岳", _fake) == "other"     # 同款店仿冒: 拦
+_hns["_ENTRY_FROM_FOLLOWED_LIST"][0] = False
+assert _hs("陈泽", _unread) == "unknown"  # 非关注来源看不清: 不参加
+assert _hs("陈泽", _other) == "other"
+print("identity from followed list trusted, other/fake blocked ok (2026-12-21 user)")
