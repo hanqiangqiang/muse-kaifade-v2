@@ -1708,6 +1708,8 @@ def is_login_page(d):
     return "登录后，体验完整功能" in tx or ("请输入手机号" in tx and "验证并登录" in tx)
 
 _nav_fail_streak = [0]
+_nav_last_force = [0.0]
+_panel_last_force = [0.0]
 def _navigate_once_safe():
     # 2026-12-17 02:38实测: 空列表等60秒后navigate_to_list里ocr 502未捕获,
     # runner直接崩溃退出, 靠watchdog 121秒后拉起。回列表通道异常只记日志+重连,
@@ -1748,30 +1750,47 @@ def navigate_to_list():
             _nav_fail_streak[0] = 0
             return d
         _nav_fail_streak[0] += 1
-        # 连续回列表失败3次(13:49无响应弹窗打转16分钟教训): 不再原地重试, 强制停止重开再走一次
+        # 连续回列表失败3次强停一次; 10分钟内不重复强停(2026-12-21实测:
+        # 重开落推荐页、顶部页签点按被抖音忽略, 反复强停只打转加重风控,
+        # 12:19-12:26多次强停仍回不了列表)。强停后仍失败就退避45秒只读屏
+        # 复查, 页签恢复/页面变化后自然继续, 不再连环强停。
         if _nav_fail_streak[0] >= 3:
-            alog("列表页", "通道断恢复", f"连续回列表失败{_nav_fail_streak[0]}次, 强制停止抖音重开")
             _nav_fail_streak[0] = 0
+            if time.time() - _nav_last_force[0] < 600:
+                alog("列表页", "通道断恢复", "回列表仍失败且10分钟内已强停过, 不再强停, 退避45秒读屏复查")
+                _patrol_sleep(45)
+                return None
+            _nav_last_force[0] = time.time()
+            alog("列表页", "通道断恢复", "连续回列表失败3次, 强制停止抖音重开(10分钟内只此一次)")
             recover_app("列表页")
             continue
         return None
 
 def top_tab_live_xy(d):
-    """顶部页签直播位置(纯函数): 直播二字被菜单遮住只读到播/三播时点该字;
-    推荐页(顶部推荐+商城)按页签间距推直播位置: 商城左380/团购左80(720宽实测
-    直播105团购185同城285关注385商城485推荐585)。粘连行不作锚点防推错。"""
+    """顶部页签直播位置(纯函数): 页签条会横向滚动, 位置随滚动变(2026-12-21
+    截图/识图: 直播129团购211同城303关注386商城480推荐568; 旧固定推算
+    商城左380得100, 点到菜单边缘)。先用识图实测的直播/播位置, 再按锚点
+    相对间距推: 团购左82/同城左174/关注左257/商城左351。粘连行
+    (团购同城合并读成一行, x为合并中心)按中心左142推。"""
     if not d:
         return None
     top = [l for l in d.get("lines", []) if l.get("y", 9999) < geo("live_tab_y")]
     for l in top:
+        # 页签直播y约94; 关注上方红色直播角标y约72 x约414, 不作页签
+        if l["text"].strip() == "直播" and l["x"] < 420 and l["y"] >= 80:
+            return (l["x"], l["y"])
+    for l in top:
         if l["text"].strip() in ("播", "三播") and l["x"] < 200:
             return (l["x"], l["y"])
     tx = " ".join(l["text"] for l in top)
-    if "推荐" in tx and "商城" in tx:
-        for name, dx in (("商城", 380), ("团购", 80)):
+    if "推荐" in tx or "商城" in tx or "关注" in tx:
+        for name, dx in (("团购", 82), ("同城", 174), ("关注", 257), ("商城", 351)):
             hit = [l for l in top if l["text"].strip() == name]
             if hit and hit[0]["x"] - dx >= 40:
                 return (hit[0]["x"] - dx, hit[0]["y"])
+        for l in top:
+            if "团购" in l["text"] and "同城" in l["text"] and l["x"] - 142 >= 40:
+                return (l["x"] - 142, l["y"])
     return None
 
 def _navigate_once():
@@ -2311,6 +2330,27 @@ def shot(room, confirmed=True):
         alog(room, "参加成功截图" if confirmed else "守房截图未确认", f"失败 {e}", t0)
     return None
 
+_diag_shot_at = {}
+def diag_shot(room, tag):
+    """问题截图(进房/开袋/核验失败): 同房同类10分钟最多一张, 防刷屏;
+    只作证据, 绝不作参加成功证据。"""
+    k = (room_key(room), tag)
+    if time.time() - _diag_shot_at.get(k, 0) < 600:
+        return None
+    _diag_shot_at[k] = time.time()
+    t0 = time.time()
+    safe_room = re.sub(r'[<>:"/\\|?*]', "_", room)
+    fn = os.path.join(SHOT_DIR, f"diag-{tag}-{safe_room}-{now_dt().strftime('%H%M%S')}.png")
+    try:
+        b = _req("/shot", timeout=15)
+        if isinstance(b, bytes) and len(b) > 50000 and b[:4] == b"\x89PNG":
+            open(fn, "wb").write(b)
+            alog(room, "问题截图", f"{tag} {fn} {len(b)}字节", t0)
+            return fn
+    except Exception as e:
+        alog(room, "问题截图", f"{tag} 失败 {e}", t0)
+    return None
+
 def stay(room, draw_epoch, prize="", confirmed=False, passive=False):
     global GUARD
     _PATROL_CUTOFF[0] = None  # 已参加/可能参加守房不被巡房预算打断
@@ -2512,11 +2552,20 @@ def reopen_panel_verify(room, d):
             view = verification_view(opened, room)
         if view == "target_panel" or view != "room_visible":
             break
-        alog(room, "确认", "核验重开点按被吞仍在直播界面, 原槽位复点一次", t0)
+        # 原槽位点按被吞: 按刚读到的图标位置复点(图标会移位/倒计时文本
+        # 位置与图形位置不同), 只选与原槽位同侧最近的候选, 不换边碰运气
+        _fresh = [c for c in icon_candidates(icon_hits(opened))
+                  if abs(c[0] - slot[0]) < 80]
+        if _fresh and _fresh[0] != tuple(slot):
+            slot = _fresh[0]
+            alog(room, "确认", f"核验重开点按被吞仍在直播界面, 按新读图标位置{slot}复点一次", t0)
+        else:
+            alog(room, "确认", "核验重开点按被吞仍在直播界面, 原槽位复点一次", t0)
     view = verification_view(opened, room)
     cd = find_cd(opened) if view == "target_panel" else None
     if expected is None or cd is None or abs(cd + (time.time() - t0) - expected) >= 45:
         alog(room, "确认", f"重开未证实同一目标轮 view={view} cd={cd} expected={expected}，状态不明守房", t0)
+        diag_shot(room, "verify-fail")
         return None
     alog(room, "确认", f"再点开核验：已证实同一目标面板 cd={cd} {panel(opened)[0][:200]}", t0)
     return opened
@@ -3117,6 +3166,7 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
             tap(_name_hit[0]["x"], _name_hit[0]["y"]); _patrol_sleep(3)
             hit, d, wm = wait_icon(room, icon_wait_for(room), selected_return=expected is not None)
     if not hit and wm.get("reason") == "list_page":
+        diag_shot(room, "entry-list")
         # 列表没有主播名片，无需退房。仅巡房退避，返房交 return_to 按剩余时间重试。
         if expected is None:
             wait_s, _ = record_no_icon(room, complete=False, reason="list_page")
@@ -3140,12 +3190,17 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
     record_icon_found(room)
     d = open_panel(room, hit)
     if d is None:
+        diag_shot(room, "panel-fail")
         panelfail_streak[0] += 1
         alog(room, "点图标", f"福袋页面连续打开失败{panelfail_streak[0]}次")
         if panelfail_streak[0] >= 2:
-            # 房内点按连续失效(09:19-09:24三房全败): 强停重开抖音自愈, 不空转
+            # 房内点按连续失效强停一次; 10分钟内不重复强停(2026-12-21:
+            # 强停重开落推荐页回不了列表, 连环强停比开不了袋损失更大)
             panelfail_streak[0] = 0
-            recover_app(room); navigate_to_list(); return "panelfail"
+            if time.time() - _panel_last_force[0] >= 600:
+                _panel_last_force[0] = time.time()
+                recover_app(room); navigate_to_list(); return "panelfail"
+            alog(room, "点图标", "福袋页面连续打开失败且10分钟内已强停过, 不再强停, 退房巡房")
         exit_room(room); return "panelfail"
     panelfail_streak[0] = 0
     r = handle_panel(room, d, expected=expected)
