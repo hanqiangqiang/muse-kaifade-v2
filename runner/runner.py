@@ -680,15 +680,16 @@ def record_target_prize(room, prize):
         st["next_scan_at"] = 0; nobag_until.pop(rk, None)
     save_room_state()
 def record_non_target(room, prize, product=None):
-    """非目标奖品(2026-12-19用户): 明确识别出不抽的产品(电瓶车/拍立得等)
-    本时段内双台不再巡这间, 跳到时段结束; 三人房会员红包是iPhone单独入口,
-    不整时段跳过防误伤。没读清维持15/30/45分钟冷却, 不误跳整时段。"""
+    """非目标奖品: 明确识别出不抽的产品(电瓶车/拍立得等)只取消1小时
+    (2026-12-21用户改定, 取代本时段跳过), 双台共享, 1小时后再去看;
+    三人房会员红包是iPhone单独入口不取消防误伤。没读清维持15/30/45
+    分钟冷却, 不算明确变不抽。"""
     rk, st = _rstate(room); now = time.time()
     st["non_target_streak"] = st.get("non_target_streak", 0) + 1
     wait_s = non_target_cooldown_s(st["non_target_streak"])
     skip_until = None
     if product and not _is_trio_room(room):
-        skip_until = prize_period_end(now)
+        skip_until = now + 3600  # 2026-12-21用户改定: 只取消1小时, 不是整个时段
         st["period_skip_until"] = skip_until
         st["period_skip_product"] = product
         st["period_skip_at"] = now
@@ -703,7 +704,7 @@ def record_non_target(room, prize, product=None):
                              st.get("period_skip_until") or 0 if (st.get("period_skip_until") or 0) > now else 0)
     nobag_until[rk] = st["next_scan_at"]; save_room_state()
     if skip_until:
-        coord_publish("奖品变不抽产品本时段跳过", force=True)
+        coord_publish("奖品变不抽产品取消1小时", force=True)
     return int(st["next_scan_at"] - now), st["non_target_streak"]
 def record_uncertain_cooldown(room, secs):
     """奖品判不确定(审计2026-12-19深夜9次重进占382秒): 同一轮只读一次,
@@ -768,7 +769,7 @@ def _guard_alert(room, kind, ctx):
     _append("alerts", {"ts": iso(), "kind": kind, "room": room, "src": "runner",
                        "incident_id": COORD_ID + "-" + ctx["round_id"], "escalate": True})
 
-def save_possibly_joined(room, prize, draw_epoch, state="possibly_joined", paid_total=None):
+def save_possibly_joined(room, prize, draw_epoch, state="possibly_joined", paid_total=None, coin_paid_total=None):
     """单台同时只守一轮，拒绝覆盖别轮。守房时间和认领时间分开。"""
     ctx = _ROUND.get()
     if not ctx: return False
@@ -778,7 +779,8 @@ def save_possibly_joined(room, prize, draw_epoch, state="possibly_joined", paid_
     if state == "unknown": draw_epoch = 0
     record = dict(room=room, prize=prize, draw_epoch=draw_epoch, state=state,
                   round_id=ctx["round_id"], claim=ctx.get("claim"), saved_at=time.time(),
-                  paid_total=max(old.get("paid_total", 0), paid_total or 0))
+                  paid_total=max(old.get("paid_total", 0), paid_total or 0),
+                  coin_paid_total=max(old.get("coin_paid_total", 0), coin_paid_total or 0))
     try:
         if not _atomic_json(POSSIBLY_JOINED_PATH, record) or load_possibly_joined() != record:
             return False
@@ -2264,6 +2266,23 @@ def diamond_fee(txt):
     ms = [int(x) for x in re.findall(r"(\d+)\s*钻(?:石)?", t)]
     return max(ms) if ms else None  # 同屏1钻+5钻取最大, 超1停(Codex P0)
 
+def coin_fee(txt):
+    """支付页抖币金额(2026-12-21用户定: 1抖币直接付, 超过1停下找用户)。
+    只认带抖币单位的金额, 取最大防同屏小额掩盖大额; 读不到返回None不付。"""
+    ms = [float(x) for x in re.findall(r"(\d+(?:\.\d+)?)\s*抖币", txt or "")]
+    return max(ms) if ms else None
+
+def payment_decision(diamond, coin, paid_diamond=0, paid_coin=0, trio=False):
+    """支付分界纯函数: 返回pay/stop/None。1钻石/1抖币内直接付;
+    超过停下找用户; 三人房钻石要多少付多少老规矩保留, 抖币仍守1。"""
+    if diamond is None and coin is None:
+        return None
+    if diamond is not None and not trio and diamond + paid_diamond > 1:
+        return "stop"
+    if coin is not None and coin + paid_coin > 1:
+        return "stop"
+    return "pay"
+
 def find_cd(d):
     """倒计时只认 MM:SS后开奖/倒计时；价格数字不当倒计时。
     HH:MM:SS后开奖(2026-12-17 00:45陈伯锦囊00:06:41后开奖)是活动倒计时,
@@ -2348,15 +2367,14 @@ def stay(room, draw_epoch, prize="", confirmed=False, passive=False):
         _guard_alert(room, "guard_write_failed", ctx)
     write_status(room, "守房等开奖", "参加成功" if confirmed else "已点参加未确认守房")
     if not passive: shot(room, confirmed)
-    end = draw_epoch + 8  # 先等到开奖+8, 下面再轮询到+30读结果弹窗
+    # 2026-12-21用户定: 点了参加记住当时倒计时, 确认不了也不提前退,
+    # 守到开奖后10秒, 到点无论如何退房去下一间, 中没中事后查通知。
+    end = draw_epoch + 10
     while time.time() < end:
         write_status(room, "守房等开奖", "参加成功" if confirmed else "已点参加未确认守房")
         if not passive: ensure_screen_awake(room)  # 守房中息屏只唤醒不退房, 亮屏不按键
         time.sleep(min(20, max(1, end - time.time())))
     d = ocr_safe(); txt = " ".join(texts(d)) if same_host(room, d) else ""
-    for _ in range(4):
-        if "中奖" in txt: break
-        time.sleep(5); d = ocr_safe(); txt = " ".join(texts(d)) if same_host(room, d) else ""
     if "未中奖" in txt:
         res = "未中奖（弹窗读到）"
         try:
@@ -2616,6 +2634,7 @@ def _join_panel_inner(room, d, secs, prize):
     if _pj and _pj.get("round_id") != _ROUND.get()["round_id"]:
         raise RuntimeError("已有其他轮守房记录，停止新轮")
     paid_total = _pj.get("paid_total", 0)
+    paid_coin = _pj.get("coin_paid_total", 0)
     for attempt in range(3):  # 点参加->再点开核验->有待办补点->再核验; 状态不明冻结不盲重
         room_frame(room, d)
         alog(room, "参加决策", f"第{attempt+1}次 剩余{secs}秒 决策={join_decision(secs, CFG['join_at_s'], CFG['return_lead_s'])} join_at={CFG['join_at_s']} return_lead={CFG['return_lead_s']}", countdown_s=secs, prize=prize)
@@ -2669,11 +2688,23 @@ def _join_panel_inner(room, d, secs, prize):
                                          "join_remaining": None, "result": res, "confirmed": False})
                 return False
             alog(room, "参加", "面板无参加按钮，状态不明"); return False
-        # payment guard: diamond amount >1 -> stop
+        # payment guard: 1钻石/1抖币内直接付, 超过停下找用户(2026-12-21用户定)
         txt, _ = panel(d)
+        _coin = coin_fee(" ".join(texts(d)))
+        if payment_decision(None, _coin, paid_coin=paid_coin) == "stop" and "任务已完成" not in txt:
+            diag_shot(room, "payment-over-limit")
+            _alert("payment_over_limit", room=room, coin=_coin, prize=prize)
+            alog(room, "参加", f"支付页{_coin}抖币超过1抖币，停下不付已截图告警找用户：{txt[:150]}")
+            if clicked_draw:
+                res = stay(room, clicked_draw, prize)
+                stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
+                                         "join_remaining": None, "result": res, "confirmed": False})
+            return False
         dm = diamond_fee(txt)
         if dm is not None and dm + paid_total > 1 and "任务已完成" not in txt and not is_redpacket(room):
-            alog(room, "参加", f"付费{dm}钻石超过1钻石，停下不付：{txt[:150]}")
+            diag_shot(room, "payment-over-limit")
+            _alert("payment_over_limit", room=room, diamond=dm, prize=prize)
+            alog(room, "参加", f"付费{dm}钻石超过1钻石，停下不付已截图告警找用户：{txt[:150]}")
             if clicked_draw:  # 已点参加补任务超1钻绝不退房(Codex P0)
                 res = stay(room, clicked_draw, prize)
                 stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
@@ -2716,6 +2747,30 @@ def _join_panel_inner(room, d, secs, prize):
         if snd and btn_kind(btn[0]["text"]) == "comment":
             tap(snd[0]["x"], snd[0]["y"]); time.sleep(3); d = room_frame_after_comment_tap(room, ocr_safe()); txt2, _ = panel(d)
             alog(room, "参加", f"去发表评论后点发送({snd[0]['x']},{snd[0]['y']})")
+        # 支付页抖币: 1抖币内直接付继续抽, 超过停下截图告警找用户
+        _coin = coin_fee(" ".join(texts(d)))
+        if _coin is not None and "任务已完成" not in txt2:
+            if payment_decision(None, _coin, paid_coin=paid_coin) == "stop":
+                diag_shot(room, "payment-over-limit")
+                _alert("payment_over_limit", room=room, coin=_coin, prize=prize)
+                alog(room, "参加", f"支付页{_coin}抖币超过1抖币，停下不付已截图告警找用户；已点参加留房守到开奖")
+                res = stay(room, clicked_draw, prize)
+                stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
+                                         "join_remaining": None, "result": res, "confirmed": False})
+                return False
+            _pbtn = [l for l in d.get("lines", []) if l["text"].strip() in ("立即支付", "确认支付", "继续支付")]
+            if len(_pbtn) == 1:
+                if not save_possibly_joined(room, prize, clicked_draw, paid_total=paid_total,
+                                            coin_paid_total=paid_coin + _coin):
+                    alog(room, "参加", "抖币额度落盘失败, 不点支付; 已点参加留房守到开奖")
+                    res = stay(room, clicked_draw, prize)
+                    stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
+                                             "join_remaining": None, "result": res, "confirmed": False})
+                    return False
+                paid_coin += _coin
+                tap(_pbtn[0]["x"], _pbtn[0]["y"]); time.sleep(3)
+                d = room_frame(room, ocr_safe()); txt2, _ = panel(d)
+                alog(room, "参加", f"支付{_coin}抖币已确认(额度已先落盘), 本轮累计{paid_coin}抖币, 继续抽")
         # diamond confirm dialog: <=1 pay, >1 stop
         dm = diamond_fee(txt2)
         if dm is not None and "任务已完成" not in txt2:
@@ -2726,7 +2781,9 @@ def _join_panel_inner(room, d, secs, prize):
                                          "join_remaining": None, "result": res, "confirmed": False})
                 return False
             if dm + paid_total > 1 and not is_redpacket(room):
-                alog(room, "参加", f"付费确认{dm}钻石累计{dm + paid_total}超过1，停下不付；已点参加可能已参加，留房守到开奖")
+                diag_shot(room, "payment-over-limit")
+                _alert("payment_over_limit", room=room, diamond=dm, prize=prize)
+                alog(room, "参加", f"付费确认{dm}钻石累计{dm + paid_total}超过1，停下不付已截图告警找用户；已点参加可能已参加，留房守到开奖")
                 res = stay(room, clicked_draw, prize)
                 stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
                                          "join_remaining": None, "result": res, "confirmed": False})
@@ -2955,7 +3012,7 @@ def handle_panel(room, d, _retry=0, expected=None):
             _product = explicit_non_target_product(seg)
             wait_s, streak = record_non_target(room, prize, product=_product)
             if _product and not _is_trio_room(room):
-                alog(room, "跳过", f"奖品明确变成{_product}(不抽的产品), 本时段跳过巡房到{iso(prize_period_end())}, 双台共享跳过; 面板原文{prize}")
+                alog(room, "跳过", f"奖品明确变成{_product}(不抽的产品), 只取消1小时到{iso(time.time() + 3600)}, 双台共享, 1小时后再看; 面板原文{prize}")
             else:
                 alog(room, "跳过", f"非目标奖品{prize}，统一冷却{wait_s//60}分钟(连续{streak}批, 统一15/30/45)")
             return "skip"
