@@ -1753,6 +1753,24 @@ def navigate_to_list():
             continue
         return None
 
+def top_tab_live_xy(d):
+    """顶部页签直播位置(纯函数): 直播二字被菜单遮住只读到播/三播时点该字;
+    推荐页(顶部推荐+商城)按页签间距推直播位置: 商城左380/团购左80(720宽实测
+    直播105团购185同城285关注385商城485推荐585)。粘连行不作锚点防推错。"""
+    if not d:
+        return None
+    top = [l for l in d.get("lines", []) if l.get("y", 9999) < geo("live_tab_y")]
+    for l in top:
+        if l["text"].strip() in ("播", "三播") and l["x"] < 200:
+            return (l["x"], l["y"])
+    tx = " ".join(l["text"] for l in top)
+    if "推荐" in tx and "商城" in tx:
+        for name, dx in (("商城", 380), ("团购", 80)):
+            hit = [l for l in top if l["text"].strip() == name]
+            if hit and hit[0]["x"] - dx >= 40:
+                return (hit[0]["x"] - dx, hit[0]["y"])
+    return None
+
 def _navigate_once():
     ensure_screen_awake()  # 息屏先唤醒再回列表, 否则点按/强停全无效(2026-12-16实测)
     ensure_douyin_foreground()
@@ -1774,6 +1792,9 @@ def _navigate_once():
         if any(t.startswith("作品") for t in tx) and any("橱窗" in t for t in tx):
             key(4); _patrol_sleep(1); continue
         if is_live_list(d): return d
+        _live_xy = top_tab_live_xy(d)
+        if _live_xy:
+            tap(*_live_xy); _patrol_sleep(2); continue
         if any("隐私设置" in t for t in tx):
             key(4); _patrol_sleep(1); continue
         if any("打开看看" in t or "复制的口令" in t for t in tx):
@@ -2115,20 +2136,30 @@ def open_panel(room, hit, prefer_slot=None):
         if prefer_slot:  # 普通房核验也优先本轮刚成功位置(Codex五轮: 陈三废成功(140,235)核验先点(60,255)耗14秒)
             cands = [prefer_slot] + [c for c in cands if abs(c[0] - prefer_slot[0]) >= 40]
     tried = []
+    _orig_cands = list(cands)
     _taps = [0]; _pass = [1]; _last_d = [None]
     while _taps[0] < 6:
         if not cands:
             # 第一轮各槽位都点过未打开、且最后读屏图标还在: 点按被吞/面板晚开
             # (2026-12-18 23点后打开4未打开16, 坐标与成功时一致非坐标错),
             # 允许第二轮换槽重试, 总点按仍<=6, 误开券槽位不重试, 不延长等图标。
-            if _pass[0] >= 2 or _last_d[0] is None or is_live_list(_last_d[0]):
+            if _pass[0] >= 3 or _last_d[0] is None or is_live_list(_last_d[0]):
                 break
-            fresh = [c for c in icon_candidates(icon_hits(_last_d[0]))
-                     if round(c[0] / 40) not in COUPON_SLOTS]
+            _pass[0] += 1
+            # 第二轮点原始槽位倒计时文字处(图形处点按被吞时换落点),
+            # 第三轮回图形处; 原始槽位优先, 最后读屏新图标随后, 券槽剔除
+            _src = [(c[0], c[1] + 38) if _pass[0] == 2 else c for c in _orig_cands]
+            fresh = []
+            for c in _src + icon_candidates(icon_hits(_last_d[0])):
+                if any(abs(c[0] - _s * 40) < 40 for _s in COUPON_SLOTS):
+                    continue
+                if any(abs(c[0] - u[0]) < 40 for u in fresh):
+                    continue
+                fresh.append(c)
             if not fresh:
                 break
-            _pass[0] = 2; tried = []; cands = fresh
-            alog(room, "点图标", f"第一轮槽位全未打开且图标还在, 第二轮换槽重试{[c for c in fresh]}")
+            tried = []; cands = fresh
+            alog(room, "点图标", f"槽位全未打开且图标还在, 第{_pass[0]}轮重试原始槽位{[c for c in fresh]}")
             continue
         cx, cy = cands.pop(0)
         if any(abs(cx - tx) < 40 for tx, _ in tried):
@@ -2434,10 +2465,18 @@ def reopen_panel_verify(room, d):
         claim = (_ROUND.get() or {}).get("claim") or {}
         if claim.get("claim_draw"):
             expected = claim["claim_draw"] - time.time()
-    if not slot or verification_view(d, room) != "target_panel":
-        alog(room, "确认", "核验未重开：未证实原目标面板或缺原槽位，状态不明守房不记成功", t0)
+    if expected is None:
+        _pj = load_possibly_joined() or {}
+        if _pj.get("draw_epoch"):
+            expected = _pj["draw_epoch"] - time.time()
+    _entry = verification_view(d, room)
+    if not slot or _entry not in ("target_panel", "room_visible"):
+        alog(room, "确认", f"核验未重开：入口未证实目标面板/直播界面 view={_entry}或缺原槽位，状态不明守房不记成功", t0)
         return None
-    for _close_try in range(2):
+    if _entry == "room_visible":
+        # 点参加已关面板回到直播界面: 不用关, 直接原槽位重开
+        d2 = d; view = "room_visible"
+    for _close_try in range(2 if _entry == "target_panel" else 0):
         xs = [l for l in d.get("lines", []) if l["text"].strip() in ("X", "x", "×")
               and l["x"] > 550 and l["y"] > 300]
         x = max(xs, key=lambda l: l["y"]) if xs else None
@@ -2458,9 +2497,19 @@ def reopen_panel_verify(room, d):
     if view != "room_visible":
         alog(room, "确认", f"核验未重开：关闭未正向证实回直播界面 view={view}，状态不明守房", t0)
         return None
-    tap(*slot)  # 只重开原槽位, 不巡其他卡片
-    time.sleep(1.2)
-    opened = room_frame(room, ocr_safe())
+    opened = None; view = None
+    for _open_try in range(2):
+        tap(*slot)  # 只重开原槽位, 不巡其他卡片
+        time.sleep(1.2)
+        opened = room_frame(room, ocr_safe())
+        view = verification_view(opened, room)
+        if view != "target_panel":
+            time.sleep(3)  # 面板晚开复读, 同open_panel防点关刚打开的面板
+            opened = room_frame(room, ocr_safe())
+            view = verification_view(opened, room)
+        if view == "target_panel" or view != "room_visible":
+            break
+        alog(room, "确认", "核验重开点按被吞仍在直播界面, 原槽位复点一次", t0)
     view = verification_view(opened, room)
     cd = find_cd(opened) if view == "target_panel" else None
     if expected is None or cd is None or abs(cd + (time.time() - t0) - expected) >= 45:
@@ -2668,15 +2717,8 @@ def _join_panel_inner(room, d, secs, prize):
             # 核验重开失败先重试一次再冻结(2026-12-18陈泽21:49三槽位未打开直接冻结, 评论未发)
             alog(room, "确认", "核验重开失败, 剩余充足重试一次再点福袋图标核验")
             time.sleep(3); _d = room_frame(room, ocr_safe())
-            if _d is not None and verification_view(_d, room) == "target_panel":
+            if _d is not None and verification_view(_d, room) in ("target_panel", "room_visible"):
                 d = reopen_panel_verify(room, _d)
-            elif _d is not None and verification_view(_d, room) == "room_visible" and LAST_PANEL_SLOT:
-                # 面板已关且正向证实直播界面: 只点原槽位重开并证实同一轮
-                tap(*LAST_PANEL_SLOT); time.sleep(1.2)
-                _opened = room_frame(room, ocr_safe())
-                _cd = find_cd(_opened) if verification_view(_opened, room) == "target_panel" else None
-                if _cd is not None and abs(time.time() + _cd - clicked_draw) < 45:
-                    d = _opened
         if d is None:
             alog(room, "确认", "核验重开失败, 状态不明冻结守房不确认成功")
             res = stay(room, clicked_draw, prize)
@@ -3056,6 +3098,17 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
     t0 = time.time(); tap(ax, ay); _patrol_sleep(3)
     alog(room, "进房", f"点头像圈({ax},{ay})", t0, tap={"x": ax, "y": ay})
     hit, d, wm = wait_icon(room, icon_wait_for(room), selected_return=expected is not None)
+    if not hit and wm.get("reason") == "list_page" and d is not None:
+        _name_hit = [l for l in d.get("lines", [])
+                     if room_key(l["text"]) == room_key(room) and l["y"] >= geo("room_min_y")]
+        _stop, _nxt = (False, None) if expected is not None else patrol_must_stop(room)
+        if expected is not None and expected.get("draw", 0) - time.time() < 70:
+            _stop = True  # 返房剩余太紧不复进拖过开奖, 交return_to原逻辑
+        if _name_hit and not _stop:
+            alog(room, "进房", f"点头像未进房仍在列表, 点房名卡片({_name_hit[0]['x']},{_name_hit[0]['y']})复进一次", t0,
+                 tap={"x": _name_hit[0]["x"], "y": _name_hit[0]["y"]})
+            tap(_name_hit[0]["x"], _name_hit[0]["y"]); _patrol_sleep(3)
+            hit, d, wm = wait_icon(room, icon_wait_for(room), selected_return=expected is not None)
     if not hit and wm.get("reason") == "list_page":
         # 列表没有主播名片，无需退房。仅巡房退避，返房交 return_to 按剩余时间重试。
         if expected is None:
