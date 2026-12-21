@@ -88,3 +88,23 @@ for _d, _want in ((120, "彩虹夫妇"), (480, "罗拉密码"), (179, "彩虹夫
     assert coord.pick_divided(rk, _qs, peer(), now, lead=300)["room"] == _want, _d
 assert coord._prio("iPhone17") == 0 and coord._prio("MacBook Pro") == 1 and coord._prio("红米14C") == 2
 print("coord tests all pass")
+
+# --- 接手门槛分手机(2026-12-21 17:43用户定: 小米>=40/华为>=75, 覆盖60->20) ---
+assert coord.takeover_min_s("xiaomi") == 40 and coord.takeover_min_s("huawei") == 75
+for _dev, _secs, _want in (("xiaomi", 39, 0), ("xiaomi", 40, 1), ("xiaomi", 41, 1),
+                           ("huawei", 74, 0), ("huawei", 75, 1), ("huawei", 76, 1)):
+    _p = peer(queue=[{"room": "四火", "prize": "iPhone17", "draw": now + _secs}], ts=now - 600)
+    _imp = coord.import_peer_queue(rk, [], _p, now, takeover=True, device_id=_dev)
+    assert len(_imp) == _want, (_dev, _secs, _imp)
+# 让位接手同样按本机门槛: 华为剩74不让位赶, 75让位; 小米剩40让位, 39不让
+for _dev, _secs, _want in (("huawei", 74, "join"), ("huawei", 75, "yield_peer_iphone"),
+                           ("xiaomi", 39, "join"), ("xiaomi", 40, "yield_peer_iphone")):
+    _p = peer(queue=[{"room": "四火", "prize": "iPhone17", "draw": now + _secs}])
+    _a, _, _ = coord.decide(rk, "陈三废", "红米", now + _secs + 100, [], _p, now, my_device=_dev)
+    assert _a == _want, (_dev, _secs, _a)
+# 已守房不打断/有别的轮分工不硬抢: 对方守同批次+有其他轮 -> 去别的, 不抢守房轮
+_p = peer(guard={"room": "陈三废", "prize": "iPhone17", "draw_epoch": now + 100},
+          queue=[{"room": "四火", "prize": "iPhone17", "draw": now + 400}])
+_a, _, _q = coord.decide(rk, "陈三废", "iPhone17", now + 100, [], _p, now, my_device="huawei")
+assert _a == "skip_other" and _q["room"] == "四火", (_a, _q)
+print("takeover threshold xiaomi40/huawei75 boundaries ok (2026-12-21 user)")

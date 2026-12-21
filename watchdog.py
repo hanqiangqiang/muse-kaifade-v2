@@ -97,13 +97,27 @@ def clog(event, detail):
     with open(os.path.join(LOG_DIR, f"channel-{datetime.datetime.now():%Y%m%d}.jsonl"), "a", encoding="utf-8") as f:
         f.write(json.dumps({"ts": iso(), "event": event, "detail": str(detail)[:500], "src": "watchdog"}, ensure_ascii=False) + "\n")
 _last_alert = {}
+_disconnect_alert_active = [False]
 def alert(kind, level, found_ts, actions, verify, escalate=False):
-    # 2026-12-21用户: 升级告警也进10分钟去重(此前绕过去重, failure_rate每10分钟一条连发)
-    _k = (kind, "escalate") if escalate else (kind, str(verify)[:80])
-    if time.time() - _last_alert.get(_k, 0) < 600:
-        clog("alert_dedup", f"{kind} {verify} 10分钟内同因去重不重复告警")
-        return None
-    _last_alert[_k] = time.time()
+    # 断连提醒(用户2026-12-21 17:42定, 覆盖10分钟只报一次): 每次断都报;
+    # 同一次一直断着不重复刷屏; 真恢复过又断算新一次必须再报。
+    # 按事件状态去重, 不按时间窗: channel恢复(adb与bridge都通)清状态。
+    if kind == "channel":
+        _recovered = "adb=True" in str(verify) and "bridge=True" in str(verify)
+        if _recovered:
+            _disconnect_alert_active[0] = False
+        elif _disconnect_alert_active[0]:
+            clog("alert_dedup", f"{kind} {verify} 同一次断连未恢复, 不重复告警")
+            return None
+        else:
+            _disconnect_alert_active[0] = True
+    else:
+        # 其他告警仍10分钟同因去重(2026-12-21: 升级告警也进, 防连发刷屏)
+        _k = (kind, "escalate") if escalate else (kind, str(verify)[:80])
+        if time.time() - _last_alert.get(_k, 0) < 600:
+            clog("alert_dedup", f"{kind} {verify} 10分钟内同因去重不重复告警")
+            return None
+        _last_alert[_k] = time.time()
     row = {"ts": iso(), "found_ts": found_ts, "kind": kind, "level": level,
            "actions": actions, "verify": verify, "escalate": escalate, "src": "watchdog"}
     with open(os.path.join(LOG_DIR, f"alerts-{datetime.datetime.now():%Y%m%d}.jsonl"), "a", encoding="utf-8") as f:

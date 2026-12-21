@@ -526,3 +526,69 @@ assert "点评论误入别人主页/别页也要返回推荐页" in src
 print("own-profile marker + gap browse back ok (2026-12-21 17:18 sample)")
 assert "for attempt in range(14):" in src
 print("navigate attempts 14 ok (2026-12-21 17:20 sample)")
+
+# --- 进房点法0/3/6/9共4次12秒离开(2026-12-21 17:41用户定) ---
+def _enter_case(frames):
+    _clock = [1000.0]; _taps = []; _frames = list(frames)
+    class _T:
+        @staticmethod
+        def time(): return _clock[0]
+    def _sleep(s): _clock[0] += s
+    def _tap(x, y): _taps.append((round(_clock[0] - 1000.0, 1), x, y))
+    def _ocr(): return _frames.pop(0) if _frames else None
+    _list = {"lines": [{"text": "正在直播", "x": 100, "y": 200},
+                       {"text": "陈泽", "x": 180, "y": 600}]}
+    _in = {"lines": [{"text": "陈泽", "x": 180, "y": 90}, {"text": "说点什么", "x": 200, "y": 1400}]}
+    _wrong = {"lines": [{"text": "扫一扫", "x": 100, "y": 300},
+                        {"text": "通知消息", "x": 100, "y": 400},
+                        {"text": "常用功能", "x": 100, "y": 500}]}
+    _map = {"list": _list, "in": _in, "wrong": _wrong}
+    _frames = [_map[f] for f in frames]
+    _ns = {"time": _T, "tap": _tap, "ocr_safe": _ocr, "_patrol_sleep": _sleep,
+           "alog": lambda *a, **k: None, "geo": lambda k: 300,
+           "room_key": lambda n: str(n),
+           "texts": lambda d: [l["text"] for l in d.get("lines", [])],
+           "is_live_list": lambda d: any(l["text"] == "正在直播" for l in d.get("lines", [])),
+           "is_drawer": lambda d: any(l["text"] == "常用功能" for l in d.get("lines", [])),
+           "is_lock_screen": lambda d: False, "is_login_page": lambda d: False,
+           "page_stable": lambda d: any(l["text"] == "说点什么" for l in d.get("lines", [])),
+           "host_state": lambda room, d: "same"}
+    for _name in ("_entry_frame_state", "try_enter_room"):
+        _fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == _name)
+        exec(compile(ast.Module([_fn], []), "runner.py", "exec"), _ns)
+    _st, _d = _ns["try_enter_room"]("陈泽", 65, 600)
+    return _st, _taps, round(_clock[0] - 1000.0, 1)
+_st, _taps, _el = _enter_case(["in"])  # 第1次进: 只点1次立刻停
+assert _st == "entered" and _taps == [(0.0, 180, 450)] and _el == 3.0, (_st, _taps, _el)
+_st, _taps, _el = _enter_case(["list", "list", "list", "in"])  # 第4次进
+assert _st == "entered" and [t[0] for t in _taps] == [0.0, 3.0, 6.0, 9.0] and _el == 12.0, (_st, _taps, _el)
+_st, _taps, _el = _enter_case(["list", "list", "list", "list"])  # 4次进不去12秒走
+assert _st == "list" and len(_taps) == 4 and _el == 12.0, (_st, _taps, _el)
+_st, _taps, _el = _enter_case(["wrong"])  # 进错页面停点不乱点
+assert _st == "wrong" and len(_taps) == 1, (_st, _taps, _el)
+print("enter taps 0/3/6/9 x4 leave at 12s ok (2026-12-21 user)")
+
+# --- 断连提醒每次断都报(2026-12-21 17:42用户定, 覆盖10分钟只报一次) ---
+import tempfile, os, json, datetime
+_wd_alert_fn = next(n for n in _wd_tree.body if isinstance(n, ast.FunctionDef) and n.name == "alert")
+with tempfile.TemporaryDirectory() as _td:
+    _clock = [2000.0]
+    class _WT:
+        @staticmethod
+        def time(): return _clock[0]
+    _ans = {"time": _WT, "os": os, "json": json, "datetime": datetime,
+            "LOG_DIR": _td, "STATE_DIR": _td, "iso": lambda: "2026-12-21T17:42:00+08:00",
+            "clog": lambda *a, **k: None, "_last_alert": {}, "_disconnect_alert_active": [False]}
+    exec(compile(ast.Module([_wd_alert_fn], []), "watchdog.py", "exec"), _ans)
+    _al = _ans["alert"]
+    assert _al("channel", 4, "t", [], "probe adb=False bridge=True", escalate=True) is not None  # 断: 报
+    _clock[0] += 60
+    assert _al("channel", 4, "t", [], "probe adb=False bridge=True", escalate=True) is None  # 持续断: 不重复
+    _clock[0] += 60
+    assert _al("channel", 4, "t", [], "probe adb=True bridge=True") is not None  # 恢复清状态
+    _clock[0] += 60  # 距首次断仅180秒(<10分钟)又断: 新一次必须再报
+    assert _al("channel", 4, "t", [], "probe adb=False bridge=False", escalate=True) is not None
+    # 其他告警仍10分钟去重, 不受影响
+    assert _al("failure_rate", 3, "t", [], "x", escalate=True) is not None
+    assert _al("failure_rate", 3, "t", [], "x", escalate=True) is None
+print("disconnect alert per-incident, recovered-then-down re-alerts ok (2026-12-21 user)")
