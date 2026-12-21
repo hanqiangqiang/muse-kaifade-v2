@@ -519,3 +519,10 @@ assert _pd(5, None, trio=True) == "pay" and _pd(5, 2, trio=True) == "stop"  # �
 assert _pd(None, None) is None
 assert "payment_over_limit" in src and 'diag_shot(room, "payment-over-limit")' in src
 print("stay+10s + prize skip 1h + payment boundary ok (2026-12-21 user)")
+
+# --- 自己主页标志/刷视频误入返回(2026-12-21 17:18剑灵主页样本) ---
+assert '("编辑主页", "编辑资料")' in src and '"抖音号", "获赞"))' not in src
+assert "点评论误入别人主页/别页也要返回推荐页" in src
+print("own-profile marker + gap browse back ok (2026-12-21 17:18 sample)")
+assert "for attempt in range(14):" in src
+print("navigate attempts 14 ok (2026-12-21 17:20 sample)")
