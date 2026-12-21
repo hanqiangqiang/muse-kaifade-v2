@@ -96,8 +96,8 @@ if __name__ == '__main__':
         print('PASS iphone watchdog organize window from config')
     assert cfg['organize_start'] == '03:00' and cfg['organize_end'] == '08:00', cfg
     assert cfg['all_prizes'] is False and cfg['icon_wait_extend_s'] == 0
-    assert (cfg['icon_wait_ordinary_s'], cfg['icon_wait_focus_s'], cfg['icon_wait_trio_s']) == (30, 32, 42)
-    print('PASS config readback organize 03:00-08:00, all_prizes=false, icon_wait 30/32/42 extend 0, return/join =',
+    assert cfg['icon_wait_s'] == 30 and 'focus_rooms' not in cfg and 'icon_wait_focus_s' not in cfg and 'icon_wait_trio_s' not in cfg
+    print('PASS config readback organize 03:00-08:00, all_prizes=false, icon_wait unified 30 extend 0, return/join =',
           cfg['return_lead_s'], '/', cfg['join_at_s'])
     print('ALL_ORGANIZE_TESTS_PASS')
 

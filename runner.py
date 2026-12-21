@@ -67,14 +67,13 @@ def load_config():
            "low_value_gate": True,  # 2026-12-19用户: iPhone大于红米双台一致, 除非红米马上抽且iPhone还有5分钟 "four_conditions": False, "display_profile": False,
            "gap_browse": False, "geometry": {},
            "return_lead_s": 300, "join_at_s": 180, "icon_wait_s": 30, "all_prizes": False,
-           "icon_wait_ordinary_s": 30, "icon_wait_focus_s": 32, "icon_wait_trio_s": 42, "icon_wait_extend_s": 0,
+           "icon_wait_extend_s": 0,
            "organize_start": "03:00", "organize_end": "08:00",
            "gap_start": "15:00", "gap_end": "20:00", "night_gap_start": "01:30", "night_gap_end": "03:00",
            "a_rooms": ["刘媛媛", "遥发服装", "国岳", "潮爸老刘", "马帅归来", "野区灌注上", "Gik",
                        "陈伯", "旭旭宝宝", "陈泽", "四火姐姐", "孙坚", "富牛牛", "董先生",
                        "小小101", "贾乃亮", "巴图", "彩虹夫妇", "郭小胖", "陈三废", "朱瓜瓜",
                        "琦儿", "王一楠", "广东夫妇", "骆王宇", "罗拉", "秦磊", "张白鸽", "绽家囤货", "高芋芋"],
-           "focus_rooms": ["彩虹夫妇", "琦儿", "陈三废", "高芋芋"],
            "skip_rooms": ["森觅美学"]}
     path = os.path.join(RUNNER_DIR, "config.json")
     error = None
@@ -90,7 +89,7 @@ def load_config():
             cfg = _last_config
     effective = {k: cfg.get(k) for k in (
         "device_id", "mode", "return_lead_s", "join_at_s", "icon_wait_s",
-        "icon_wait_ordinary_s", "icon_wait_focus_s", "icon_wait_trio_s", "icon_wait_extend_s",
+        "icon_wait_extend_s",
         "run_minutes", "max_joins", "all_prizes", "four_conditions", "display_profile")}
     for gate in ("four_conditions", "display_profile"):
         effective[gate] = bool(cfg.get(gate))
@@ -304,7 +303,6 @@ LAST_PANEL_SLOT = None  # 最近打开福袋面板的图标槽位(x,y), 核验�
 COUPON_SLOTS = set()  # 误开优惠券的槽位x, 核验重开避开(D批)
 stats = {"discovered": 0, "joined": 0, "join_remaining": [], "stay_secs": [], "missed": [], "rounds": []}
 visited_at = {}
-_last_focus_scroll = {}  # 底行重点房上滑限频: 同房10分钟最多滑一次防打转
 panelfail_streak = [0]
 nobag_count = {}
 nobag_until = {}
@@ -337,8 +335,6 @@ COORD_BROWSE_DUE = [0]
 DOUBLE_ROOMS = {"贾乃亮"}  # 用户2026-12-18: 剩余100秒内双账号同轮都参加, 普通轮排他不变
 YIELD_SUPPRESS = {}  # (room_key,draw)->until 让位后抑制重选同轮
 YIELD_EVENTS = []  # {ts,room,draw,target} 60秒无接管自愈检查
-SEEN_FOCUS = {}  # canon->[ts] 重点房见到记录(业务告警)
-ENTERED_FOCUS = {}  # canon->[ts]
 _BIZ_ALERTED = {}
 _coord_pub_at = [0]
 _state_alerts = set()
@@ -442,12 +438,9 @@ def coord_sync():
         if "state_corrupt" in str(e) and time.time() - _coord_pub_at[0] > 60:
             _coord_pub_at[0] = time.time()
             alog("协同", "共享状态损坏", f"{e}, 不当空状态认领, 保留原文件待修复")
-# 重点房双轨退避/非目标冷却状态跨重启持久化(原子写+备份恢复)
+# 无图标冷却/非目标冷却状态跨重启持久化(原子写+备份恢复)
 ROOM_STATE_PATH = os.path.join(STATE_DIR, "room_state.json")
-PRODUCTIVE_FOCUS = {"陈泽", "陈伯", "旭旭宝宝", "彩虹夫妇", "陈三废", "高芋芋", "秦磊", "国岳", "潮爸老刘", "刘媛媛", "孙铱"}  # 有目标产出记录
-ZERO_FOCUS = {"琦儿"}  # 零产出/入口未验证: 78次进房0参加, 直接每小时最多查1次
-FOCUS_BACKOFF_PRODUCTIVE = [300, 600, 1200, 1800]   # 有产出: 5/10/20/30分钟
-FOCUS_BACKOFF_ZERO = [600, 1800, 3600]               # 零产出: 10/30/60分钟
+QIER_HOURLY_ROOMS = {"琦儿"}  # 具名规矩: 每小时最多查1次(2026-12-21统一分档时保留)
 NON_TARGET_COOLDOWN = [900, 1800, 2700]              # 非目标统一: 15/30/45分钟
 room_state = {}
 
@@ -626,7 +619,7 @@ def load_room_state():
         except Exception:
             room_state = {}
     # 琦儿直接60分钟隔离不重新计数: 无历史状态时首次检查也排在1小时后
-    for name in ZERO_FOCUS:
+    for name in QIER_HOURLY_ROOMS:
         rk = room_key(name)
         if rk not in room_state:
             room_state[rk] = {"name": name, "consecutive_no_icon": 3,
@@ -646,15 +639,12 @@ def _rstate(room):
                                     "non_target_streak": 0, "next_scan_at": 0})
     st["name"] = room
     return rk, st
-def is_productive_focus(room, st=None):
-    if any(a in room for a in ZERO_FOCUS): return False
-    if any(a in room for a in PRODUCTIVE_FOCUS): return True
-    st = st or room_state.get(room_key(room), {})
-    return bool(st.get("last_target_at") and time.time() - st["last_target_at"] < 7 * 86400)
-def focus_backoff_s(room, consecutive, st=None):
-    """重点房无图标退避纯函数: 有产出5/10/20/30分钟, 零产出10/30/60分钟。"""
-    ladder = FOCUS_BACKOFF_PRODUCTIVE if is_productive_focus(room, st) else FOCUS_BACKOFF_ZERO
-    return ladder[min(max(consecutive, 1), len(ladder)) - 1]
+def no_icon_cooldown_s(room, consecutive):
+    """无图标冷却统一口径(2026-12-21用户取消名单分档): 首次8分钟, 连续>=2次15分钟;
+    琦儿具名规矩每小时最多查1次, 冷却60分钟。"""
+    if any(a in str(room or "") for a in QIER_HOURLY_ROOMS):
+        return 3600
+    return 900 if consecutive >= 2 else 480
 def non_target_cooldown_s(streak):
     return NON_TARGET_COOLDOWN[min(max(streak, 1), len(NON_TARGET_COOLDOWN)) - 1]
 def room_next_scan(room):
@@ -672,12 +662,7 @@ def record_no_icon(room, complete=True, reason=None):
         return int(st["next_scan_at"] - now), st.get("consecutive_no_icon", 0)
     st["consecutive_no_icon"] = st.get("consecutive_no_icon", 0) + 1
     nobag_count[rk] = st["consecutive_no_icon"]
-    if is_focus(room):
-        wait_s = focus_backoff_s(room, st["consecutive_no_icon"], st)
-    elif st["consecutive_no_icon"] >= 2:
-        wait_s = 900
-    else:
-        wait_s = 480
+    wait_s = no_icon_cooldown_s(room, st["consecutive_no_icon"])
     st["next_scan_at"] = max(now + wait_s, st.get("period_skip_until") or 0)
     nobag_until[rk] = st["next_scan_at"]; save_room_state()
     return int(st["next_scan_at"] - now), st["consecutive_no_icon"]
@@ -953,27 +938,20 @@ def canon_room(name):
     if COORD is not None and hasattr(COORD, "strict_room_key"):
         return COORD.strict_room_key(name)
     return room_key(name)
-def is_focus(name):
-    # 重点房: followed/focus/翻屏共用同一身份解析(2026-12-18贾乃亮变体/陈伯别名)
-    if COORD is not None and hasattr(COORD, "core_match"):
-        return any(COORD.core_match(name, f) for f in CFG.get("focus_rooms", []))
-    return any(canon_room(name) == canon_room(f) or room_key(name) == room_key(f)
-               for f in CFG.get("focus_rooms", []))
 def is_double_room(name):
     return any(COORD.core_match(name, d) if COORD is not None and hasattr(COORD, "core_match")
                else canon_room(name) == d for d in DOUBLE_ROOMS)
 def qualification_table():
-    """top3+重点房资格表(只出表不改关注): 双台各自关注/focus/变体解析。"""
-    rooms = list(dict.fromkeys(["国岳", "刘媛媛", "陈三废"] + list(CFG.get("focus_rooms", []))))
-    rows = [{"room": r, "followed": is_followed(r), "focus": is_focus(r),
-             "canon": canon_room(r)} for r in rooms]
+    """已关注直播间资格表(只出表不改关注): 双台各自关注/变体解析。"""
+    rooms = list(dict.fromkeys(CFG.get("followed_rooms", [])))
+    rows = [{"room": r, "followed": is_followed(r), "canon": canon_room(r)} for r in rooms]
     try:
         _atomic_json(os.path.join(STATE_DIR, "qualification.json"),
                      {"ts": iso(), "device": COORD_ID, "rows": rows})
     except Exception:
         pass
-    alog("资格表", "top3资格检查", f"{COORD_ID} " + " ".join(
-        f"{r['room']}:关注={'是' if r['followed'] else '否'}/重点={'是' if r['focus'] else '否'}" for r in rows))
+    alog("资格表", "已关注直播间检查", f"{COORD_ID} " + " ".join(
+        f"{r['room']}:关注={'是' if r['followed'] else '否'}" for r in rows))
     return rows
 def is_pseudo_room(name):
     # 观看人数/标题碎片被误读成房名, 点进去其实是旁边真房间且绕过真房冷却重复进房。
@@ -2573,10 +2551,6 @@ def join_confirmed(panel_txt, full_txt, line_texts):
         return True
     return False
 def is_redpacket(room): return canon_room(room) in REDPACKET
-def focus_window():
-    h = now_dt().hour
-    return h >= 23 or h < 2  # 23:00-01:30重点盯陈伯/旭旭宝宝/陈泽
-
 def trio_all_present(room_names):
     """三人是否都在当前屏。只在三人齐了才不用翻屏: 2026-12-14晚陈伯在首屏时
     旧逻辑每轮重置翻屏计时, 陈泽/旭旭宝宝整晚没被往下翻找过(翻屏记录01:30才首次出现)。"""
@@ -2961,7 +2935,7 @@ def handle_panel(room, d, _retry=0, expected=None):
             if _product and not _is_trio_room(room):
                 alog(room, "跳过", f"奖品明确变成{_product}(不抽的产品), 本时段跳过巡房到{iso(prize_period_end())}, 双台共享跳过; 面板原文{prize}")
             else:
-                alog(room, "跳过", f"非目标奖品{prize}，统一冷却{wait_s//60}分钟(连续{streak}批, 普通/重点共用15/30/45)")
+                alog(room, "跳过", f"非目标奖品{prize}，统一冷却{wait_s//60}分钟(连续{streak}批, 统一15/30/45)")
             return "skip"
     if re.search(r"观看直播\s*\d+\s*分钟", txt) and "已达成" not in txt:
         alog(room, "跳过", "有观看时长要求"); return "skip"
@@ -3077,11 +3051,8 @@ def handle_panel(room, d, _retry=0, expected=None):
     return "low_gate_deferred" if _ROUND.get().get("deferred_prize") else "fail"
 
 def icon_wait_for(room):
-    # 2026-12-15四家汇总普通30/重点32/三人42; 2026-12-17华为渲染变慢(config改42/42/50),
-    # 小米图标中位约9秒保持30/32/42。读到福袋卡片未渲染倒计时时wait_icon延长到65秒。
-    if is_redpacket(room): return int(CFG.get("icon_wait_trio_s", 42))
-    if is_focus(room): return int(CFG.get("icon_wait_focus_s", 32))
-    return int(CFG.get("icon_wait_ordinary_s", 30))
+    # 2026-12-21用户定: 所有直播间等图标统一30秒, 取消30/32/42分档, 延长0。
+    return int(CFG.get("icon_wait_s", 30))
 
 def check_room(room, ax, ay, claimed=False, expected=None):
     if expected is not None:
@@ -3123,13 +3094,12 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
         return "gap_pause"
     # 所有进房入口先扫描认领(P0-4); return_to已参加认领时claimed=True不重复拦
     if COORD is not None and not claimed and hasattr(COORD, "try_scan_claim"):
-        _within = 120 if is_focus(room) else 300
+        _within = 300
         _ok, _cd = COORD.try_scan_claim(COORD_ID, room_key, room, _within, bypass_peer_guard=is_double_room(room) or any(q.get("shared_from") == "user" and room_key(q.get("room","")) == room_key(room) for q in queue))
         alog(room, "协同", f"claim_attempt scan result={_ok} reason={_cd.get('reason')} owner={_cd.get('owner')} peer_age={_cd.get('peer_age')} within_used={_cd.get('within_used')}")
         if not _ok:
             return "skip_claimed"
     COORD_RECENT[room] = time.time(); coord_publish("查房认领", force=True)
-    ENTERED_FOCUS.setdefault(canon_room(room), []).append(time.time())
     globals()["LAST_PANEL_SLOT"] = None; COUPON_SLOTS.clear()
     write_status(room, "进房查福袋", "见记录")
     # 主落点卡片中心(2026-12-21截图: 头像/房名在卡片底部叠层, 点那里间歇
@@ -3168,8 +3138,7 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
         if not wm.get("complete", True):
             alog(room, "跳过", f"等图标原因={wm.get('reason','unknown')}, 不计无图标次数, 2分钟后复查")
             exit_room(room); return "ui_unresolved"
-        kind = ("重点房有产出退避5/10/20/30分钟" if is_focus(room) and is_productive_focus(room)
-                else "重点房零产出退避10/30/60分钟" if is_focus(room) else "普通房无图标冷却")
+        kind = "琦儿每小时最多查1次" if wait_s >= 3600 else "无图标冷却"
         alog(room, "跳过", f"完整观察无福袋图标(连续{streak}次), {kind}, {wait_s//60}分钟后再查")
         exit_room(room); return "nobag"
     record_icon_found(room)
@@ -3290,7 +3259,7 @@ def scan_for_trio():
         for name, ax, ay in rooms:
             if canon_room(name) in REDPACKET and is_followed(name) and ay <= 1380 and time.time() - visited_at.get(room_key(name), 0) >= 120 \
                     and room_next_scan(name) <= time.time():
-                alog(name, "查房发现", f"翻屏第{i+1}屏找到三人重点房, 立刻进房(左会员红包右福袋优先点右)")
+                alog(name, "查房发现", f"翻屏第{i+1}屏找到陈泽/陈伯/旭旭宝宝, 立刻进房(左会员红包右福袋优先点右)")
                 visited_at[room_key(name)] = time.time()
                 r = check_room(name, ax, ay)
                 alog(name, "查房结果", r)
@@ -3606,24 +3575,8 @@ def recover_possibly_joined(status_snapshot=None):
         _ROUND.reset(token)
 
 def biz_alert_check(now=None):
-    """业务告警+自愈(2026-12-18): 重点房见到>=3次1h内0进房报; 让位60秒无接管自动建。"""
+    """业务自愈(2026-12-18): 让位60秒无接管自动建。"""
     now = now or time.time()
-    for canon, times in list(SEEN_FOCUS.items()):
-        recent = [t for t in times if now - t < 3600]
-        SEEN_FOCUS[canon] = recent
-        entered = [t for t in ENTERED_FOCUS.get(canon, []) if now - t < 3600]
-        # 本时段奖品变非目标跳过(period_skip)不是漏进, 不报业务告警
-        # (2026-12-20 潮爸老刘拍立得 seen_1h=115 误报)
-        _skip = period_skip_active(canon, now) or any(
-            (st.get("period_skip_until") or 0) > now and
-            (room_key(st.get("name") or "") == room_key(canon)
-             or canon in str(st.get("name") or "") or str(st.get("name") or "") in canon)
-            for st in room_state.values() if isinstance(st, dict))
-        if len(recent) >= 3 and not entered and not _skip and now - _BIZ_ALERTED.get(canon, 0) > 3600:
-            _BIZ_ALERTED[canon] = now
-            alog(canon, "业务告警", f"重点房1小时内列表见到{len(recent)}次但0进房, " + ("本账号已关注, 查去重/退避/对方认领为何没进" if is_followed(canon) else "本账号未关注/变体候选, 别名放行须报人确认不自动放行"))
-            _append("alerts", {"ts": iso(), "kind": "focus_seen_no_enter", "room": canon,
-                               "seen_1h": len(recent), "escalate": True, "src": "runner"})
     for ev in list(YIELD_EVENTS):
         if now - ev["ts"] < 60:
             continue
@@ -3685,9 +3638,9 @@ def main():
     load_queue(); load_room_state()
     elog()
     h = health()
-    eff = {k: CFG.get(k) for k in ("mode", "run_minutes", "max_joins", "all_prizes", "join_at_s", "return_lead_s", "icon_wait_s", "skip_rooms", "focus_rooms", "device", "browse_interval_s", "organize_start", "organize_end", "gap_start", "gap_end")}
-    eff["icon_wait"] = {"ordinary": CFG.get("icon_wait_ordinary_s", 30), "focus": CFG.get("icon_wait_focus_s", 32), "trio": CFG.get("icon_wait_trio_s", 42), "extend": CFG.get("icon_wait_extend_s", 65)}
-    eff["focus_backoff_min"] = {"productive": [5, 10, 20, 30], "zero": [10, 30, 60], "qier_max_per_hour": 1}
+    eff = {k: CFG.get(k) for k in ("mode", "run_minutes", "max_joins", "all_prizes", "join_at_s", "return_lead_s", "icon_wait_s", "skip_rooms", "device", "browse_interval_s", "organize_start", "organize_end", "gap_start", "gap_end")}
+    eff["icon_wait"] = {"s": CFG.get("icon_wait_s", 30), "extend": CFG.get("icon_wait_extend_s", 0)}
+    eff["qier_max_per_hour"] = 1
     eff["non_target_cooldown_min"] = [15, 30, 45]
     eff["display_draw"] = "720x1600/293/60Hz/anim0"
     eff["display_original_on_stop"] = "1080x2400/440/120Hz/anim1.0"
@@ -3994,58 +3947,30 @@ def main():
                     try: navigate_to_list()
                     except Exception: pass
                 continue
-            FOCUS_ORDER = ["陈泽", "陈伯", "旭旭宝宝", "彩虹夫妇", "琦儿", "陈三废", "高芋芋", "秦磊", "国岳", "潮爸老刘", "刘媛媛", "贾乃亮", "孙铱", "孙坚", "巴图"]
-            def _ord(name):
-                fi = next((i for i, a in enumerate(FOCUS_ORDER)
-                       if (COORD.core_match(name, a) if COORD is not None and hasattr(COORD, "core_match")
-                           else canon_room(name) == canon_room(a))), 50)
-                ai = next((i for i, a in enumerate(A) if a in name), 99)
-                return (fi, ai)
-            if focus_window():
-                rooms = sorted(rooms, key=lambda r: (0 if is_redpacket(r[0]) else 1, _ord(r[0])))
-            else:
-                rooms = sorted(rooms, key=lambda r: (0 if is_focus(r[0]) else 1, _ord(r[0])))
-            cand = None; bottom_focus = None
-            for _n, _ax, _ay in rooms:
-                if is_focus(_n) or any(f in _n for f in ("潮爸", "贾乃亮", "陈伯")):
-                    SEEN_FOCUS.setdefault(canon_room(_n), []).append(time.time())
-                    if not is_followed(_n):
-                        _vk = ("variant", _n)
-                        if time.time() - _BIZ_ALERTED.get(_vk, 0) > 1800:
-                            _BIZ_ALERTED[_vk] = time.time()
-                            alog(_n, "业务记录", f"重点房变体候选原始名={_n} 归一={canon_room(_n)} 本账号关注判定=否, 只记录不自动放行(别名须报人确认)")
+            # 巡房按列表顺序与队列(2026-12-21用户取消名单分档, 不再优先任何人)
+            cand = None
             biz_alert_check()
             for name, ax, ay in rooms:
                 if any(room_key(name) == k and time.time() < v for (k, _dr), v in list(YIELD_SUPPRESS.items())):
                     continue  # 让位后抑制期不立即重选同房同轮
                 # 小米关注少, 列表下方是推荐服装店(2026-12-16实测连进随机店浪费):
-                # 巡房只进重点房/已知主播名单, 随机推荐房不进; 队列返房走find_in_list不受此限
-                if not (is_focus(name) or is_followed(name) or any(a in name for a in A)): continue  # 已关注孙铱普通巡房不跳过(Codex P1)
-                if (any(s in name for s in skip_set) and not is_focus(name)) or "正在" in name: continue
+                # 巡房只进已关注/已知主播名单, 随机推荐房不进; 队列返房走find_in_list不受此限
+                if not (is_followed(name) or any(a in name for a in A)): continue
+                if any(s in name for s in skip_set) or "正在" in name: continue
                 if not is_followed(name): continue  # 只抽已关注名单(2026-12-17用户)
-                if room_next_scan(name) > time.time(): continue  # 双轨退避/非目标冷却, 重点房不绕过
+                if room_next_scan(name) > time.time(): continue  # 无图标/非目标冷却期内不重复查
                 if COORD is not None and hasattr(COORD, "peer_nobag_until") and COORD.peer_nobag_until(room_key, name, COORD_PEER[0], time.time()) > time.time():
                     continue  # 对方无图标退避共享期内不重复进房查(E批秦磊)
                 if COORD is not None and hasattr(COORD, "peer_prize_skip_until") and COORD.peer_prize_skip_until(room_key, name, COORD_PEER[0], time.time()) > time.time():
                     continue  # 对方发现奖品变不抽产品, 本时段双台都不巡这间(2026-12-19用户)
-                if COORD is not None and COORD.peer_recently_checked(room_key, name, COORD_PEER[0], time.time(), within=120 if is_focus(name) else 300):
-                    continue  # 协同查房去重: 对方120秒内刚查过, 我去别的房
+                if COORD is not None and COORD.peer_recently_checked(room_key, name, COORD_PEER[0], time.time(), within=300):
+                    continue  # 协同查房去重: 对方300秒内刚查过, 我去别的房
                 if known_far_round(name, time.time()): continue  # 本机/对方共享已知远期同房不重复进(Codex五轮)
-                cd = 120 if is_focus(name) else (240 if (focus_window() and is_redpacket(name)) else (420 if any(a in name for a in A) else 600))
+                cd = 420 if any(a in name for a in A) else 600
                 if time.time() - visited_at.get(room_key(name), 0) < cd: continue
                 if ay > 1380:
-                    # 到期重点房卡在列表最底行(2026-12-15琦儿y=1429全天被跳过, 每小时查1次逾期3小时):
-                    # 记下稍后上滑把它带到可点区域, 不许一直选低优先级房把它饿死
-                    if is_focus(name) and bottom_focus is None:
-                        bottom_focus = (name, ax, ay)
-                    continue
+                    continue  # 底行点不到, 等列表滚动后下一轮再看
                 cand = (name, ax, ay); break
-            if bottom_focus and (cand is None or _ord(bottom_focus[0]) < _ord(cand[0])) \
-                    and (not queue or min(x["draw"] for x in queue) - time.time() > 420) \
-                    and time.time() - _last_focus_scroll.get(room_key(bottom_focus[0]), 0) > 600:
-                _last_focus_scroll[room_key(bottom_focus[0])] = time.time()
-                alog(bottom_focus[0], "查房", f"到期重点房在列表最底行y={bottom_focus[2]}点不到, 上滑带到可点区域再查(不一直跳过)")
-                swipe(360, 1150, 360, 750); time.sleep(3); continue
             if not cand:
                 # 列表底部(2026-12-15 01:26-01:38实测空转12分钟): 读到暂时没有更多了,
                 # 或上滑后房间一模一样=已到底, 立刻回顶部下拉刷新重新查房,
@@ -4096,10 +4021,6 @@ def main():
                 alog(name, "查房结果", r)
                 if r == "skip_claimed":
                     visited_at[room_key(name)] = time.time() - 60  # skip_claimed suppress 60s patrol others
-                if r == "panelfail" and is_focus(name):
-                    # 重点房福袋页没打开不是查完了: 清120秒查房间隔立刻重进,
-                    # 否则图标倒计时<2分钟时整轮被间隔挡掉(2026-12-17 01:07陈伯实测)
-                    visited_at.pop(room_key(name), None)
             except Exception as e:
                 alog(name, "执行异常", f"{e}\n{traceback.format_exc()[-500:]}")
                 if GUARD or load_possibly_joined(): continue

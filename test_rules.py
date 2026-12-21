@@ -1,7 +1,7 @@
 import ast, pathlib, re
 src = pathlib.Path(__file__).with_name("runner.py").read_text(encoding="utf-8")
 tree = ast.parse(src)
-ns = {"re": re}
+ns = {"re": re, "geo": lambda k: {"icon_fallback_xy": [60, 255], "icon_y": [240, 320]}[k]}
 for _assign in ("ROOM_ALIAS", "ROOM_PREFIX_ALIAS"):
     _node = next(n for n in tree.body if isinstance(n, ast.Assign)
                  and getattr(n.targets[0], "id", "") == _assign)
@@ -67,15 +67,15 @@ assert ns["prize_priority"]("总10钻石", "陈泽") == 0 and ns["prize_priority
 # 防卡死(2026-12-14 12:25停更238秒): 单步超时15秒/找房先回顶部+时限/放弃继续队列
 assert "def _req(path, data=None, timeout=15)" in src
 assert "find_in_list(room, deadline=q[\"draw\"] - 40)" in src
-fil = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "find_in_list")
+fil = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_find_in_list_inner")
 fil_src = ast.get_source_segment(src, fil)
-assert fil_src.index("swipe(360, 500, 360, 1300)") < fil_src.index("list_rooms()")  # 先回顶部
+assert fil_src.index("scroll_to_top(deadline)") < fil_src.index("list_rooms()")  # 先回顶部
 assert "deadline" in fil_src
 wd = pathlib.Path(__file__).with_name("watchdog.py").read_text(encoding="utf-8")
 assert "act_age > 120" in wd and "last_review >= 30" in wd
 assert "resume_dead_runner" in wd and "runner_dead_resume_no_maintenance_lock" in wd  # 死runner拉起不被维护锁挡(2026-12-15 10:35)
 # 维护持锁时不空转拉起(2026-12-15 14:54-15:01 qier-stderr维护, resume反复失败误报no_maintenance_lock)
-_wdtree = ast.parse(wd); _wdns = {"time": __import__("time"), "pid_alive": lambda pid: pid == 4242}
+_wdtree = ast.parse(wd); _wdns = {"time": __import__("time"), "pid_alive": lambda pid, *a: pid == 4242}
 _fn = next(n for n in _wdtree.body if isinstance(n, ast.FunctionDef) and n.name == "maintenance_lock_active")
 exec(compile(ast.Module([_fn], []), "watchdog.py", "exec"), _wdns)
 _mla = _wdns["maintenance_lock_active"]; _now = 2000000
@@ -107,7 +107,7 @@ assert ns["icon_candidates"]([{"x": 60, "y": 293}, {"x": 142, "y": 273}]) == [(1
 assert ns["icon_hits"]({"lines":[{"text":"17:01","x":146,"y":225}]}) == []
 assert len(ns["icon_hits"]({"lines":[{"text":"709:12","x":143,"y":273}]})) == 1
 assert len(ns["icon_hits"]({"lines":[{"text":"待参与","x":60,"y":273}]})) == 1
-assert src.count('240 < l["y"] < 320') == 2  # wait_icon与icon_hits两处同口径
+assert 'geo("icon_y")[0] < l["y"] < geo("icon_y")[1]' in src  # 图标y范围走geometry
 assert "关后换边" in src and "icon_candidates(icon_hits(d2))" in src  # 关券后复核图标位置
 assert "(140, 255)" not in src and "关弹窗后复读仍有弹窗" in src
 assert "confirmed=True" in src and "已点参加未确认守房" in src  # stay分confirmed
@@ -176,20 +176,20 @@ assert "10分钟告警" in src and "25分钟升级告警" in src and "40分钟�
 assert "if not clicked_kinds and not save_possibly_joined(room, prize, clicked_draw)" in src  # 点击前先落盘, 失败不点
 _jp = src[src.index("def _join_panel_inner"):src.index("def prize_segment")]  # 2026-12-18修正过期指向(wrapper无点击)
 assert _jp.index("save_possibly_joined(room, prize, clicked_draw)") < _jp.index('tap(btn[0]["x"], btn[0]["y"])')
-assert "room_next_scan(name) > time.time()" in src  # 重点房不绕过冷却
-assert "record_non_target(room, prize)" in src and "普通/重点共用15/30/45" in src
-assert "icon_first_seen_s" in src and "页面未加载完整不计无图标" in src
+assert "room_next_scan(name) > time.time()" in src  # 冷却期内不重复查
+assert "record_non_target(room, prize, product=_product)" in src and "统一15/30/45" in src
+assert "icon_first_seen_s" in src and "页面未加载完整(ui_unresolved)不计数" in src
 ns4 = {"re": re, "time": __import__("time"),
-       "PRODUCTIVE_FOCUS": {"陈泽", "陈伯", "旭旭宝宝", "彩虹夫妇", "陈三废", "高芋芋"},
-       "ZERO_FOCUS": {"琦儿"}, "FOCUS_BACKOFF_PRODUCTIVE": [300, 600, 1200, 1800],
-       "FOCUS_BACKOFF_ZERO": [600, 1800, 3600], "NON_TARGET_COOLDOWN": [900, 1800, 2700],
+       "QIER_HOURLY_ROOMS": {"琦儿"}, "NON_TARGET_COOLDOWN": [900, 1800, 2700],
        "room_state": {}, "room_key": ns["room_key"]}
-for name in ("is_productive_focus", "focus_backoff_s", "non_target_cooldown_s",
+for name in ("no_icon_cooldown_s", "non_target_cooldown_s",
              "browse_due", "next_browse_time"):
     fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
     exec(compile(ast.Module([fn], []), "runner.py", "exec"), ns4)
-assert [ns4["focus_backoff_s"]("彩虹夫妇", i) for i in (1, 2, 3, 4, 9)] == [300, 600, 1200, 1800, 1800]
-assert [ns4["focus_backoff_s"]("琦儿", i) for i in (1, 2, 3, 9)] == [600, 1800, 3600, 3600]
+# 2026-12-21用户取消名单分档: 无图标冷却统一首次8分钟/连续>=2次15分钟, 琦儿每小时最多1次
+assert [ns4["no_icon_cooldown_s"]("彩虹夫妇", i) for i in (1, 2, 3, 9)] == [480, 900, 900, 900]
+assert [ns4["no_icon_cooldown_s"]("陈泽", i) for i in (1, 2, 9)] == [480, 900, 900]
+assert [ns4["no_icon_cooldown_s"]("琦儿", i) for i in (1, 2, 9)] == [3600, 3600, 3600]
 assert [ns4["non_target_cooldown_s"](i) for i in (1, 2, 3, 9)] == [900, 1800, 2700, 2700]
 # 刷视频落盘: 重启读回逾期补刷/守房不打断(主循环GUARD门禁)/失败不更新
 assert ns4["browse_due"](None, 100000) is False
@@ -199,8 +199,14 @@ assert ns4["next_browse_time"](100000 - 7200, 100000) <= 100000  # 逾期启动�
 assert "load_last_browse_at()" in src and "save_last_browse_at()" in src
 assert "not GUARD" in src and "失败不更新" in src or "没刷成, 不更新" in src
 assert src.index("_browsed = browse_one()") < src.index("if _browsed:")  # 2026-12-15刷视频异常包裹后结构
-# 等图标窗口config化(华为42/42/50, 小米30/32/42)+福袋卡片延长65秒(2026-12-17渲染变慢实测)
-assert "icon_wait_trio_s" in src and "icon_wait_focus_s" in src and "icon_wait_extend_s" in src and "福袋免费抢" in src
+# 等图标统一30秒(2026-12-21用户定, 取消30/32/42分档), 延长0
+assert "icon_wait_trio_s" not in src and "icon_wait_focus_s" not in src and "icon_wait_ordinary_s" not in src
+assert "focus_rooms" not in src and "is_focus" not in src and "focus_seen_no_enter" not in src
+_iw = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "icon_wait_for")
+_iw_ns = {"CFG": {"icon_wait_s": 30}}
+exec(compile(ast.Module([_iw], []), "runner.py", "exec"), _iw_ns)
+assert [_iw_ns["icon_wait_for"](r) for r in ("陈泽", "陈伯", "旭旭宝宝", "彩虹夫妇", "琦儿", "随便一间")] == [30] * 6
+assert "icon_wait_extend_s" in src and "福袋免费抢" in src
 # 设备锁纯函数
 import importlib.util, tempfile, os as _os, json as _json, time as _time
 spec = importlib.util.spec_from_file_location("device_lock", pathlib.Path(__file__).with_name("device_lock.py"))
@@ -246,14 +252,13 @@ assert _a(600, _draw, _now) == (158, True)    # 误读成下一轮也不许改�
 assert "anchored_secs(secs2, clicked_draw" in src  # join_panel确认路径已接入
 print("anchored_secs tests ok")
 
-# 到期重点房卡列表底行不许饿死(2026-12-15琦儿y=1429>1380全天未进房)
-assert "bottom_focus" in src and "_last_focus_scroll" in src
-assert "到期重点房在列表最底行" in src
-print("bottom focus scroll tests ok")
+# 底行不再专门上滑(2026-12-21用户取消名单分档): 底行点不到等列表滚动下一轮
+assert "bottom_focus" not in src and "_last_focus_scroll" not in src
+print("no bottom-row special scroll ok")
 
 # 参加确认门回归(2026-12-15 10:47/11:06原始识图样本: 任务已完成等待开奖+加入购物粉丝团已达成)
 _jc_fns = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("btn_kind", "panel_pending_tasks", "choose_join_btn", "join_confirmed")]
-_jc_ns = {"FAN_KEYS": ["加入粉丝团", "点亮粉丝团", "点亮粉丝灯牌", "点亮灯牌", "加入购物粉丝团"], "COMMENT_KEYS": ["一键发表评论", "去发表评论", "发送评论", "发表评论"]}
+_jc_ns = {"re": re, "FAN_KEYS": ["加入粉丝团", "点亮粉丝团", "点亮粉丝灯牌", "点亮灯牌", "加入购物粉丝团"], "COMMENT_KEYS": ["一键发表评论", "去发表评论", "发送评论", "发表评论"]}
 exec(compile(ast.Module(_jc_fns, []), "runner.py", "exec"), _jc_ns)
 _jc = _jc_ns["join_confirmed"]
 _s1047 = "超级福袋 完成任务抽取奖品 福袋奖品（免费购）3.4万人成功参与/ 02:28 后开奖 iPhone17手 0元带走 共1份 ￥6799参考价值 任务已完成等待开奖 加入购物粉丝团 已达成 发送评论：澳版原装进口！保税仓直发！破价全 已达成 请勿离开直播间，否则会失去抽奖资格哦"
@@ -270,7 +275,7 @@ assert "clicked_kinds" in _jp and "choose_join_btn(btn, clicked_kinds, secs)" in
 _pt = _jc_ns["panel_pending_tasks"]; _cb = _jc_ns["choose_join_btn"]
 assert _pt("加入购物粉丝团 已达成 发送评论：x 已达成", ["加入购物粉丝团", "发送评论：x"]) == []
 assert _pt("加入粉丝团 发送评论", ["加入粉丝团", "发送评论"]) == ["fan", "comment"]
-assert _pt("加入粉丝团 已达成 发送评论", ["加入粉丝团", "发送评论"]) == ["fan", "comment"]  # 已达成不够数保守待办
+assert _pt("加入粉丝团 已达成 发送评论", ["加入粉丝团", "发送评论"]) == []  # 现行口径: 已达成个数>=待办数清待办(2026-12-18拆行样本)
 _fan = {"text": "加入粉丝团", "x": 360, "y": 1400}; _com = {"text": "发送评论", "x": 360, "y": 1470}
 assert _cb([_fan, _com], set()) is _fan          # 首次粉丝团优先
 assert _cb([_fan, _com], {"fan"}) is _com        # 核验后补评论, 不重复粉丝团
@@ -288,7 +293,7 @@ _trio_half = ["参与条件", "发送评论：点点关注 已达成", "加入�
 assert _jc(" ".join(_trio_half), " ".join(_trio_half), _trio_half) is False
 assert _cb([_fan, _com], set(), 35) is _com   # 剩余<70秒评论优先(陈伯23:04)
 assert _cb([_fan, _com], set(), 177) is _fan  # 时间够粉丝团优先
-assert "LAST_PANEL_SLOT" in src and "prefer_slot=LAST_PANEL_SLOT" in src  # 核验关/重开同一槽位
+assert "LAST_PANEL_SLOT" in src and "slot = LAST_PANEL_SLOT" in src  # 核验关/重开同一槽位
 print("trio member panel verify ok")
 
 
@@ -315,7 +320,7 @@ assert _rk("遥发服装降温来..．4万") == _rk("遥发服装降温来..．2
 assert _rk("ELIXI") == _rk("ELIXIL") == _rk("ELIXIR") == "elixir"
 assert _rk("佰澳朗德儿童D.") == _rk("百澳朗德儿童DH") == _rk("佰澳朗德儿童...") == "佰澳朗德儿童"
 assert _rk("植然方适霸气回归1万") == _rk("植然方适霸气回归") == _rk("植然方适霸气")
-assert "_rk, _rr = room_key(name), room_key(room)" in src  # find_in_list截断名匹配(2026-12-15 20:13)
+assert "room_key(name) == room_key(room)" in src  # find_in_list截断名匹配
 assert _rk("怡丽丝尔面霜居..．1万") == _rk("怡丽丝尔专场") == "怡丽丝尔"
 assert _rk("宜婴红山茶花..1512") == _rk("宜婴红山茶花纸..．1万") == _rk("宜婴红山茶花")
 assert _rk("孙铱（15号...") == "孙铱" and _rk("高矮胖瘦·1..") == _rk("高矮胖瘦·1...")
@@ -369,7 +374,7 @@ print("queue return persistence ok (crash during return, restart reloads round)"
 
 # --- 看门狗维护锁: 持锁不拉起/等释放立刻拉/探活失败分支不绕锁 ---
 assert "maintenance_lock_released_resume_now" in wd
-assert "resume_dead_runner(iso(), log_age" in wd  # probe-fail分支走统一入口
+assert "resume_dead_runner(iso(), _act_age, log_age" in wd  # probe-fail分支走统一入口
 assert "maintenance_lock_active_skip_heal" in wd
 _rd_fn = next(n for n in _wdtree.body if isinstance(n, ast.FunctionDef) and n.name == "resume_dead_runner")
 def _run_resume(lock_seq, wait_cap_s=200):
@@ -382,7 +387,10 @@ def _run_resume(lock_seq, wait_cap_s=200):
                exists=lambda p: False, join=lambda *a: "/".join(a))),
            "STATE_DIR": "state", "DeviceLock": object,
            "read_lock": lambda: _seq.pop(0) if len(_seq) > 1 else _seq[0],
-           "pid_alive": lambda pid: True,
+           "pid_alive": lambda pid, *a: True,
+           "hands_off": lambda: False, "organize_blocks_resume": lambda: False,
+           "auto_attempt": lambda kind: True, "auto_success": lambda kind: None,
+           "_outage_active": lambda: False,
            "maintenance_lock_active": _mla,
            "clog": lambda *a: None, "iso": lambda: "t",
            "log_age": lambda name: 9999, "stop_is_stale": lambda: False,
@@ -415,16 +423,14 @@ with _tf2.TemporaryDirectory() as _td3:
     assert _log_txt.count("out-line") == 2 and _log_txt.count("err-line") == 2
 print("launcher stdout/stderr archive ok")
 
-# --- 底行重点房进房 + _append不可序列化不崩 ---
-assert "if ay > 1380:" in src and "bottom_focus = (name, ax, ay)" in src
-assert "cand is None or _ord(bottom_focus[0]) < _ord(cand[0])" in src
-assert "swipe(360, 1150, 360, 750)" in src  # 上滑带到可点区域
+# --- 底行点不到跳过 + _append不可序列化不崩 ---
+assert "if ay > 1380:" in src and "bottom_focus" not in src
 with _tf.TemporaryDirectory() as _td4:
     _ap_ns2 = {"os": _os, "json": _json, "LOG_DIR": _td4, "day": lambda: "20261215",
                "time": _types.SimpleNamespace(sleep=lambda s: None)}
     exec(compile(ast.Module([_ap_fn], []), "runner.py", "exec"), _ap_ns2)
     assert _ap_ns2["_append"]("actions", {"x": object()}) is True  # default=str不崩
-print("bottom focus scroll + append non-serializable ok")
+print("bottom row skip + append non-serializable ok")
 
 
 # --- 返房读到更早非目标批次不吃队列目标轮(2026-12-15 16:32彩虹夫妇实测) ---
@@ -438,7 +444,7 @@ assert _qt(_qs3, "陈三废姐弟", _n3, 46) is None           # 他房队列不
 assert _qt([{"room": "彩虹夫妇", "prize": "红米", "draw": _n3 + 100}], "彩虹夫妇", _n3, 46) is None  # 差<=90同批
 assert _qt([{"room": "彩虹夫妇", "prize": "红米", "draw": _n3 + 900}], "彩虹夫妇", _n3, 46) is None  # 不在返房窗口
 assert "queued_target_after(queue, room, time.time(), secs" in src and "不上冷却, 等本批开奖后重读面板" in src
-assert 'return "retry_queue"' in src and '_ret = return_to(q); _return_ok = _ret != "retain"' in src
+assert 'return "retry_queue"' in src and '_ret = return_to(q); _return_ok = _ret not in ("retain", "defer_prize")' in src
 print("queued target after earlier non-target batch ok (2026-12-15 16:32 sample)")
 
 
@@ -457,7 +463,7 @@ print("diamond fee pool exclusion + fen-miao countdown ok (2026-12-15 21:10 samp
 
 # --- 刷视频回列表异常不崩溃 + 高芋芋别名(2026-12-15 21:57手机掉线502崩溃/21:36别名缺口) ---
 assert ns["room_key"]("高眭眭·...") == "高芋芋"
-assert "rk == room_key(f) for f in CFG.get(\"focus_rooms\"" in src  # 重点房精确归一匹配
+assert "focus_rooms" not in src  # 2026-12-21取消名单分档
 assert "刷完回列表异常" in src and "_browsed = browse_one()" in src
 assert "time.sleep(dwell)" in src and "save_last_browse_at()" in src
 print("browse crash guard + gaoyuyu alias ok (2026-12-15 21:57 sample)")
@@ -473,11 +479,9 @@ assert 'ok_bridge = isinstance(h, dict) and "ok" in h' in _wd_src
 assert "attempt=heal_attempt_for(heals)" in _wd_src and "min(fails // 2, 2)" not in _wd_src
 print("channel heal attempt2 reachable + bridge alive probe ok (2026-12-15 22:36 sample)")
 
-# --- 三人房只读到一个图标误开红包页后换槽位 + panelfail清查房间隔(2026-12-17 01:06陈伯) ---
+# --- 陈泽/陈伯/旭旭宝宝只读到一个图标误开红包页后换槽位(2026-12-17 01:06陈伯) ---
 assert "for c in ((144, 235), (229, 235), (59, 235)):" in src
-assert 'if r == "panelfail" and is_focus(name):' in src
-assert "visited_at.pop(room_key(name), None)" in src
-print("redpacket slot fallback + panelfail re-enter ok (2026-12-17 01:06 sample)")
+print("redpacket slot fallback ok (2026-12-17 01:06 sample)")
 
 # 空列表不绕过三人翻屏(2026-12-17心跳: 空分支须先查trio_scan_due再continue)
 assert "空列表翻屏找三人异常" in src and src.index("空列表翻屏找三人异常") < src.index("正在直播列表为空")
