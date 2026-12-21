@@ -7,6 +7,10 @@ config-patch: 锁内读最新只patch指定键, 原子替换+读回, 不覆盖�
 用法: python maint.py pause [--budget 600] [--force] | resume [--task-id X] | status
       python maint.py config-patch '{"focus_rooms":[...]}'
 """
+if __name__ == "__main__":
+    from config_check import preflight
+    preflight(__file__)
+
 import json, os, subprocess, sys, time, datetime, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -74,7 +78,18 @@ def log_mtime():
     except Exception:
         return 0
 
+def controller_available():
+    # Task orchestration only. Never seize a device or kill a lock holder.
+    from device_lock import read_lock, _acquire_gate, LOCK_PATH
+    with _acquire_gate(LOCK_PATH) as entered:
+        if not entered:
+            return False
+        lock = read_lock(LOCK_PATH)
+        return lock is None or (not lock.get("_invalid") and lock.get("owner") == "runner")
+
+
 def pause(budget_s=600, force=False):
+    if not controller_available(): return 2
     status = _read_json(os.path.join(STATE, "status-now.json"), {})
     pj = _read_json(os.path.join(STATE, "possibly_joined.json"), {})
     if pj.get("state") == "unknown" or pj.get("draw_epoch", 0) > time.time():
@@ -108,6 +123,7 @@ def pause(budget_s=600, force=False):
     return 0 if not alive else 3
 
 def resume(task_id=None):
+    if not controller_available(): return 2
     stop_path = os.path.join(STATE, "stop")
     meta = _read_json(stop_path, None)
     if meta and task_id and meta.get("task_id") not in (None, task_id):
@@ -130,8 +146,9 @@ def resume(task_id=None):
 
 def config_patch(patch):
     path = os.path.join(HERE, "config.json")
-    cur = _read_json(path, {})
-    merged = merge_config_patch(cur, patch)
+    from config_check import validate
+    cur = validate(_read_json(path), ROOT)
+    merged = validate(merge_config_patch(cur, patch), ROOT, cur)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(merged, f, ensure_ascii=False, indent=1)

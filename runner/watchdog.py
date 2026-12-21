@@ -12,6 +12,10 @@ Auto-handle fails 2x consecutively -> escalation file + alert for user report.
 Every incident: alerts-YYYYMMDD.jsonl {found_ts, kind, level, actions, verify, escalate}
 Never tap pay/confirm-payment. Never interrupt guarding （守房等开奖）.
 """
+if __name__ == "__main__":
+    from config_check import preflight
+    preflight(__file__)
+
 import json, time, os, subprocess, urllib.request, re, datetime, hashlib
 import uuid
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); LOG_DIR = os.path.join(ROOT, "logs"); RUNNER_DIR = os.path.join(ROOT, "runner")
@@ -24,9 +28,10 @@ PKG = "com.ss.android.ugc.aweme"
 VERSION = "shared-v1-20261219"
 import sys as _sys; _sys.path.insert(0, RUNNER_DIR)
 try:
-    from device_lock import DeviceLock, read_lock, guard_block, pid_alive
+    from device_lock import DeviceLock, read_lock, guard_block, pid_alive, LockLost
 except Exception:
     DeviceLock = None
+    class LockLost(BaseException): pass
 try:
     import display_profile
 except Exception:
@@ -107,11 +112,52 @@ def alert(kind, level, found_ts, actions, verify, escalate=False):
         with open(os.path.join(STATE_DIR, "escalation.json"), "w", encoding="utf-8") as f:
             json.dump(row, f, ensure_ascii=False)
     return row
+from config_check import validate
+_profile = None
+_current = None
+
+
+_last_fault = None
+
+def refresh_profile():
+    global _profile, _last_fault
+    try:
+        with open(os.path.join(RUNNER_DIR, "config.json"), encoding="utf-8-sig") as f:
+            _profile = validate(json.load(f), ROOT, _profile)
+    except Exception as exc:
+        kind = type(exc).__name__
+        if _last_fault != kind:
+            alert("CONFIG_LOAD_FAILED", 4, iso(), [], kind)
+            _last_fault = kind
+    else:
+        _last_fault = None
+    return _profile is not None
+
+
 def cfg():
-    c = {"device": "", "bridge": ""}
-    try: c.update(json.load(open(os.path.join(RUNNER_DIR, "config.json"), encoding="utf-8-sig")))
-    except Exception: pass
-    return c
+    if _profile is None and not refresh_profile():
+        raise ValueError("CONFIG_LOAD_FAILED")
+    return _profile
+
+
+def lock_fault():
+    lock = read_lock() if DeviceLock else {"_invalid":"device_lock unavailable"}
+    if lock and lock.get("_invalid"):
+        alert("LOCK_UNREADABLE", 4, iso(), [], lock["_invalid"])
+        return True
+    return False
+
+
+def _write(fn, *args, **kwargs):
+    if _current is None or _current.heartbeat() is False:
+        raise LockLost("maintenance ownership lost")
+    return _current.perform(fn, *args, **kwargs)
+
+
+def _display_run(*args, **kwargs):
+    return _write(display_profile._default_run, *args, **kwargs)
+
+
 def token():
     try:
         s = open(cfg().get("bridge_token_script") or os.path.join(ROOT, "bridge", "start-bridge.ps1"), encoding="utf-8", errors="ignore").read()
@@ -119,6 +165,12 @@ def token():
         return m.group(1) if m else ""
     except Exception: return ""
 def req(path, data=None, timeout=40):
+    if data is not None:
+        return _write(_request, path, data, timeout)
+    return _request(path, data, timeout)
+
+
+def _request(path, data, timeout):
     r = urllib.request.Request(cfg()["bridge"] + path,
         data=json.dumps(data).encode() if data else None,
         headers={"X-Token": token(), "Content-Type": "application/json"})
@@ -132,7 +184,7 @@ def req_safe(path, data=None, timeout=40):
         return {"ok": False, "err": str(e)}
 def adb(*args, timeout=15):
     try:
-        r = subprocess.run(["adb", "-s", cfg()["device"]] + list(args), capture_output=True, timeout=timeout)
+        r = _write(subprocess.run, ["adb", "-s", cfg()["device"]] + list(args), capture_output=True, timeout=timeout)
         return (r.stdout + r.stderr).decode(errors="ignore").strip()
     except Exception as e: return f"err:{e}"
 def probe():
@@ -168,7 +220,7 @@ def heal_channel(ok_adb, ok_bridge, attempt):
             # 本机; 无其他在线设备才允许kill/start
             _others = []
             try:
-                _r = subprocess.run(["adb", "devices"], capture_output=True, timeout=10)
+                _r = _write(subprocess.run, ["adb", "devices"], capture_output=True, timeout=10)
                 for _ln in _r.stdout.decode(errors="ignore").splitlines()[1:]:
                     _parts = _ln.split()
                     if len(_parts) >= 2 and _parts[1] == "device" and _parts[0] != cfg()["device"]:
@@ -178,17 +230,17 @@ def heal_channel(ok_adb, ok_bridge, attempt):
             if _others:
                 actions.append(f"skip kill-server other_device_online={_others}")
             else:
-                subprocess.run(["adb", "kill-server"], capture_output=True, timeout=15)
-                subprocess.run(["adb", "start-server"], capture_output=True, timeout=15)
+                _write(subprocess.run, ["adb", "kill-server"], capture_output=True, timeout=15)
+                _write(subprocess.run, ["adb", "start-server"], capture_output=True, timeout=15)
                 actions.append("adb kill/start-server")
         try:
-            subprocess.run(["adb", "disconnect", cfg()["device"]], capture_output=True, timeout=15)
-            r = subprocess.run(["adb", "connect", cfg()["device"]], capture_output=True, timeout=15)
+            _write(subprocess.run, ["adb", "disconnect", cfg()["device"]], capture_output=True, timeout=15)
+            r = _write(subprocess.run, ["adb", "connect", cfg()["device"]], capture_output=True, timeout=15)
             actions.append("adb reconnect: " + (r.stdout + r.stderr).decode(errors="ignore").strip()[:120])
         except Exception as e:
             actions.append(f"adb reconnect err:{e}")
     if not ok_bridge:
-        r = subprocess.run(["schtasks", "/run", "/tn", cfg().get("bridge_task", "FudaiBridge")], capture_output=True, timeout=20)
+        r = _write(subprocess.run, ["schtasks", "/run", "/tn", cfg().get("bridge_task", "FudaiBridge")], capture_output=True, timeout=20)
         actions.append("FudaiBridge task run")
         time.sleep(5)
     a, b, _ = probe()
@@ -210,14 +262,14 @@ def quiet_reconnect(ok_adb, ok_bridge):
     actions = []
     if not ok_adb:
         try:
-            subprocess.run(["adb", "disconnect", cfg()["device"]], capture_output=True, timeout=15)
-            r = subprocess.run(["adb", "connect", cfg()["device"]], capture_output=True, timeout=15)
+            _write(subprocess.run, ["adb", "disconnect", cfg()["device"]], capture_output=True, timeout=15)
+            r = _write(subprocess.run, ["adb", "connect", cfg()["device"]], capture_output=True, timeout=15)
             actions.append("adb reconnect: " + (r.stdout + r.stderr).decode(errors="ignore").strip()[:120])
         except Exception as e:
             actions.append(f"adb reconnect err:{e}")
     if not ok_bridge:
         try:
-            subprocess.run(["schtasks", "/run", "/tn", cfg().get("bridge_task", "FudaiBridge")], capture_output=True, timeout=20)
+            _write(subprocess.run, ["schtasks", "/run", "/tn", cfg().get("bridge_task", "FudaiBridge")], capture_output=True, timeout=20)
             actions.append("bridge task run")
         except Exception as e:
             actions.append(f"bridge task err:{e}")
@@ -278,7 +330,7 @@ def adb_device_ok():
     if display_profile is None:
         clog("xiaomi_gate", "display_profile模块缺失不启动"); return False
     try:
-        subprocess.run([r"C:\platform-tools\adb.exe","connect",cfg()["device"]],capture_output=True,timeout=10)
+        _with_maintenance_lock(_write, subprocess.run, [r"C:\platform-tools\adb.exe","connect",cfg()["device"]],capture_output=True,timeout=10)
     except Exception:
         pass
     ok, reason, _adb_ok = display_profile.gate_check(cfg()["device"])
@@ -321,23 +373,12 @@ def maybe_restore_original():
     def _restore():
         done, data = display_profile.apply_display_profile(
             cfg()["device"], "original", f"watchdog兜底 {why}", STATE_DIR,
-            log=clog, attempts=1)
+            log=clog, attempts=1, run=_display_run)
         clog("display_profile",
              f"watchdog恢复原版{'已读回核对' if done else '未成待重试'} reason={why} "
              f"readback={data.get('readback')} error={data.get('error')}")
         return done
-    if DeviceLock is not None:
-        lk2 = DeviceLock("watchdog", maintenance=True)
-        got, why_not = lk2.acquire(wait_s=0)
-        if not got:
-            clog("display_profile", f"恢复原版等设备锁({why_not}), 下一轮巡检重试 reason={why}")
-            return
-        try:
-            _restore()
-        finally:
-            lk2.release()
-    else:
-        _restore()
+    _with_maintenance_lock(_restore)
 
 def resume_task(actions):
     """返回True=已拉起程序; False=四条件不满足/整理阶段正常不启动(不是故障)。"""
@@ -438,19 +479,31 @@ def handle_log_stale(found, act_age, brw_age):
     alert("log_stale", 3, found, actions, f"log_advancing={ok}", escalate=note_result("log_stale", ok))
     return ok
 _last_sig = None; _sig_since = 0; _pending_after_guard = None
-def _with_maintenance_lock(fn, *args):
-    """操作手机前拿维护锁: 守房/临近开奖不抢, 拿不到只记录不碰手机。"""
+def _with_maintenance_lock(fn, *args, **kwargs):
+    global _current
     if DeviceLock is None:
-        return fn(*args)
+        return False
+    if _current is not None:
+        return fn(*args, **kwargs)
     lk = DeviceLock("watchdog", maintenance=True)
     ok, reason = lk.acquire(wait_s=0)
     if not ok:
-        clog("maintenance_lock_denied", reason); return False
+        clog("maintenance_lock_denied", reason)
+        return False
+    _current = lk
     try:
-        return fn(*args)
-    finally:
-        lk.release()
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _current = None
+            lk.release()
+    except LockLost:
+        alert("DEVICE_LOCK_LOST", 4, iso(), [], "maintenance stopped")
+        return False
+
+
 def maintenance_lock_active(lk, now=None):
+    if lk and lk.get("_invalid"): return True
     """维护/查通知等他人持锁且心跳新鲜(或未过维护期限): runner拉起也拿不到锁。
     2026-12-15 14:54-15:01 qier-stderr维护持锁期间看门狗反复resume
     FudaiRunner空转失败并误报no_maintenance_lock; 应等锁释放后下一轮巡检再拉起。
@@ -756,6 +809,9 @@ if __name__ == "__main__":
     last = None; fails = 0; heals = 0; last_review = 0
     clog("watchdog_start", f"pid={os.getpid()} {VERSION} graded L1payment L2stuck L3logstale L4channel L5guard-record review=60s")
     while True:
+        if not refresh_profile() or lock_fault():
+            time.sleep(30)
+            continue
         try:
             maybe_restore_original()
         except Exception as e:
@@ -796,18 +852,18 @@ if __name__ == "__main__":
                 fails = 0
             elif fails >= 2 and not _drawing and cfg().get("four_conditions"):
                 # 没在抽=正常归还/等四条件, 安静重连等插电, 不告警不kill-server
-                try: quiet_reconnect(ok_adb, ok_bridge)
+                try: _with_maintenance_lock(quiet_reconnect, ok_adb, ok_bridge)
                 except Exception as e: clog("quiet_reconnect_err", str(e))
                 fails = 0; last = None
             elif fails >= 2 and not ok_adb and incident.get("refused"):
                 # 已确认端口拒绝，避免重启公共服务；仍定期重连以发现插线恢复。
                 try:
-                    if retry_due(incident): quiet_reconnect(False, ok_bridge)
+                    if retry_due(incident): _with_maintenance_lock(quiet_reconnect, False, ok_bridge)
                 except Exception as e: clog("outage_retry_err", str(e))
                 fails = 0
             elif fails >= 2:
                 heals += 1
-                try: heal_channel(ok_adb, ok_bridge, attempt=heal_attempt_for(heals))
+                try: _with_maintenance_lock(heal_channel, ok_adb, ok_bridge, attempt=heal_attempt_for(heals))
                 except Exception as e: clog("heal_err", str(e))
                 fails = 0; last = None
         time.sleep(30)

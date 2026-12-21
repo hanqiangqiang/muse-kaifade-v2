@@ -65,4 +65,26 @@ assert coord.pick_divided(rk, qs, p, now)["room"] == "国岳"  # 对方已守, �
 p = peer(); p["claims"] = [{"room": "国岳", "draw": now + 102, "ts": now}]
 assert coord.pick_divided(rk, qs, p, now)["room"] == "数字管理"  # 对方已认领国岳
 assert coord.pick_divided(rk, qs[:1], peer(guard={"room": "数字管理", "draw_epoch": now + 100}), now) is None  # Codex二轮: 对方已守不重复返房, 巡别的房(双守只在已进房decide路径)
+# 2026-12-21 iPhone>MacBook>其他: 我MacBook撞对方未认领iPhone差120 -> 让位去接iPhone
+p = peer(queue=[{"room": "四火", "prize": "iPhone17", "draw": now + 240}])
+a, _, q = coord.decide(rk, "罗拉密码", "MacBook Pro", now + 120, [], p, now)
+assert a == "yield_peer_iphone" and q["room"] == "四火", (a, q)
+# 我MacBook, 对方iPhone差480 -> 不让位, 先抽MacBook
+p = peer(queue=[{"room": "四火", "prize": "iPhone17", "draw": now + 600}])
+a, _, _ = coord.decide(rk, "罗拉密码", "MacBook Pro", now + 120, [], p, now)
+assert a == "join", a
+# 我iPhone撞对方MacBook -> 不让位
+p = peer(queue=[{"room": "罗拉密码", "prize": "MacBook Pro", "draw": now + 240}])
+a, _, _ = coord.decide(rk, "四火", "iPhone17", now + 120, [], p, now)
+assert a == "join", a
+# 用户点名MacBook轮撞对方iPhone -> 不让位(用户提醒最高)
+p = peer(queue=[{"room": "四火", "prize": "iPhone17", "draw": now + 240}])
+a, _, _ = coord.decide(rk, "罗拉密码", "MacBook Pro", now + 120, [], p, now, user_round=True)
+assert a == "join", a
+# pick_divided: MacBook早iPhone120选iPhone; 早480先MacBook; 边界179/180/181
+for _d, _want in ((120, "彩虹夫妇"), (480, "罗拉密码"), (179, "彩虹夫妇"), (180, "罗拉密码"), (181, "罗拉密码")):
+    _qs = [{"room": "罗拉密码", "prize": "MacBook Pro", "draw": now + 100},
+           {"room": "彩虹夫妇", "prize": "iPhone17", "draw": now + 100 + _d}]
+    assert coord.pick_divided(rk, _qs, peer(), now, lead=300)["room"] == _want, _d
+assert coord._prio("iPhone17") == 0 and coord._prio("MacBook Pro") == 1 and coord._prio("红米14C") == 2
 print("coord tests all pass")
