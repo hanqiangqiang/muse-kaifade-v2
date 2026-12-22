@@ -25,10 +25,14 @@ DEVICES = [("华为", r"C:\fudai\runner", r"C:\fudai\state\stop", r"C:\fudai\sta
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 CODE_VER_RE = re.compile(r"[0-9a-f]{8}")
 
-def run(cmd, cwd=None):
+def run(cmd, cwd=None, timeout=60):
     try:
-        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=60)
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
         return r.returncode, r.stdout or "", bool(r.stderr and r.stderr.strip())
+    except subprocess.TimeoutExpired as e:
+        out = e.output or ""
+        if isinstance(out, bytes): out = out.decode("utf-8", "replace")
+        return -1, out, True
     except Exception:
         return -1, "", True
 def _proto_line(out):
@@ -44,15 +48,19 @@ def _fmt_secs(x):
     return s if s else "0"
 
 # --- 独立发现项: 每项可同时有异常与未知, 不提前return遮蔽 ---
-def classify_git(head_rc, head, status_rc, dirty_count, remote_sha, status_complete=True):
-    """返回发现项列表[(类别,说明)]。dirty_count=None表示status没查到。"""
+def classify_git(head_rc, head, status_rc, dirty_count, remote_sha, status_complete=True,
+                 head_stderr=False, remote_stderr=False):
+    """返回发现项列表[(类别,说明)]。dirty_count=None表示status没查到。
+    三条命令独立容错: 一条失败/带错误流只让该项未知, 不丢其他已证发现。"""
     out = []
-    head_ok = head_rc == 0 and isinstance(head, str) and bool(SHA_RE.fullmatch(head))
-    if not head_ok: out.append(("未知", "HEAD查询失败或提交号格式不合法"))
+    head_ok = head_rc == 0 and not head_stderr and isinstance(head, str) and bool(SHA_RE.fullmatch(head))
+    if not head_ok: out.append(("未知", "HEAD查询失败/带错误流或提交号格式不合法"))
     if dirty_count:
         out.append(("异常", f"有{dirty_count}个未提交文件（已确认部分）"))
     if status_rc != 0 or dirty_count is None or not status_complete:
         out.append(("未知", "git status查询不完整，工作区是否还有其他改动未知"))
+    if remote_stderr:
+        out.append(("未知", "远端查询带错误流，远端一致性未知"))
     if remote_sha is None or not (isinstance(remote_sha, str) and SHA_RE.fullmatch(remote_sha)):
         out.append(("未知", "远端未核对或远端提交号格式不合法，不能判一致"))
     elif head_ok and head != remote_sha:
@@ -137,14 +145,18 @@ def _valid_creation(v):
     except Exception: return False
     return True
 def _creation_instant(v):
-    """同一时刻统一表示(UTC微秒), 等价写法同key; 无效None。"""
+    """同一时刻统一表示(UTC 100ns ticks, 保留7位小数精度), 等价写法同key; 无效None。"""
     if not _valid_creation(v): return None
     body = v[:-1] + "+00:00" if v.endswith("Z") else v
+    extra = 0
     if "." in body:
         head, rest = body.split(".", 1)
         frac, off = rest[:-6], rest[-6:]
+        if len(frac) == 7: extra = int(frac[6])
         body = head + "." + (frac + "000000")[:6] + off
-    try: return datetime.fromisoformat(body).astimezone(timezone.utc)
+    try:
+        dt = datetime.fromisoformat(body).astimezone(timezone.utc)
+        return int(dt.timestamp()) * 10_000_000 + dt.microsecond * 10 + extra
     except Exception: return None
 def safe_creation(v):
     return v if _valid_creation(v) else "INVALID_CREATION_TIME"
@@ -169,6 +181,15 @@ def validate_record(rec):
     return reasons
 
 _CONTROL_KEYS = ("_begin", "_end", "_malformed")
+class _DupKey(Exception): pass
+def _loads_strict(text):
+    def hook(pairs):
+        obj = {}
+        for k, v in pairs:
+            if k in obj: raise _DupKey(k)
+            obj[k] = v
+        return obj
+    return json.loads(text, object_pairs_hook=hook)
 def parse_proc_output(out):
     """严格状态机: begin -> 记录* -> end(count) -> EOF。外部控制键/坏标记只生成
     固定原因码INVALID_PROCESS_ENVELOPE, 原值永不进入输出。完整记录独立保留。"""
@@ -176,7 +197,9 @@ def parse_proc_output(out):
     if not text.strip(): return [], ["PROCESS_QUERY_EMPTY_UNPROVEN"]
     stripped = text.strip()
     if stripped.startswith("["):
-        try: data = json.loads(stripped)
+        try: data = _loads_strict(stripped)
+        except _DupKey:
+            return [], ["INVALID_PROCESS_ENVELOPE"]
         except Exception:
             records, rest = _recover_array_prefix(stripped)
             return records, ["PROCESS_QUERY_TRUNCATED"]
@@ -187,7 +210,11 @@ def parse_proc_output(out):
     for raw in text.splitlines():
         line = raw.strip()
         if not line: continue
-        try: obj = json.loads(line)
+        try: obj = _loads_strict(line)
+        except _DupKey:
+            records.append({"_malformed": "INVALID_PROCESS_ENVELOPE"}); reasons.append("INVALID_PROCESS_ENVELOPE")
+            if state == "after_end": reasons.append("INVALID_PROCESS_ENVELOPE")
+            continue
         except Exception:
             records.append({"_malformed": "RECORD_JSON_INVALID"}); reasons.append("RECORD_JSON_INVALID")
             if state == "after_end": reasons.append("INVALID_PROCESS_ENVELOPE")
@@ -210,12 +237,14 @@ def parse_proc_output(out):
     if not records: reasons.append("PROCESS_QUERY_EMPTY_UNPROVEN")
     return records, sorted(set(reasons))
 def _is_envelope_bad(obj):
-    return not isinstance(obj, dict) or any(k in obj for k in _CONTROL_KEYS)
+    # 记录键必须恰好六字段: 混入count/_begin等控制键或缺字段整条不作证据
+    return not isinstance(obj, dict) or set(obj) != set(PROC_FIELDS)
 def _envelope(obj):
     return {"_malformed": "INVALID_PROCESS_ENVELOPE"} if _is_envelope_bad(obj) else obj
 
 def _recover_array_prefix(text):
-    records, dec, i = [], json.JSONDecoder(), 1
+    records, i = [], 1
+    dec = json.JSONDecoder(object_pairs_hook=lambda pairs: (_ for _ in ()).throw(_DupKey()) if len({k for k, _ in pairs}) != len(pairs) else dict(pairs))
     while i < len(text):
         while i < len(text) and text[i] in " \t\r\n,": i += 1
         if i >= len(text) or text[i] == "]": break
@@ -253,16 +282,17 @@ def _is_query_self(rec, query_pid, parent_pid):
     return (rec.get("ProcessId") == query_pid and rec.get("ParentProcessId") == parent_pid
             and str(rec.get("Name", "")).lower() in ("powershell.exe", "powershell"))
 
-def proc_evidence(rc, stderr_present, records, reasons, self_count=0):
-    """证据完整性: 空/只查自己/坏字段/带错误都不完整。"""
+def proc_evidence(rc, stderr_present, records, reasons, self_count=0, other_instances=None):
+    """证据完整性: 空/只查自己(含重复自身)/坏字段/带错误都不完整。
+    按去重后非自身实例集合判断, 不做原始行数减法。"""
     rs = list(reasons)
     if rc != 0: rs.append("PROCESS_QUERY_RC_NONZERO")
     if stderr_present: rs.append("PROCESS_QUERY_STDERR")
-    if records and len(records) - self_count <= 0: rs.append("PROCESS_QUERY_EMPTY_UNPROVEN")
-    if not records and "PROCESS_QUERY_EMPTY_UNPROVEN" not in rs: rs.append("PROCESS_QUERY_EMPTY_UNPROVEN")
+    if other_instances is None: other_instances = max(0, len(records) - self_count)
+    if other_instances <= 0: rs.append("PROCESS_QUERY_EMPTY_UNPROVEN")
     rs = sorted(set(r for r in rs if isinstance(r, str) and re.fullmatch(r"[A-Z0-9_]+", r)))
     if rs: return False, "进程查询不完整（" + ",".join(rs) + "），已返回完整记录保留、完整性未知"
-    return True, f"进程查询完整，共{len(records) - self_count}个python/powershell进程（查询自身按启动记录排除）"
+    return True, f"进程查询完整，共{other_instances}个python/powershell进程（查询自身按启动记录排除）"
 
 # --- 命令行入口解析 ---
 def win_tokens(cmd):
@@ -373,42 +403,52 @@ ROLE_BY_BASE = {"runner.py": "runner", "launch_runner.py": "launcher", "watchdog
                 "bridge.py": "bridge", "board_server.py": "board", "board_preprocess.py": "board"}
 def classify_proc(rec, device_dirs):
     """逐进程分类: role=runner|py_launcher|launcher|watchdog|bridge|board|relevant|other|candidate_unknown。
-    entry_role为受控枚举, 不输出任意文件名。"""
+    runner/launcher只认登记目录下精确入口文件; 子目录同名/相对/UNC入口候选不明。
+    entry_role为受控枚举, 不输出任意文件名; entry_comps仅内部链条比对。"""
     if not _is_python(rec):
-        return {"role": "other", "device": None, "entry_role": "other"}
-    kind, entry, exe = parse_entry(rec.get("CommandLine") if isinstance(rec.get("CommandLine"), str) else "")
+        return {"role": "other", "device": None, "entry_role": "other", "entry_comps": None}
+    cmdline = rec.get("CommandLine") if isinstance(rec.get("CommandLine"), str) else ""
+    kind, entry, exe = parse_entry(cmdline)
     if kind in ("dynamic", "unknown"):
-        return {"role": "candidate_unknown", "device": None, "entry_role": "unknown"}
+        return {"role": "candidate_unknown", "device": None, "entry_role": "unknown", "entry_comps": None}
     if kind == "none":
-        return {"role": "other", "device": None, "entry_role": "other"}
+        return {"role": "other", "device": None, "entry_role": "other", "entry_comps": None}
     raw_base = entry.replace("/", "\\").rsplit("\\", 1)[-1]
-    # 支持范围: 精确名或末尾一个点(runner.py.已实测); 尾空格/点空格混合等特殊写法
-    # 可能指向登记脚本但无法确认 -> 候选不明, 绝不算零/无关
     stripped_base = raw_base.rstrip(". ").lower()
     if raw_base.lower() not in ROLE_BY_BASE and not (raw_base.endswith(".") and raw_base[:-1].lower() in ROLE_BY_BASE):
         if stripped_base in ROLE_BY_BASE or "runner" in stripped_base:
-            return {"role": "candidate_unknown", "device": None, "entry_role": "unknown"}
+            return {"role": "candidate_unknown", "device": None, "entry_role": "unknown", "entry_comps": None}
     base = raw_base.rstrip(".").lower()
     comps = _components(entry)
-    device = None
+    device, exact = None, False
     if comps:
         for dev, ddir in device_dirs:
             dcomps = _components(ddir)
-            if dcomps and comps[:len(dcomps)] == dcomps: device = dev; break
+            if dcomps and comps[:len(dcomps)] == dcomps:
+                device = dev
+                exact = comps == dcomps + [base]
+                break
     entry_role = ROLE_BY_BASE.get(base, "other")
-    if exe in ("py.exe", "py"):
-        if base == "runner.py" and device:
-            return {"role": "py_launcher", "device": device, "entry_role": entry_role}
-        if base == "runner.py":
-            return {"role": "candidate_unknown", "device": None, "entry_role": entry_role}
-        return {"role": entry_role if entry_role != "other" else "other", "device": device, "entry_role": entry_role}
-    if base == "runner.py":
-        if device: return {"role": "runner", "device": device, "entry_role": entry_role}
-        return {"role": "candidate_unknown", "device": None, "entry_role": entry_role}
+    out = {"role": "other", "device": device, "entry_role": entry_role, "entry_comps": comps}
+    if base in ("runner.py", "launch_runner.py"):
+        if not (device and exact):
+            out.update({"role": "candidate_unknown", "device": None, "entry_role": entry_role})
+            return out
+        if base == "launch_runner.py":
+            # launcher目标: 入口后第一个参数须为同台精确runner路径, 供链条比对
+            toks = win_tokens(cmdline)
+            target = None
+            for i, t in enumerate(toks):
+                if _components(t) == comps and i + 1 < len(toks):
+                    target = _components(toks[i + 1]); break
+            out.update({"role": "launcher", "target_comps": target})
+            return out
+        out["role"] = "py_launcher" if exe in ("py.exe", "py") else "runner"
+        return out
     if entry_role != "other":
-        return {"role": entry_role, "device": device, "entry_role": entry_role}
-    if device: return {"role": "relevant", "device": device, "entry_role": "other"}
-    return {"role": "other", "device": None, "entry_role": "other"}
+        out["role"] = entry_role; return out
+    if device: out.update({"role": "relevant", "entry_role": "other"}); return out
+    out.update({"device": None, "entry_role": "other"}); return out
 
 _REASON_WHITELIST = {"RECORD_NOT_OBJECT","RECORD_JSON_INVALID","INVALID_PROCESS_ENVELOPE",
   "INVALID_PID","INVALID_PARENT_PID","INVALID_NAME","INVALID_CREATION_TIME","INVALID_EXECUTABLE_PATH",
@@ -416,15 +456,24 @@ _REASON_WHITELIST = {"RECORD_NOT_OBJECT","RECORD_JSON_INVALID","INVALID_PROCESS_
   "VENV_CHAIN_UNPROVEN","LAUNCHER_CHILD_UNPROVEN"}
 def _safe_reason(r):
     return r if isinstance(r, str) and r in _REASON_WHITELIST else "INVALID_PROCESS_ENVELOPE"
-def _is_venv_exe(rec):
+def _venv_candidate(rec):
+    """路径子串只作候选线索, 不证明venv转发。"""
     exe = str(rec.get("ExecutablePath","")).replace("/","\\").lower()
-    return "\\scripts\\python" in exe or "\\venv\\" in exe or "\\.venv\\" in exe
+    return "venv" in exe or "\\scripts\\python" in exe
+def _venv_trusted(rec):
+    """可信venv外层: ...\\(venv|.venv)\\Scripts\\python(w).exe 精确结构。"""
+    comps = _components(rec.get("ExecutablePath") or "")
+    return bool(comps and len(comps) >= 4 and comps[-1] in ("python.exe", "pythonw.exe")
+                and comps[-2] == "scripts" and comps[-3] in ("venv", ".venv"))
 def analyze_procs(records, device_dirs, query_pid=None, parent_pid=None):
-    """两遍: 先按(PID,创建时间瞬间)分组判冲突(顺序无关, 不选第一条), 再分类计数。
-    冲突组身份未知不计数; 其他独立异常保留。每条记录一条安全摘要。"""
+    """发现项代数单调: 逐条校验(不hash未校验值) -> 同身份共同可证事实合并
+    (合法+坏保留事实+未知; 合法互相矛盾该实例未知冲突) -> 启动链图可信边才合并。
+    坏记录/排列/重复不降级已证异常。每条记录一条安全摘要。
+    返回(counts, unknown, summaries, extra_reasons, self_count, other_instances)。"""
     counts = {dev: 0 for dev, _ in device_dirs}
     unknown = 0; summaries = [None]*len(records); extra_reasons = []; self_count = 0
-    entries = []  # (idx, rec, reasons)
+    other_instances = 0
+    entries = []
     for idx, rec in enumerate(records):
         summ = {"index": idx, "pid": None, "parent_pid": None, "name_cat": "other",
                 "creation": "INVALID_CREATION_TIME", "role": "candidate_unknown",
@@ -432,80 +481,115 @@ def analyze_procs(records, device_dirs, query_pid=None, parent_pid=None):
         summaries[idx] = summ
         if not isinstance(rec, dict) or "_malformed" in rec:
             summ["reasons"] = [_safe_reason(rec.get("_malformed")) if isinstance(rec, dict) else "RECORD_NOT_OBJECT"]
-            extra_reasons += summ["reasons"]; continue
+            extra_reasons += summ["reasons"]; other_instances += 1; continue
         reasons = validate_record(rec)
         pid, ppid = rec.get("ProcessId"), rec.get("ParentProcessId")
         summ.update({"pid": pid if type(pid) is int and 1 <= pid <= 0xFFFFFFFF else None,
                      "parent_pid": ppid if type(ppid) is int and 0 <= ppid <= 0xFFFFFFFF else None,
                      "name_cat": _name_cat(rec), "creation": safe_creation(rec.get("CreationDate"))})
         entries.append((idx, rec, reasons))
-    # 分组: 有效身份key; 无效创建时间不猜去重
     groups = {}
     for idx, rec, reasons in entries:
         instant = _creation_instant(rec.get("CreationDate"))
-        key = (rec.get("ProcessId"), instant) if instant and type(rec.get("ProcessId")) is int else ("row", idx)
+        pid = rec.get("ProcessId")
+        key = (pid, instant) if instant is not None and type(pid) is int and 1 <= pid <= 0xFFFFFFFF else ("row", idx)
         groups.setdefault(key, []).append((idx, rec, reasons))
-    classified = []
-    for key, group in groups.items():
-        fps = {(r.get("ParentProcessId"), str(r.get("Name","")).lower(),
-                r.get("ExecutablePath"), r.get("CommandLine")) for _, r, _ in group}
-        self_flags = [query_pid is not None and _is_query_self(r, query_pid, parent_pid) for _, r, _ in group]
-        if len(fps) > 1 or (any(self_flags) and not all(self_flags)):
-            for idx, rec, reasons in group:
-                summaries[idx]["reasons"] = sorted(set(reasons + ["PROCESS_IDENTITY_CONFLICT"]))
-                extra_reasons += summaries[idx]["reasons"]
-            unknown += 1
+    classified = []  # (idx, rec, classification) 每实例至多一条
+    for key in sorted(groups, key=lambda k: min(i for i, _, _ in groups[k])):
+        group = sorted(groups[key], key=lambda t: t[0])
+        valid = [(i, r) for i, r, rs in group if not rs]
+        bad = [(i, r, rs) for i, r, rs in group if rs]
+        # 合法记录的共同可证事实: 分类集合(只用已校验字段推导, 不hash原值)
+        facts = {}
+        for i, r in valid:
+            if query_pid is not None and _is_query_self(r, query_pid, parent_pid):
+                facts.setdefault(("query_self", None, "other"), []).append((i, r))
+            else:
+                c = classify_proc(r, device_dirs)
+                facts.setdefault((c["role"], c["device"], c["entry_role"]), []).append((i, r))
+        if len(facts) > 1:
+            # 合法证据互相矛盾: 该实例未知冲突, 不选第一条; 独立异常不受影响
+            for i, r, rs in group:
+                summaries[i]["reasons"] = sorted(set(rs + ["PROCESS_IDENTITY_CONFLICT"]))
+                extra_reasons += summaries[i]["reasons"]
+            unknown += 1; other_instances += 1
             continue
-        idx0, rec0, reasons0 = group[0]
-        for idx, rec, reasons in group[1:]:
-            summaries[idx].update({"role": "duplicate", "entry_role": "other", "duplicate_of": idx0,
-                                   "reasons": reasons})
-            if reasons: extra_reasons += reasons
-        if all(self_flags):
-            summaries[idx0].update({"role": "query_self", "entry_role": "other", "reasons": reasons0})
+        if not facts:
+            for i, r, rs in group:
+                summaries[i]["reasons"] = rs; extra_reasons += rs
+            other_instances += 1
+            continue
+        (role, device, entry_role), members = next(iter(facts.items()))
+        idx0, rec0 = members[0]
+        for i, r in members[1:]:
+            summaries[i].update({"role": "duplicate", "entry_role": "other", "duplicate_of": idx0})
+        for i, r, rs in bad:
+            # 坏记录只新增未知, 不抹掉合法事实
+            summaries[i].update({"role": "duplicate", "entry_role": "other", "duplicate_of": idx0,
+                                 "reasons": rs})
+            extra_reasons += rs
+        if role == "query_self":
+            summaries[idx0].update({"role": "query_self", "entry_role": "other"})
             self_count += 1
-            if reasons0: extra_reasons += reasons0
             continue
-        if reasons0:
-            summaries[idx0]["reasons"] = reasons0; extra_reasons += reasons0; continue
+        other_instances += 1
         c = classify_proc(rec0, device_dirs)
         summaries[idx0].update({"role": c["role"], "device": c["device"], "entry_role": c["entry_role"]})
         classified.append((idx0, rec0, c))
-    # 启动链: 子runner须设备/入口一致且创建时间>=父; venv外层有证据才合并
-    by_pid = {rec["ProcessId"]: (idx, rec, c) for idx, rec, c in classified}
-    merged_children = set()
+    # 启动链图: 父身份唯一且入口/设备/时间全对上才建可信边
+    by_pid = {}
+    for idx, rec, c in classified: by_pid.setdefault(rec["ProcessId"], []).append((idx, rec, c))
+    children = {}
     for idx, rec, c in classified:
-        if c["role"] != "runner": continue
-        parent = by_pid.get(rec["ParentProcessId"])
-        if not parent: continue
-        pidx, prec, pc = parent
-        same = pc.get("device") == c["device"] and pc.get("entry_role") == "runner"
-        t_ok = _creation_instant(rec["CreationDate"]) >= _creation_instant(prec["CreationDate"])
-        if same and t_ok and _is_venv_exe(prec) and not _is_venv_exe(rec):
-            merged_children.add(idx)
-            summaries[pidx]["role"] = "venv_launcher"
+        if c["role"] == "runner":
+            children.setdefault(rec["ParentProcessId"], []).append((idx, rec, c))
+    merged_parents = set()   # 不计数的启动器父进程
+    chain_unknown_parents = set()
     for idx, rec, c in classified:
-        if c["role"] == "runner" and idx not in merged_children:
+        kids = [(i2, r2, c2) for i2, r2, c2 in children.get(rec["ProcessId"], [])
+                if c2["device"] == c["device"] and c2["entry_comps"] == c["entry_comps"]
+                and _creation_instant(r2["CreationDate"]) >= _creation_instant(rec["CreationDate"])]
+        if c["role"] == "runner" and kids and len(by_pid.get(rec["ProcessId"], [])) != 1:
+            chain_unknown_parents.add(idx)  # 父PID多实例歧义: 不建边, 计数下界+未知
+        elif c["role"] == "runner" and kids:
+            if _venv_trusted(rec) and len(kids) == 1 and not _venv_candidate(kids[0][1]):
+                merged_parents.add(idx); summaries[idx]["role"] = "venv_launcher"
+            elif _venv_candidate(rec):
+                # 子串仅候选/多孩子: 孩子各自已证执行计数, 父可能另算一份 -> 未知
+                merged_parents.add(idx); summaries[idx]["role"] = "venv_launcher"
+                chain_unknown_parents.add(idx)
+            # 非venv父子runner: 两份都已证执行, 不合并
+        elif c["role"] == "runner" and _venv_candidate(rec) and not children.get(rec["ProcessId"]):
+            # 只看到venv外层: 可能转发子进程未查到, 不直接计一份
+            merged_parents.add(idx); summaries[idx]["role"] = "venv_launcher"
+            chain_unknown_parents.add(idx)
+    for idx in sorted(chain_unknown_parents):
+        unknown += 1; summaries[idx]["reasons"] += ["VENV_CHAIN_UNPROVEN"]
+        extra_reasons.append("VENV_CHAIN_UNPROVEN")
+    for idx, rec, c in classified:
+        if c["role"] == "runner" and idx not in merged_parents:
             counts[c["device"]] += 1
         elif c["role"] == "candidate_unknown":
             unknown += 1
-    # py/launcher链证明: 子runner同设备且创建时间>=父
-    def _child_proven(rec, device):
+    def _child_proven(rec, c):
+        # 子runner: 父号对应唯一父实例、设备与入口全对上、创建时间不早于父
+        if len(by_pid.get(rec["ProcessId"], [])) != 1: return False
+        want = c.get("target_comps") if c["role"] == "launcher" else c["entry_comps"]
+        if not want: return False
         for idx2, rec2, c2 in classified:
             if (c2["role"] == "runner" and rec2["ParentProcessId"] == rec["ProcessId"]
-                    and c2["device"] == device
+                    and c2["device"] == c["device"] and c2["entry_comps"] == want
                     and _creation_instant(rec2["CreationDate"]) >= _creation_instant(rec["CreationDate"])):
                 return True
         return False
     for idx, rec, c in classified:
-        if c["role"] == "py_launcher" and not _child_proven(rec, c["device"]):
+        if c["role"] == "py_launcher" and not _child_proven(rec, c):
             unknown += 1; summaries[idx]["reasons"] += ["PY_LAUNCHER_CHILD_UNPROVEN"]
             extra_reasons.append("PY_LAUNCHER_CHILD_UNPROVEN")
-        if c["role"] == "launcher" and c["device"] and not _child_proven(rec, c["device"]):
-            # launcher单独存在不证明runner没跑/在跑: 候选未知(不判零)
+        if c["role"] == "launcher" and not _child_proven(rec, c):
             unknown += 1; summaries[idx]["reasons"] += ["LAUNCHER_CHILD_UNPROVEN"]
             extra_reasons.append("LAUNCHER_CHILD_UNPROVEN")
-    return counts, unknown, summaries, sorted(set(extra_reasons)), self_count
+    return counts, unknown, summaries, sorted(set(extra_reasons)), self_count, other_instances
 
 def exit_code(summary):
     if summary.get("异常"): return 2
@@ -528,23 +612,26 @@ def render_md(result):
         md.append("")
     return "\n".join(md)
 
+_GIT_STATUS_CHARS = set(" MADRCU?!")
 def parse_git_status(out, rc, stderr_present):
-    """porcelain v1 -z: 返回(已知脏数或None, 完整bool)。完整记录保留, 残片不猜。"""
+    """porcelain v1 -z: 返回(已知脏数或None, 完整bool)。完整记录保留, 残片不猜;
+    状态码严格校验; 重命名/复制须两条路径齐全才算已确认改动。"""
     if not isinstance(out, str): return None, False
     if out == "":
         return (0, True) if rc == 0 and not stderr_present else (None, False)
-    parts = out.split("\0")
     complete = out.endswith("\0") and rc == 0 and not stderr_present
-    records = parts[:-1] if out.endswith("\0") else parts[:-1]
-    if not out.endswith("\0"): complete = False
+    records = out.split("\0")[:-1]
     dirty, i = 0, 0
     while i < len(records):
         r = records[i]
-        if len(r) < 4 or r[2] != " " or r[:2] == "  ":
+        if len(r) < 4 or r[2] != " " or r[:2] == "  " or r[0] not in _GIT_STATUS_CHARS \
+           or r[1] not in _GIT_STATUS_CHARS or not r[3:]:
             complete = False; i += 1; continue
-        dirty += 1
-        if r[0] in "RC" or r[1] in "RC": i += 1  # 重命名/复制多一条原路径
-        i += 1
+        if r[0] in "RC" or r[1] in "RC":
+            if i + 1 >= len(records) or not records[i + 1]:
+                complete = False; i += 1; continue
+            dirty += 1; i += 2; continue
+        dirty += 1; i += 1
     if rc != 0 or stderr_present: complete = False
     return (dirty if dirty or complete else None), complete
 
@@ -561,19 +648,28 @@ def main(argv=None, deps=None):
     run_fn = deps.get("run", run); collect_fn = deps.get("collect_procs", collect_procs)
     def add(cat, name, detail): items.append({"category": cat, "item": name, "detail": detail})
     for name, path, branch in git_dirs:
+        if not os.path.isdir(path): add("未知", name, "目录不存在"); continue
+        # 三条命令逐条独立容错: 一条抛错/带错不丢其他已证发现
         try:
-            if not os.path.isdir(path): add("未知", name, "目录不存在"); continue
-            rc, head_out, _ = run_fn(["git", "-C", path, "rev-parse", "HEAD"])
+            rc, head_out, head_err = run_fn(["git", "-C", path, "rev-parse", "HEAD"])
             head = _proto_line(head_out) if isinstance(head_out, str) else ""
+        except Exception:
+            rc, head, head_err = -1, "", True
+        try:
             rc2, status_out, status_err = run_fn(["git", "-C", path, "status", "--porcelain=v1", "-z"])
             dirty, status_complete = parse_git_status(status_out, rc2, status_err)
-            rc3, remote_out, _ = run_fn(["git", "-C", path, "ls-remote", "origin", f"refs/heads/{branch}"])
-            remote_line = _proto_line(remote_out) if isinstance(remote_out, str) else ""
-            remote_sha = remote_line.split("\t")[0].split(" ")[0] if rc3 == 0 and remote_line else None
-            for cat, detail in classify_git(rc, head, rc2, dirty, remote_sha, status_complete):
-                add(cat, name, detail + f" 分支={branch}")
         except Exception:
-            add("未知", name, "CHECK_FAILED 固定原因码，原始异常不输出")
+            rc2, dirty, status_complete = -1, None, False
+        try:
+            rc3, remote_out, remote_err = run_fn(["git", "-C", path, "ls-remote", "origin", f"refs/heads/{branch}"])
+            remote_line = _proto_line(remote_out) if isinstance(remote_out, str) else ""
+            parts = remote_line.split("\t")
+            remote_sha = parts[0] if rc3 == 0 and len(parts) == 2 and parts[1] == f"refs/heads/{branch}" else None
+        except Exception:
+            remote_sha, remote_err = None, True
+        for cat, detail in classify_git(rc, head, rc2, dirty, remote_sha, status_complete,
+                                        head_stderr=head_err, remote_stderr=remote_err):
+            add(cat, name, detail + f" 分支={branch}")
     for fn in CORE_FILES:
         try:
             hh, xh = sha(os.path.join(devices[0][1], fn)), sha(os.path.join(devices[1][1], fn))
@@ -597,15 +693,15 @@ def main(argv=None, deps=None):
         rc, stderr_present, records, reasons, query_pid = -1, True, [], ["PROCESS_QUERY_START_FAILED"], None
     device_dirs = [(d[0], d[1]) for d in devices]
     try:
-        runner_counts, unknown_runners, summaries, extra_reasons, self_count = \
+        runner_counts, unknown_runners, summaries, extra_reasons, self_count, other_instances = \
             analyze_procs(records, device_dirs, query_pid, os.getpid())
     except Exception:
         runner_counts = {d[0]: 0 for d in devices}; unknown_runners = 1
-        summaries, extra_reasons, self_count = [], ["INVALID_PROCESS_ENVELOPE"], 0
+        summaries, extra_reasons, self_count, other_instances = [], ["INVALID_PROCESS_ENVELOPE"], 0, 0
     incomplete = sorted(set([r for r in (reasons + extra_reasons) if isinstance(r, str) and re.fullmatch(r"[A-Z0-9_]+", r)]
                             + (["PROCESS_QUERY_RC_NONZERO"] if rc != 0 else [])
                             + (["PROCESS_QUERY_STDERR"] if stderr_present else [])))
-    evidence_complete, evidence_detail = proc_evidence(rc, stderr_present, records, incomplete, self_count)
+    evidence_complete, evidence_detail = proc_evidence(rc, stderr_present, records, incomplete, self_count, other_instances)
     if not evidence_complete and not incomplete: incomplete = ["PROCESS_QUERY_EMPTY_UNPROVEN"]
     add("正常" if evidence_complete else "未知", "在跑进程", evidence_detail)
     for dev, rdir, stop_path, status_path in devices:
