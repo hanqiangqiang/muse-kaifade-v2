@@ -59,7 +59,7 @@ def classify_status(stop_kind, age_seconds, code_ver, disk_ver, runner_count, un
     if code_ver is None or disk_ver is None: return "未知", "code_ver或磁盘版本读不到"
     if runner_count is None: return "未知", "进程查询失败，执行器跑没跑未知，旧状态不判计划内"
     if age_seconds is None: return "未知", "状态时间读不清（无法解析），不判正常/计划内"
-    if age_seconds < -60: return "未知", f"状态时间比现在快{int(-age_seconds)}秒，时间不可信"
+    if age_seconds < -5: return "未知", f"状态时间比现在快{int(-age_seconds)}秒，时间不可信（同机时钟容差5秒）"
     if unknown_runners > 0: return "未知", f"有{unknown_runners}个runner.py归属不明，旧状态不判计划内"
     if not evidence_complete: return "未知", "进程查询不完整，旧状态不判计划内"
     mismatch = code_ver != disk_ver
@@ -79,16 +79,11 @@ def _proc_cmd(line):
     parts = line.split("|", 3)
     return parts[3] if len(parts) >= 4 else line
 
+QUERY_MARKER = "fudai-reconcile-proc-query"
 def parse_procs(lines):
-    """只排除查询自身：powershell进程且命令行含Get-CimInstance Win32_Process。
-    执行器命令行带watchdog.py/Get-CimInstance等字样不排除；不按关键词宽过滤。"""
-    out = []
-    for l in lines:
-        low = l.lower()
-        if "powershell" in _proc_name(l) and "get-ciminstance" in low and "win32_process" in low: continue
-        if "reconcile.py" in low and not _is_runner(l): continue
-        out.append(l)
-    return out
+    """只排除查询自身：命令行带本次查询标记的那条。不按关键词宽过滤，
+    带watchdog.py/Get-CimInstance/reconcile.py字样的别的进程一律保留。"""
+    return [l for l in lines if QUERY_MARKER not in l]
 
 def proc_evidence(rc, err, procs):
     """进程证据是否完整。返回(完整?, 原因)。带错误/仅查询自身/命令行不可读都不完整。"""
@@ -100,30 +95,87 @@ def proc_evidence(rc, err, procs):
     return True, f"共{len(procs)}个相关进程（已排除查询自身）"
 
 def parse_ts_age(ts_raw, now):
-    """按时区算状态年龄秒数；无时区按北京时间。读不清返回None。"""
+    """按时区算状态年龄秒数；无时区按北京时间。读不清/非法时区返回None，不截断重试。"""
     if ts_raw is None: return None
     text = str(ts_raw).strip()
+    m = re.search(r"([+-])(\d{2}):(\d{2})$", text)
+    if m and (int(m.group(2)) > 14 or int(m.group(3)) >= 60): return None
     try:
         dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except Exception:
-        try: dt = datetime.strptime(text[:19], "%Y-%m-%d %H:%M:%S")
-        except Exception: return None
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}", text): return None
+        try: dt = datetime.strptime(text, "%Y-%m-%d %H:%M:%S")
+        except Exception:
+            try: dt = datetime.strptime(text, "%Y-%m-%dT%H:%M:%S")
+            except Exception: return None
     if dt.tzinfo is None: dt = dt.replace(tzinfo=CST)
     return (now - dt).total_seconds()
 
 def _norm(path_text):
     return path_text.lower().replace("/", "\\").replace("\\\\", "\\")
 
+def _tokens(cmd):
+    """Windows命令行分词：双引号内不拆，保留反斜杠。"""
+    out, cur, quoted = [], [], False
+    for ch in cmd:
+        if ch == '"': quoted = not quoted; continue
+        if ch in " \t" and not quoted:
+            if cur: out.append("".join(cur)); cur = []
+        else: cur.append(ch)
+    if cur: out.append("".join(cur))
+    return out
+
+def proc_script(line):
+    """该进程实际运行的脚本：进程名须为python，取命令行首个非选项参数。
+    参数里再带别的.py路径（如launch_runner.py的runner.py参数）不算该进程在跑它。
+    非python进程（如powershell读文件）返回None。"""
+    if "python" not in _proc_name(line): return None
+    toks = _tokens(_proc_cmd(line))
+    i = 1  # 跳过程序名
+    while i < len(toks):
+        t = toks[i]
+        if t in ("-c", "-m"): return None
+        if t in ("-X", "-W"): i += 2; continue
+        if t.startswith("-"): i += 1; continue
+        return _norm(t)
+    return None
+
+def _script_base(script):
+    return script.rsplit("\\", 1)[-1] if script else None
+
 def _is_runner(p):
-    return re.search(r"(?<![\w])runner\.py(?![\w])", _norm(p)) is not None
+    return _script_base(proc_script(p)) == "runner.py"
 
 def device_runner_count(procs, runner_dir):
     d = _norm(runner_dir)
-    return sum(1 for p in procs if _is_runner(p) and d in _norm(p))
+    n = 0
+    for p in procs:
+        script = proc_script(p)
+        if _script_base(script) != "runner.py": continue
+        sdir = script.rsplit("\\", 1)[0] if "\\" in script else ""
+        if sdir == d or sdir.startswith(d + "\\"): n += 1
+    return n
 
 def unknown_runner_count(procs, runner_dirs):
     dirs = [_norm(d) for d in runner_dirs]
-    return sum(1 for p in procs if _is_runner(p) and not any(d in _norm(p) for d in dirs))
+    n = 0
+    for p in procs:
+        script = proc_script(p)
+        if _script_base(script) != "runner.py": continue
+        sdir = script.rsplit("\\", 1)[0] if "\\" in script else ""
+        if not any(sdir == d or sdir.startswith(d + "\\") for d in dirs): n += 1
+    return n
+
+RELEVANT_SCRIPTS = {"runner.py", "launch_runner.py", "watchdog.py", "bridge.py", "board_server.py", "board_preprocess.py"}
+def relevant_procs(procs):
+    """相关进程逐条认：python且首个脚本在相关名单内，或命令行不可读的python（身份未知保留）。"""
+    return [l for l in procs if _script_base(proc_script(l)) in RELEVANT_SCRIPTS
+            or ("python" in _proc_name(l) and not _proc_cmd(l).strip())]
+
+def sanitize_line(line):
+    """证据留原始进程行前脱敏：口令类参数值与长十六进制串打码，路径保留。"""
+    line = re.sub(r"(?i)(token|password|passwd|secret|key)(\s*[:=]\s*|\s+)(\S+)", r"\1\2***", line)
+    return re.sub(r"\b[0-9a-fA-F]{32,}\b", "***", line)
 
 def exit_code(summary):
     if summary.get("异常"): return 2
@@ -166,11 +218,10 @@ def main():
     # 4. 进程（排除查询自身，逐台认执行器）
     rc, out, err = run(["powershell", "-NoProfile", "-Command",
         "Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'python|powershell' } "
-        "| ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.ProcessId, $_.Name, $_.CreationDate, $_.CommandLine }"])
-    procs_all = parse_procs([l for l in out.splitlines() if l.strip()]) if rc == 0 else []
+        "| ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.ProcessId, $_.Name, $_.CreationDate, $_.CommandLine } # " + QUERY_MARKER])
+    procs_all = parse_procs([l for l in out.splitlines() if l.strip()])  # rc非零也保留已返回记录，已识别冲突不得丢弃
     # 只留相关进程计数，但命令行不可读的python进程保留作证据不完整依据
-    procs = [l for l in procs_all if re.search(r"runner\.py|watchdog\.py|bridge\.py|board_server|board_preprocess", l.lower())
-             or ("python" in _proc_name(l) and not _proc_cmd(l).strip())]
+    procs = relevant_procs(procs_all)
     evidence_complete, evidence_detail = proc_evidence(rc, err, procs)
     add("正常" if evidence_complete else "未知", "在跑进程", evidence_detail)
     unknown_runners = unknown_runner_count(procs, [d[1] for d in DEVICES])
@@ -191,6 +242,9 @@ def main():
         except Exception as e: add("未知", f"{dev}状态", f"读不到: {e}")
     summary = {c: sum(1 for i in items if i["category"] == c) for c in ["正常", "异常", "未知", "计划内"]}
     result = {"generated_at": now.isoformat(timespec="seconds"), "summary": summary, "items": items,
+              "process_evidence": {"query_rc": rc, "query_stderr": sanitize_line(err)[:500],
+                                   "raw_lines_sanitized": [sanitize_line(l) for l in procs_all],
+                                   "relevant_lines_sanitized": [sanitize_line(l) for l in procs]},
               "note": "只读对账，只发现不自动修；未知不等于正常；计划内不当故障；异常退出码2/未知退出码3；整套加载版本未证明"}
     with open(args.out, "w", encoding="utf-8") as f: json.dump(result, f, ensure_ascii=False, indent=2)
     md = [f"# 对账结果 {result['generated_at']}", "", f"正常{summary['正常']} 异常{summary['异常']} 未知{summary['未知']} 计划内{summary['计划内']}", ""]
