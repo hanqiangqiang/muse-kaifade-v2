@@ -17,6 +17,7 @@ rules:
         huawei: not_implemented
         xiaomi: not_implemented
     verification: "隔离测试复现维护覆盖路径已修且用户停令原样保留"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: "Codex隔离测试已复现覆盖缺口"
     change: CHG-20261222-01
   - id: R-STOP-002
@@ -32,6 +33,7 @@ rules:
         huawei: not_implemented
         xiaomi: not_implemented
     verification: "三种停法各有离线测试+真停令样本"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: "当前双台为等Mac条件停令"
     change: CHG-20261222-01
   - id: R-PAY-001
@@ -47,6 +49,7 @@ rules:
         huawei: not_implemented
         xiaomi: not_implemented
     verification: "离线测试超额路径不付+真样本"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: "个别直播间仍有超1钻路径"
     change: CHG-20261222-01
   - id: R-PAY-002
@@ -62,6 +65,7 @@ rules:
         huawei: not_implemented
         xiaomi: not_implemented
     verification: "余额误判等离线用例全过"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: ""
     change: CHG-20261222-01
   - id: R-PAY-003
@@ -77,6 +81,7 @@ rules:
         huawei: not_implemented
         xiaomi: not_implemented
     verification: "离线测试+真样本"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: ""
     change: CHG-20261222-01
   - id: R-PAY-004
@@ -92,6 +97,7 @@ rules:
         huawei: not_implemented
         xiaomi: not_implemented
     verification: "真人收到演练一次"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: "告警送达未证明"
     change: CHG-20261222-01
   - id: R-VERIFY-001
@@ -107,6 +113,7 @@ rules:
         huawei: not_implemented
         xiaomi: not_implemented
     verification: "否定/残缺文字离线用例不误判"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: "未参与成功曾触发成功"
     change: CHG-20261222-01
   - id: R-VERIFY-002
@@ -122,6 +129,7 @@ rules:
         huawei: not_implemented
         xiaomi: not_implemented
     verification: "单项/否定离线用例不误判"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: "单个已达成曾可通过"
     change: CHG-20261222-01
   - id: R-VERIFY-003
@@ -137,6 +145,7 @@ rules:
         huawei: partial
         xiaomi: partial
     verification: "真样本核验记录"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: "守房已实现，判定口径待改"
     change: CHG-20261222-01
   - id: R-ENTER-001
@@ -152,6 +161,7 @@ rules:
         huawei: not_implemented
         xiaomi: not_implemented
     verification: "离线计时测试+真样本无超12秒新点击"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: "日志曾出现24.338秒"
     change: CHG-20261222-01
   - id: R-ENTER-002
@@ -167,6 +177,7 @@ rules:
         huawei: partial
         xiaomi: partial
     verification: "代码无身份拦截+真进房样本"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: "路线已改，残留拦截待清"
     change: CHG-20261222-01
   - id: R-GUARD-001
@@ -182,6 +193,7 @@ rules:
         huawei: partial
         xiaomi: partial
     verification: "真样本离开时间对账"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: "10秒已写入旧逻辑残留"
     change: CHG-20261222-01
   - id: R-GUARD-002
@@ -197,6 +209,7 @@ rules:
         huawei: not_implemented
         xiaomi: not_implemented
     verification: "真样本"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: ""
     change: CHG-20261222-01
   - id: R-GUARD-003
@@ -212,6 +225,7 @@ rules:
         huawei: partial
         xiaomi: partial
     verification: "代码搜索无橱窗路径"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: "程序本无入口，规矩残留待清"
     change: CHG-20261222-01
   - id: R-PATROL-001
@@ -227,6 +241,7 @@ rules:
         huawei: partial
         xiaomi: partial
     verification: "配置无分档+代码无特殊冷却"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: "等图标已统一，冷却残留"
     change: CHG-20261222-01
   - id: R-PATROL-002
@@ -242,6 +257,7 @@ rules:
         huawei: partial
         xiaomi: partial
     verification: "队列排序离线测试"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: ""
     change: CHG-20261222-01
   - id: R-COORD-001
@@ -257,6 +273,7 @@ rules:
         huawei: partial
         xiaomi: partial
     verification: "撞轮离线测试+真样本"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: "已部署一版，自然撞轮样本无"
     change: CHG-20261222-01
   - id: R-COORD-002
@@ -272,6 +289,7 @@ rules:
         huawei: partial
         xiaomi: partial
     verification: "边界离线测试已过+真样本"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: "小米未加载新版"
     change: CHG-20261222-01
   - id: R-COORD-003
@@ -287,6 +305,7 @@ rules:
         huawei: partial
         xiaomi: partial
     verification: "代码无旧45秒条件+真样本"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: "旧接手条件残留"
     change: CHG-20261222-01
   - id: R-REMIND-001
@@ -302,6 +321,7 @@ rules:
         huawei: partial
         xiaomi: partial
     verification: "并发追加不丢票测试+真提醒样本"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: "先清源后保存风险"
     change: CHG-20261222-01
   - id: R-REMIND-002
@@ -317,6 +337,7 @@ rules:
         huawei: not_implemented
         xiaomi: not_implemented
     verification: "离线测试+真样本"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: "提醒曾被补成iPhone"
     change: CHG-20261222-01
   - id: R-BOARD-001
@@ -332,8 +353,9 @@ rules:
         huawei: not_implemented
         xiaomi: not_applicable
     verification: "原始记录复算与看板一致"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: "历史未套事实验证"
-    change: CHG-20261222-01
+    change: CHG-20261222-02
   - id: R-XIAOMI-001
     title: "小米恢复用新版"
     requirement: "解除停令且连家里WiFi+插电后用新版启动读回确认加载；补关注17间；查待查16轮；开始抽告诉用户；少一条安静不管"
@@ -347,6 +369,7 @@ rules:
         huawei: not_applicable
         xiaomi: partial
     verification: "启动读回版本+头几轮实测"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: "看门已新版，执行器未加载"
     change: CHG-20261222-01
   - id: R-STANDBY-001
@@ -362,6 +385,7 @@ rules:
         huawei: partial
         xiaomi: partial
     verification: "整夜日志无误报拉起"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: "监控曾误报用户停令"
     change: CHG-20261222-01
   - id: R-OPERATOR-001
@@ -377,6 +401,7 @@ rules:
         huawei: not_implemented
         xiaomi: not_implemented
     verification: "入口清单全覆盖+华为恢复头几次无插手"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: "入口未全量管住"
     change: CHG-20261222-01
   - id: R-OPERATOR-002
@@ -392,6 +417,7 @@ rules:
         huawei: partial
         xiaomi: partial
     verification: "真样本无提前退出"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: ""
     change: CHG-20261222-01
   - id: R-PRIZE-001
@@ -407,6 +433,7 @@ rules:
         huawei: not_implemented
         xiaomi: not_implemented
     verification: "离线测试14:40到15:00"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: "现行代码仍本时段跳过"
     change: CHG-20261222-01
   - id: R-PRIZE-002
@@ -422,6 +449,7 @@ rules:
         huawei: not_implemented
         xiaomi: not_implemented
     verification: "离线测试4/5间边界"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: ""
     change: CHG-20261222-01
   - id: R-PRIZE-003
@@ -434,9 +462,10 @@ rules:
     status:
       design: specified
       implementation:
-        huawei: verified
+        huawei: partial  # 2026-12-22审查: 无对应版本样本, verified降为partial待核
         xiaomi: partial
     verification: "配置读回+真样本"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: "小米未加载新版"
     change: CHG-20261222-01
   - id: R-DATA-001
@@ -452,8 +481,9 @@ rules:
         huawei: partial
         xiaomi: partial
     verification: "台账Excel与原始记录复算一致"
-    note: "台账补记待同步GitHub"
-    change: CHG-20261222-01
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
+    note: "台账补记已于2026-12-22随4766b46同步GitHub; 待查逐轮销账未完"
+    change: CHG-20261222-02
   - id: R-GOV-001
     title: "项目管理三样"
     requirement: "规矩账本、变更单、自动对账；改动走单，脚本只发现不自动修"
@@ -467,5 +497,6 @@ rules:
         huawei: partial
         xiaomi: partial
     verification: "账本模板脚本进正式仓且对账真跑一次"
+    acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: "2026-12-22第一阶段落地中"
-    change: CHG-20261222-01
+    change: CHG-20261222-02
