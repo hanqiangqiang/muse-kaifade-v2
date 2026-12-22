@@ -7,6 +7,5 @@ __pycache__/
 *.pyc
 *.bak-*
 *.new1217
-mktasks.ps1
 
 history-cache.json
