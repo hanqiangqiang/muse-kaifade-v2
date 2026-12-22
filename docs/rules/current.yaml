@@ -1,0 +1,471 @@
+# 规矩账本：一条规矩一条记录，编号不复用。状态如实标，未落地不算完成。
+# design: specified=规矩已定; implementation每台: not_implemented/partial/verified/not_applicable
+# actual_runtime由对账脚本生成，不手填。用户新决定先登记标未落地，账本旧了修账本不压新决定。
+version: 1
+updated_at: '2026-12-22'
+rules:
+  - id: R-STOP-001
+    title: "维护暂停不能覆盖用户停令"
+    requirement: "维护暂停、看门、重启、网络恢复不得覆盖、缩短、删除用户停令或给它设自动到期；只有用户明确允许才解除"
+    scope: "双台/看门/维护"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "我说停抽 你要设置一个真的能暂停的"
+    status:
+      design: specified
+      implementation:
+        huawei: not_implemented
+        xiaomi: not_implemented
+    verification: "隔离测试复现维护覆盖路径已修且用户停令原样保留"
+    note: "Codex隔离测试已复现覆盖缺口"
+    change: CHG-20261222-01
+  - id: R-STOP-002
+    title: "停令按用户说的时长或条件"
+    requirement: "明确说停多久停多久；只说暂停抽奖且手机清楚停到下一个黄金时段；说今晚不抽/等Mac/我来控制按条件停不自动恢复；没说清先问哪台停、停多久"
+    scope: "双台"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "第一个 得看我说停多久吧；我如果停抽没说清楚 你就问 要求是谁停抽 停多久"
+    status:
+      design: specified
+      implementation:
+        huawei: not_implemented
+        xiaomi: not_implemented
+    verification: "三种停法各有离线测试+真停令样本"
+    note: "当前双台为等Mac条件停令"
+    change: CHG-20261222-01
+  - id: R-PAY-001
+    title: "付费上限统一1个"
+    requirement: "所有直播间统一只支付1钻或1抖币，陈泽/陈伯/旭旭宝宝不例外，旧付费例外取消"
+    scope: "双台"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "只支付 1 个钻石 或者 1 个抖币的"
+    status:
+      design: specified
+      implementation:
+        huawei: not_implemented
+        xiaomi: not_implemented
+    verification: "离线测试超额路径不付+真样本"
+    note: "个别直播间仍有超1钻路径"
+    change: CHG-20261222-01
+  - id: R-PAY-002
+    title: "金额看不清不付"
+    requirement: "认准当前任务应付金额和单位；余额不能当应付；只看到支付按钮没金额不付；充值/人民币买抖币/输密码不点并告诉用户"
+    scope: "双台"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "金额或单位看不清不付（用户2026-12-22确认D批）"
+    status:
+      design: specified
+      implementation:
+        huawei: not_implemented
+        xiaomi: not_implemented
+    verification: "余额误判等离线用例全过"
+    note: ""
+    change: CHG-20261222-01
+  - id: R-PAY-003
+    title: "一轮只付一次超额只停这一轮"
+    requirement: "一轮只付一次，已付1钻再弹1抖币不再付；超过1个只停这一轮，这台去抽别的，另一台照常"
+    scope: "双台"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "一轮只付一次（用户2026-12-22确认D批）"
+    status:
+      design: specified
+      implementation:
+        huawei: not_implemented
+        xiaomi: not_implemented
+    verification: "离线测试+真样本"
+    note: ""
+    change: CHG-20261222-01
+  - id: R-PAY-004
+    title: "付没付都要告诉用户"
+    requirement: "1个以内可先付，付完马上报直播间和金额；超额没付、要充钱没付也要报；必须真送到用户聊天并实测证明"
+    scope: "双台/告警"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "支付钻石或者抖币 都要跟我说"
+    status:
+      design: specified
+      implementation:
+        huawei: not_implemented
+        xiaomi: not_implemented
+    verification: "真人收到演练一次"
+    note: "告警送达未证明"
+    change: CHG-20261222-01
+  - id: R-VERIFY-001
+    title: "普通福袋核验字眼完整"
+    requirement: "完整看到任务已完成+等待开奖才算确认成功"
+    scope: "双台"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "对 就这么改 要求清楚 不要缺少字眼"
+    status:
+      design: specified
+      implementation:
+        huawei: not_implemented
+        xiaomi: not_implemented
+    verification: "否定/残缺文字离线用例不误判"
+    note: "未参与成功曾触发成功"
+    change: CHG-20261222-01
+  - id: R-VERIFY-002
+    title: "陈泽陈伯旭旭宝宝核验两项完整"
+    requirement: "评论与粉丝团两项都完整显示已达成且无未达成才算确认成功"
+    scope: "双台"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "要求清楚 不要缺少字眼"
+    status:
+      design: specified
+      implementation:
+        huawei: not_implemented
+        xiaomi: not_implemented
+    verification: "单项/否定离线用例不误判"
+    note: "单个已达成曾可通过"
+    change: CHG-20261222-01
+  - id: R-VERIFY-003
+    title: "核验看不清记没确认守到开奖"
+    requirement: "页面打不开或看不清记没确认，不提前退，守到开奖；不新增截图等待"
+    scope: "双台"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "看不清记没确认守到开奖（2026-12-22定）"
+    status:
+      design: specified
+      implementation:
+        huawei: partial
+        xiaomi: partial
+    verification: "真样本核验记录"
+    note: "守房已实现，判定口径待改"
+    change: CHG-20261222-01
+  - id: R-ENTER-001
+    title: "进直播间最多点4次12秒走"
+    requirement: "约0/3/6/9秒共点4次，每次点最新位置，12秒没确认进去不再点去下一间，进去立刻停点；看屏时间算进12秒"
+    scope: "双台"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "进房点4次12秒走（2026-12-22确认）"
+    status:
+      design: specified
+      implementation:
+        huawei: not_implemented
+        xiaomi: not_implemented
+    verification: "离线计时测试+真样本无超12秒新点击"
+    note: "日志曾出现24.338秒"
+    change: CHG-20261222-01
+  - id: R-ENTER-002
+    title: "进房只走关注直播中不加身份门禁"
+    requirement: "只走我→关注→直播中，列表都是已关注主播不会进错，不再额外加身份门禁拦人"
+    scope: "双台"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "你从我-关注-直播中 这是不会进错直播间的"
+    status:
+      design: specified
+      implementation:
+        huawei: partial
+        xiaomi: partial
+    verification: "代码无身份拦截+真进房样本"
+    note: "路线已改，残留拦截待清"
+    change: CHG-20261222-01
+  - id: R-GUARD-001
+    title: "守到开奖后10秒离开"
+    requirement: "记第一次真实开奖时间，守到开奖后10秒离开；删继续等新图标/同房无条件连抽/推迟离开旧分支；跨时段已参加守完"
+    scope: "双台"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "守到开奖后10秒（2026-12-22确认）"
+    status:
+      design: specified
+      implementation:
+        huawei: partial
+        xiaomi: partial
+    verification: "真样本离开时间对账"
+    note: "10秒已写入旧逻辑残留"
+    change: CHG-20261222-01
+  - id: R-GUARD-002
+    title: "同间下一轮3分钟内可留下"
+    requirement: "开奖后同间下一轮奖品符合且3分钟内开奖可留下参加；超过3分钟开奖后10秒离开"
+    scope: "双台"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "对 除非这个直播间 3 分钟就开 那你没必要"
+    status:
+      design: specified
+      implementation:
+        huawei: not_implemented
+        xiaomi: not_implemented
+    verification: "真样本"
+    note: ""
+    change: CHG-20261222-01
+  - id: R-GUARD-003
+    title: "小黄车橱窗全部删除"
+    requirement: "不去橱窗找轮次或核验，规矩和代码都不保留；福袋页点不开只再点福袋"
+    scope: "双台"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "删掉小黄车橱窗吧 都删掉这回事"
+    status:
+      design: specified
+      implementation:
+        huawei: partial
+        xiaomi: partial
+    verification: "代码搜索无橱窗路径"
+    note: "程序本无入口，规矩残留待清"
+    change: CHG-20261222-01
+  - id: R-PATROL-001
+    title: "取消分档特殊照顾"
+    requirement: "等图标统一30秒延长0；没看到图标再去看间隔统一；删琦儿每小时1次、旧名单分档冷却、按名排序、晚间翻屏专门找人"
+    scope: "双台"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "没看到福袋图标 为什么 1 小时不去看？翻屏找人也删掉"
+    status:
+      design: specified
+      implementation:
+        huawei: partial
+        xiaomi: partial
+    verification: "配置无分档+代码无特殊冷却"
+    note: "等图标已统一，冷却残留"
+    change: CHG-20261222-01
+  - id: R-PATROL-002
+    title: "先去哪间只看奖品和开奖时间"
+    requirement: "不按主播名排优先；福袋点法不同可保留但不多占时间不排前面"
+    scope: "双台"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "先去哪间只看奖品和开奖时间（2026-12-22定）"
+    status:
+      design: specified
+      implementation:
+        huawei: partial
+        xiaomi: partial
+    verification: "队列排序离线测试"
+    note: ""
+    change: CHG-20261222-01
+  - id: R-COORD-001
+    title: "奖品优先级只在撞时间时比"
+    requirement: "iPhone>MacBook>其他手机只在撞时间只能选一轮时比；时间够两轮都抽先抽开奖早的，不为等iPhone放掉MacBook"
+    scope: "双台"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "iPhone优于MacBook只在撞时间（2026-12-21确认）"
+    status:
+      design: specified
+      implementation:
+        huawei: partial
+        xiaomi: partial
+    verification: "撞轮离线测试+真样本"
+    note: "已部署一版，自然撞轮样本无"
+    change: CHG-20261222-01
+  - id: R-COORD-002
+    title: "其他手机轮门禁"
+    requirement: "红米等其他手机只在剩2分钟内且最近iPhone/MacBook轮在5分钟外或没有时参加"
+    scope: "双台"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "红米门禁双台一致（2026-12-19定）"
+    status:
+      design: specified
+      implementation:
+        huawei: partial
+        xiaomi: partial
+    verification: "边界离线测试已过+真样本"
+    note: "小米未加载新版"
+    change: CHG-20261222-01
+  - id: R-COORD-003
+    title: "双台接手与分工一套规矩"
+    requirement: "接手小米剩40秒以上、华为75秒以上；不巡同一间；两轮分开抽，只有一轮无别的轮可双守；已参加不提前离开"
+    scope: "双台"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "接手小米40/华为75（2026-12-21定）"
+    status:
+      design: specified
+      implementation:
+        huawei: partial
+        xiaomi: partial
+    verification: "代码无旧45秒条件+真样本"
+    note: "旧接手条件残留"
+    change: CHG-20261222-01
+  - id: R-REMIND-001
+    title: "用户提醒一轮一张票最高优先"
+    requirement: "每提醒一轮单独记票，先存进程序队列确认再清源；优先级最高；来源标用户提醒；只在聊天答应不算"
+    scope: "双台"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "用户提醒最高优先（2026-12-22确认）"
+    status:
+      design: specified
+      implementation:
+        huawei: partial
+        xiaomi: partial
+    verification: "并发追加不丢票测试+真提醒样本"
+    note: "先清源后保存风险"
+    change: CHG-20261222-01
+  - id: R-REMIND-002
+    title: "用户提醒细节"
+    requirement: "没说奖品进房看不猜iPhone；重复提醒只记一张；过期删票告诉用户没赶上；关注列表找不到马上告诉用户，不自己搜索关注"
+    scope: "双台"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "重复提醒只记一张，找不到马上告诉我（2026-12-22确认）"
+    status:
+      design: specified
+      implementation:
+        huawei: not_implemented
+        xiaomi: not_implemented
+    verification: "离线测试+真样本"
+    note: "提醒曾被补成iPhone"
+    change: CHG-20261222-01
+  - id: R-BOARD-001
+    title: "看板当天历史同一份记录"
+    requirement: "当天明细与历史日历同记录同定性；事实验证后历史同步修正；2026-12-21华为确认应为4不是0"
+    scope: "看板"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "看板历史修对（2026-12-22确认）"
+    status:
+      design: specified
+      implementation:
+        huawei: not_implemented
+        xiaomi: not_applicable
+    verification: "原始记录复算与看板一致"
+    note: "历史未套事实验证"
+    change: CHG-20261222-01
+  - id: R-XIAOMI-001
+    title: "小米恢复用新版"
+    requirement: "解除停令且连家里WiFi+插电后用新版启动读回确认加载；补关注17间；查待查16轮；开始抽告诉用户；少一条安静不管"
+    scope: "小米"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "可以 用新版吧"
+    status:
+      design: specified
+      implementation:
+        huawei: not_applicable
+        xiaomi: partial
+    verification: "启动读回版本+头几轮实测"
+    note: "看门已新版，执行器未加载"
+    change: CHG-20261222-01
+  - id: R-STANDBY-001
+    title: "03点停抽盯抽奖休息"
+    requirement: "03:00停抽，盯抽奖休息到08:00；01:30-03:00不刷视频只待命；查结果收尾不打断不误报不拉起；已参加跨03先守完"
+    scope: "双台/监控"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "3 点了就应该停抽了，盯抽奖的可以休息了；01:30后不刷视频"
+    status:
+      design: specified
+      implementation:
+        huawei: partial
+        xiaomi: partial
+    verification: "整夜日志无误报拉起"
+    note: "监控曾误报用户停令"
+    change: CHG-20261222-01
+  - id: R-OPERATOR-001
+    title: "一台手机一个操作方"
+    requirement: "同一时间只认一个操作方，所有能点手机入口逐个管住；交接记谁接手哪台何时交回，旧操作方交出后不再点"
+    scope: "双台/全部入口"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "一台手机只许一个程序操作（2026-12-22确认A批）"
+    status:
+      design: specified
+      implementation:
+        huawei: not_implemented
+        xiaomi: not_implemented
+    verification: "入口清单全覆盖+华为恢复头几次无插手"
+    note: "入口未全量管住"
+    change: CHG-20261222-01
+  - id: R-OPERATOR-002
+    title: "守房中谁都不点退出"
+    requirement: "已参加等开奖除用户亲自停抽/接管外谁都不能点退出，其他程序开奖后10秒再接手"
+    scope: "双台"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "守房中除用户停抽接管外谁都不能点退出（2026-12-22确认）"
+    status:
+      design: specified
+      implementation:
+        huawei: partial
+        xiaomi: partial
+    verification: "真样本无提前退出"
+    note: ""
+    change: CHG-20261222-01
+  - id: R-PRIZE-001
+    title: "奖品变不抽取消当前小时"
+    requirement: "奖品明确变不抽只取消发现时当前所在的那个小时，如14:40发现取消到15:00后去看；没读清不算明确变"
+    scope: "双台"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "是发现时当前所在的那个小时 而不是重新计算一小时"
+    status:
+      design: specified
+      implementation:
+        huawei: not_implemented
+        xiaomi: not_implemented
+    verification: "离线测试14:40到15:00"
+    note: "现行代码仍本时段跳过"
+    change: CHG-20261222-01
+  - id: R-PRIZE-002
+    title: "iPad只在iPhone房少时抽"
+    requirement: "当前有iPhone福袋直播间少于5间才抽iPad/平板，5间及以上跳过"
+    scope: "双台"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "iPhone房少时才抽iPad"
+    status:
+      design: specified
+      implementation:
+        huawei: not_implemented
+        xiaomi: not_implemented
+    verification: "离线测试4/5间边界"
+    note: ""
+    change: CHG-20261222-01
+  - id: R-PRIZE-003
+    title: "回房提前量华为180小米120"
+    requirement: "华为提前180秒回直播间，小米保持提前120秒，不擅自改参数"
+    scope: "双台"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "小米保持提前120秒；华为保持180秒（2026-12-21定）"
+    status:
+      design: specified
+      implementation:
+        huawei: verified
+        xiaomi: partial
+    verification: "配置读回+真样本"
+    note: "小米未加载新版"
+    change: CHG-20261222-01
+  - id: R-DATA-001
+    title: "台账原始记录口径"
+    requirement: "原始动作记录只追加不乱改；台账只记事实；Excel/看板从原始记录+事实验证生成；事后查通知补记叫事实验证不用结果修正"
+    scope: "记录"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "台账要用原始数据；修正以后改个词 叫事实验证"
+    status:
+      design: specified
+      implementation:
+        huawei: partial
+        xiaomi: partial
+    verification: "台账Excel与原始记录复算一致"
+    note: "台账补记待同步GitHub"
+    change: CHG-20261222-01
+  - id: R-GOV-001
+    title: "项目管理三样"
+    requirement: "规矩账本、变更单、自动对账；改动走单，脚本只发现不自动修"
+    scope: "全项目"
+    source:
+      decided_at: '2026-12-22'
+      quote_or_keypoint: "你说的这些我同意 但是我觉得怎么落实是个问题"
+    status:
+      design: specified
+      implementation:
+        huawei: partial
+        xiaomi: partial
+    verification: "账本模板脚本进正式仓且对账真跑一次"
+    note: "2026-12-22第一阶段落地中"
+    change: CHG-20261222-01
