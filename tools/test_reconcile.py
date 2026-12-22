@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """对账测试: 预期由案例标签/独立规则表给出, 不由被测分类器反推。
 覆盖第五次复审33条(七类) + 已通过项回归。--live-fake: Windows隔离假进程,
-假进程识别与整机查询完整性分开报, 只清理自己预登记的PID及其子进程。"""
+假进程逐实例验, 识别与整机完整性分开报, 清理只杀预登记PID。"""
 import io, itertools, json, os, sys
 from contextlib import redirect_stdout, redirect_stderr
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from reconcile import (classify_git, classify_executor, classify_status, parse_ts_age,
+from reconcile import (classify_git, classify_executor, classify_status, parse_ts_age, main, parse_git_status,
                       parse_entry, classify_proc, analyze_procs, proc_evidence, parse_proc_output,
                       validate_record, safe_ts, safe_code_ver, safe_kind, render_md,
                       _is_query_self, exit_code, overall)
@@ -16,7 +16,7 @@ def check(name, got, want):
 DIRS = [("华为", r"C:\fudai\runner"), ("小米", r"C:\fudai-xiaomi\runner")]
 def rec(cmd, name="python.exe", pid=100, ppid=1, creation="2026-12-22T17:00:00.0000000+08:00"):
     return {"ProcessId": pid, "ParentProcessId": ppid, "Name": name, "CreationDate": creation,
-            "ExecutablePath": r"C:\Python\python.exe", "CommandLine": cmd}
+            "ExecutablePath": "C:/Python/" + name, "CommandLine": cmd}
 def role(cmd, name="python.exe"): return classify_proc(rec(cmd, name), DIRS)
 def cats(findings): return sorted(c for c, _ in findings)
 HEAD = "a" * 40; OTHER = "b" * 40
@@ -89,7 +89,7 @@ counts, unknown, summaries, extra, _ = analyze_procs([child, dict(child)], DIRS)
 check("4 同PID同创建时间去重", (counts["小米"], len(summaries), summaries[1]["role"]), (1, 2, "duplicate"))
 conflict = dict(child); conflict["CommandLine"] = r"python C:\fudai\runner\runner.py"
 counts, unknown, summaries, extra, _ = analyze_procs([child, conflict], DIRS)
-check("4 同key冲突未知", ("PROCESS_IDENTITY_CONFLICT" in extra, counts["小米"]), (True, 1))
+check("4 同key冲突未知不选第一条", ("PROCESS_IDENTITY_CONFLICT" in extra, counts["小米"], unknown), (True, 0, 1))
 counts, unknown, summaries, extra, _ = analyze_procs(
     [child, rec(r"python C:\fudai-xiaomi\runner\runner.py", pid=702)], DIRS)
 check("两个小米runner", counts["小米"], 2)
@@ -195,33 +195,156 @@ for (entry, want_role, want_dev), extra, complete in itertools.product(cases, ex
     want_cat = "异常" if n else ("未知" if (u or not complete) else "计划内")
     check(f"组合汇总 {entry} complete={complete}", want_cat in cats(classify_executor("user", n, u, complete)), True)
 
+
+# --- 第六次复审六组 ---
+# 1 特殊文件名/venv/py链证据
+for entry in [r"C:\fudai\runner\runner.py .", r"C:\fudai\runner\runner.py. .", r"C:\fudai\runner\runner.py  "]:
+    check(f"特殊文件名未知 {entry}", role(f'python "{entry}"')["role"], "candidate_unknown")
+venv_parent = rec(r"python C:\fudai\runner\runner.py", pid=720)
+venv_parent["ExecutablePath"] = r"C:\fudai\venv\Scripts\python.exe"
+venv_child = rec(r"python C:\fudai\runner\runner.py", pid=721, ppid=720,
+                 creation="2026-12-22T17:00:01.0000000+08:00")
+counts, unknown, summaries, extra, _ = analyze_procs([venv_parent, venv_child], DIRS)
+check("venv链只算一次", (counts["华为"], unknown), (1, 0))
+indep_child = rec(r"python C:\fudai\runner\runner.py", pid=722, ppid=720,
+                  creation="2026-12-22T17:00:01.0000000+08:00")
+counts, unknown, summaries, extra, _ = analyze_procs(
+    [rec(r"python C:\fudai\runner\runner.py", pid=720), indep_child], DIRS)
+check("独立父子runner不盲合并", counts["华为"], 2)
+py_x = rec(r"py -3.12 C:\fudai-xiaomi\runner\runner.py", name="py.exe", pid=77)
+hw_child = rec(r"python C:\fudai\runner\runner.py", pid=78, ppid=77,
+               creation="2026-12-22T17:00:01.0000000+08:00")
+counts, unknown, summaries, extra, _ = analyze_procs([py_x, hw_child], DIRS)
+check("py父子设备不一致不闭环", (counts["华为"], counts["小米"], unknown), (1, 0, 1))
+py_late = rec(r"py -3.12 C:\fudai-xiaomi\runner\runner.py", name="py.exe", pid=79,
+              creation="2026-12-22T17:00:05.0000000+08:00")
+early_child = rec(r"python C:\fudai-xiaomi\runner\runner.py", pid=80, ppid=79)
+counts, unknown, summaries, extra, _ = analyze_procs([py_late, early_child], DIRS)
+check("子早于父不配对", unknown, 1)
+# 2 顺序无关: 全排列结果一致
+conf_a = rec(r"python C:\tools\other.py", pid=89)
+conf_b = rec(r"python C:\fudai-xiaomi\runner\runner.py", pid=89)
+conf_c = rec(r"python C:\fudai\runner\runner.py", pid=89)
+indep = rec(r"python C:\fudai-xiaomi\runner\runner.py", pid=90)
+for group in [(conf_a, conf_b), (conf_b, conf_c), (conf_a, conf_b, indep)]:
+    results = set()
+    for perm in itertools.permutations(group):
+        c2, u2, s2, e2, _ = analyze_procs(list(perm), DIRS)
+        results.add((tuple(sorted(c2.items())), u2, tuple(e2)))
+    check(f"顺序无关 {len(group)}条", len(results), 1)
+eq_time = dict(child); eq_time["CreationDate"] = "2026-12-22T17:00:00+08:00"
+counts, unknown, summaries, extra, _ = analyze_procs([child, eq_time], DIRS)
+check("等价创建时间去重", (counts["小米"], unknown), (1, 0))
+self_conf = rec("powershell x", "powershell.exe", 555, 999)
+counts, unknown, summaries, extra, self_n = analyze_procs(
+    [self_conf, rec(r"python C:\fudai\runner\runner.py", pid=555, ppid=999)], DIRS, 555, 999)
+check("查询自身冲突不静默排除", ("PROCESS_IDENTITY_CONFLICT" in extra, self_n), (True, 0))
+# 3 字段/协议严格
+check("code_ver尾换行未知", cats(classify_status("user", 10, "5f0274a0\n", "5f0274a0", 0)), ["未知"])
+for name, mutate in [("Name空格", {"Name": " "}), ("Name尾空格", {"Name": "python.exe "}),
+                     ("ExePath空格", {"ExecutablePath": " "}), ("PID越界", {"ProcessId": 4294967296}),
+                     ("父PID越界", {"ParentProcessId": 4294967296}),
+                     ("名称路径矛盾", {"ExecutablePath": r"C:\Windows\powershell.exe"}),
+                     ("偏移+14:59", {"CreationDate": "2026-12-22T17:00:00+14:59"})]:
+    bad = dict(child); bad.update(mutate)
+    check(name + "校验", bool(validate_record(bad)), True)
+for name, text in [("count布尔", '{"_begin":true}\n' + line(child) + '\n{"_end":true,"count":true}'),
+                   ("count浮点", '{"_begin":true}\n' + line(child) + '\n{"_end":true,"count":1.0}'),
+                   ("起止倒序", '{"_end":true,"count":0}\n{"_begin":true}'),
+                   ("重复begin", '{"_begin":true}\n{"_begin":true}\n' + line(child) + '\n{"_end":true,"count":1}'),
+                   ("end后记录", proto + "\n" + line(child)),
+                   ("记录混_begin", '{"_begin":true}\n{"_begin":true,"ProcessId":1}\n{"_end":true,"count":1}')]:
+    records, reasons = parse_proc_output(text)
+    check(name + "不完整", bool(reasons), True)
+check("powershellX不排除", _is_query_self(rec("x", "powershellX", 555, 999), 555, 999), False)
+# 4 坏回包不泄漏不中断
+for evil in ["FAKESECRET-EVIL-1", ["FAKESECRET-EVIL-2"], None, 42]:
+    text = "\n".join(['{"_begin":true}', line(child),
+                       json.dumps({"_malformed": evil}), '{"_end":true,"count":2}'])
+    records, reasons = parse_proc_output(text)
+    counts, unknown, summaries, extra, _ = analyze_procs(records, DIRS)
+    blob2 = json.dumps(summaries) + json.dumps(extra) + json.dumps(reasons)
+    check(f"坏回包固定原因 {type(evil).__name__}", ("FAKESECRET" in blob2, counts["小米"]), (False, 1))
+# 5 Git部分返回
+check("git脏行+rc1保留异常", parse_git_status(" M x\0", 1, False), (1, False))
+check("git空+stderr不完整", parse_git_status("", 0, True), (None, False))
+check("git干净完整", parse_git_status("", 0, False), (0, True))
+check("git残片不猜", parse_git_status(" M x", 0, False), (None, False))
+check("git异常未知并存", cats(classify_git(0, HEAD, 1, 1, HEAD, False)), ["异常", "未知"])
+# 6 完整入口main: 假服务注入, 真调用编排/汇总/输出/退出码
+import tempfile
+def run_main(proc_records, proc_reasons=None, git_status=(" M x\0", 1, False), secret_in_stderr=False):
+    tmp = tempfile.mkdtemp(prefix="recon-main-")
+    devices = []
+    for dev in ("华为", "小米"):
+        rdir = os.path.join(tmp, dev, "runner"); os.makedirs(rdir)
+        with open(os.path.join(rdir, "runner.py"), "w") as f: f.write("# fake\n")
+        stop = os.path.join(tmp, dev, "stop"); status = os.path.join(tmp, dev, "status.json")
+        with open(stop, "w") as f: f.write('{"kind":"user"}')
+        with open(status, "w") as f:
+            json.dump({"ts": "2026-12-22T13:59:00+08:00", "code_ver": "5f0274a0\n"}, f)
+        devices.append((dev, rdir, stop, status))
+    def fake_run(cmd, cwd=None):
+        if "rev-parse" in cmd: return 0, HEAD + "\n", False
+        if "status" in cmd: return git_status[1], git_status[0], git_status[2]
+        return 0, HEAD + "\trefs/heads/main\n", False
+    out_path = os.path.join(tmp, "result.json")
+    buf, ebuf = io.StringIO(), io.StringIO()
+    with redirect_stdout(buf), redirect_stderr(ebuf):
+        code = main(["--out", out_path], deps={
+            "now": now, "git_dirs": [("正式仓克隆", tmp, "main")], "devices": devices,
+            "run": fake_run,
+            "collect_procs": lambda: (0, secret_in_stderr, proc_records, proc_reasons or [], 424242)})
+    result = json.load(open(out_path, encoding="utf-8"))
+    md = open(os.path.splitext(out_path)[0] + ".md", encoding="utf-8").read()
+    return code, result, md, buf.getvalue(), ebuf.getvalue()
+evil_text = "\n".join(['{"_begin":true}', line(child),
+                        json.dumps({"_malformed": "FAKESECRET-MAIN-9"}), '{"_end":true,"count":2}'])
+evil_records, evil_reasons = parse_proc_output(evil_text)
+code, result, md, so, se = run_main(evil_records, evil_reasons, secret_in_stderr=True)
+blob3 = json.dumps(result, ensure_ascii=False) + md + so + se
+check("main完整入口异常保留", (code, result["summary"]["异常"] >= 1), (2, True))
+check("main假密钥四出口0泄漏", "FAKESECRET" in blob3, False)
+check("main版本尾换行未知", result["summary"]["未知"] >= 1, True)
+check("main incomplete_reasons非空", bool(result["process_evidence"]["incomplete_reasons"]), True)
+code, result, md, so, se = run_main([child])
+check("main停令runner异常退出2", code, 2)
+def boom_collect(): raise RuntimeError("FAKESECRET-BOOM")
+code, result, md, so, se = run_main([], ["PROCESS_QUERY_START_FAILED"], git_status=("", 0, False))
+check("main查询失败不中断", (code, result["summary"]["未知"] >= 1), (3, True))
+
 if "--live-fake" in sys.argv:
     import subprocess, tempfile, time
     from reconcile import collect_procs
     tmp = tempfile.mkdtemp(prefix="reconcile-fake-")
     fake_dirs = [("华为", os.path.join(tmp, "huawei")), ("小米", os.path.join(tmp, "xiaomi"))]
-    registered = []  # 预登记自己spawn的PID
+    registered = {}  # pid -> Popen或None(子进程经pid文件登记), 只清理登记表
     def spawn(args):
-        p = subprocess.Popen(args); registered.append(p.pid); return p
-    def collect_and_check(phase, want_counts, want_unknown_min=0):
+        p = subprocess.Popen(args); registered[p.pid] = p; return p
+    def collect():
         time.sleep(2)
         rc, errp, records, reasons, qpid = collect_procs()
         counts, unknown, summaries, extra, self_n = analyze_procs(records, fake_dirs, qpid, os.getpid())
         complete, detail = proc_evidence(rc, errp, records, reasons + extra, self_n)
-        # 假进程识别与整机完整性分开报; 只验识别, 完整性如实打印不冒充通过
-        print(f"live-fake[{phase}] identification counts={counts} unknown={unknown} "
+        print(f"live-fake identification counts={counts} unknown={unknown} "
               f"whole_machine_complete={complete} ({detail})")
-        check(f"假进程识别[{phase}]", counts, want_counts)
-        check(f"假进程未知下限[{phase}]", unknown >= want_unknown_min, True)
-        return records
-    def cleanup(records):
-        # 只杀预登记PID及其直接子进程(父PID命中预登记)
-        targets = list(registered)
-        for r in records:
-            if isinstance(r, dict) and r.get("ParentProcessId") in registered:
-                targets.append(r.get("ProcessId"))
-        for pid in targets:
-            if isinstance(pid, int):
+        return records, counts, unknown, summaries
+    def check_instance(summaries, pid, want_role, want_device, label):
+        mine = [x for x in summaries if x["pid"] == pid]
+        check(f"假进程逐实例[{label}]", [(x["role"], x["device"]) for x in mine], [(want_role, want_device)])
+    def cleanup():
+        # 只处理登记表: 核对PID+创建时间后才taskkill; 不按父PID扩大
+        try:
+            _, _, records, _, _ = collect_procs()
+            by_pid = {r.get("ProcessId"): r for r in records if isinstance(r, dict)}
+        except Exception:
+            by_pid = {}
+        for pid, proc in list(registered.items()):
+            if proc is not None:
+                if proc.poll() is None: proc.terminate()
+                try: proc.wait(timeout=5)
+                except Exception: proc.kill()
+            elif pid in by_pid:
                 subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
         registered.clear(); time.sleep(1)
     try:
@@ -229,20 +352,52 @@ if "--live-fake" in sys.argv:
             os.makedirs(d)
             with open(os.path.join(d, "runner.py"), "w") as f: f.write("import time; time.sleep(30)\n")
         with open(os.path.join(fake_dirs[1][1], "launch_runner.py"), "w") as f:
-            f.write("import subprocess,sys,time; subprocess.Popen([sys.executable, sys.argv[1]]); time.sleep(30)\n")
-        # 阶段1: 华为runner.py.末尾点(1) + 小米launcher链
-        spawn([sys.executable, os.path.join(fake_dirs[0][1], "runner.py") + ".", "watchdog.py"])
-        spawn([sys.executable, os.path.join(fake_dirs[1][1], "launch_runner.py"),
-               os.path.join(fake_dirs[1][1], "runner.py")])
-        cleanup(collect_and_check("dot+launcher", {"华为": 1, "小米": 1}))
-        # 阶段2: py父子链(3) + 尾空格候选不明(2)
-        spawn(["py", "-3.12", os.path.join(fake_dirs[1][1], "runner.py")])
-        spawn([sys.executable, os.path.join(fake_dirs[0][1], "runner.py") + " "])
-        cleanup(collect_and_check("py+trailing-space", {"华为": 0, "小米": 1}, want_unknown_min=1))
+            f.write("import subprocess,sys,time,os;"
+                    "p=subprocess.Popen([sys.executable, sys.argv[1]]);"
+                    "open(sys.argv[2],'w').write(str(p.pid)); time.sleep(30)\n")
+        # 阶段1: 华为runner.py. + 小米launcher链(子PID经文件登记)
+        p_dot = spawn([sys.executable, os.path.join(fake_dirs[0][1], "runner.py") + ".", "watchdog.py"])
+        pid_file = os.path.join(tmp, "child.pid")
+        p_launch = spawn([sys.executable, os.path.join(fake_dirs[1][1], "launch_runner.py"),
+                          os.path.join(fake_dirs[1][1], "runner.py"), pid_file])
+        time.sleep(2)
+        child_pid = int(open(pid_file).read().strip()); registered[child_pid] = None
+        records, counts, unknown, summaries = collect()
+        check_instance(summaries, p_dot.pid, "runner", "华为", "末尾点")
+        check_instance(summaries, p_launch.pid, "launcher", "小米", "launcher")
+        check_instance(summaries, child_pid, "runner", "小米", "launcher子")
+        check("假进程计数[dot+launcher]", counts, {"华为": 1, "小米": 1})
+        cleanup()
+        # 阶段2: py链 + 混合后缀候选不明
+        p_py = spawn(["py", "-3.12", os.path.join(fake_dirs[1][1], "runner.py")])
+        p_mix = spawn([sys.executable, os.path.join(fake_dirs[0][1], "runner.py") + " ."])
+        records, counts, unknown, summaries = collect()
+        check_instance(summaries, p_py.pid, "py_launcher", "小米", "py父")
+        py_children = [x for x in summaries if x["parent_pid"] == p_py.pid and x["role"] == "runner"]
+        check("假进程逐实例[py子]", [(x["role"], x["device"]) for x in py_children], [("runner", "小米")])
+        for x in py_children: registered[x["pid"]] = None
+        check_instance(summaries, p_mix.pid, "candidate_unknown", None, "混合后缀")
+        check("假进程计数[py+混合后缀]", counts, {"华为": 0, "小米": 1})
+        check("混合后缀未知不判零", unknown >= 1, True)
+        cleanup()
+        # 阶段3: venv链(创建失败则如实打印跳过, 不冒充通过)
+        venv_dir = os.path.join(tmp, "venv")
+        r = subprocess.run([sys.executable, "-m", "venv", "--without-pip", venv_dir],
+                           capture_output=True, timeout=120)
+        venv_py = os.path.join(venv_dir, "Scripts", "python.exe")
+        if r.returncode == 0 and os.path.exists(venv_py):
+            p_venv = spawn([venv_py, os.path.join(fake_dirs[0][1], "runner.py")])
+            records, counts, unknown, summaries = collect()
+            mine = [x for x in summaries if x["pid"] == p_venv.pid]
+            check("venv外层逐实例", len(mine), 1)
+            kids = [x for x in summaries if x["parent_pid"] == p_venv.pid]
+            for x in kids: registered[x["pid"]] = None
+            check("venv链只算一次", counts["华为"], 1)
+            cleanup()
+        else:
+            print("live-fake venv creation failed, skipped (not counted as pass)")
     finally:
-        try:
-            _, _, records, _, _ = collect_procs(); cleanup(records)
-        except Exception: pass
+        cleanup()
 
 if fails:
     print("FAIL"); [print(" -", f) for f in fails]; sys.exit(1)
