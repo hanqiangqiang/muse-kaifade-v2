@@ -2,7 +2,7 @@
 """只读对账：只发现，不自动修、不操作手机、不动停令、不重启进程。
 在家里 Windows 上跑: python tools\\reconcile.py --out C:\\fudai\\reconcile-result.json
 分类: 正常/异常/未知/计划内。远端未核、查询失败、看不清一律未知，不判正常。
-有异常时退出码 2，调用方必须读分类，不得只看进程退出。
+有异常退出码2、有未知退出码3，调用方必须读分类，不得只看进程退出。code_ver仅runner.py哈希前8位，无PID/启动时间/全模块版本，整套加载未证明（补证据属01单抽奖代码待办，本脚本不假装证明）。
 """
 import argparse, hashlib, json, os, subprocess, sys
 from datetime import datetime, timezone, timedelta
@@ -38,10 +38,13 @@ def classify_git(head_rc, head, status_rc, dirty_count, remote_sha):
     if dirty_count: return "异常", f"与远端一致但有{dirty_count}个未提交文件"
     return "正常", f"HEAD={head} 与远端完整提交号一致，工作区干净"
 
-def classify_executor(stop_kind, runner_count):
-    """单台判断：一台停令不解释另一台。stop_kind: user/maintenance/None(无文件)/unknown"""
+def classify_executor(stop_kind, runner_count, unknown_runners=0):
+    """单台判断：一台停令不解释另一台。归属不明的runner.py判未知，不得按零个处理。"""
+    if stop_kind == "user" and runner_count > 0:
+        return "异常", f"用户停令期间有{runner_count}个已识别执行器进程在跑"
+    if unknown_runners > 0:
+        return "未知", f"有{unknown_runners}个runner.py归属不明（路径无法确定设备），不能判没跑"
     if stop_kind == "user":
-        if runner_count > 0: return "异常", f"用户停令期间有{runner_count}个执行器进程在跑"
         return "计划内", "用户停令在位，执行器没跑属计划内"
     if stop_kind is None:
         if runner_count > 0: return "未知", "无停令文件且执行器在跑，无预期清单不能判正常"
@@ -52,30 +55,47 @@ def classify_executor(stop_kind, runner_count):
 def classify_status(stop_kind, age_seconds, code_ver, disk_ver, runner_count):
     """状态过期与实际加载版本。停抽时旧状态属计划内但必须标明未加载。"""
     if code_ver is None or disk_ver is None: return "未知", "code_ver或磁盘版本读不到"
+    if runner_count is None: return "未知", "进程查询失败，执行器跑没跑未知，旧状态不判计划内"
+    if age_seconds is None: return "未知", "状态时间读不清（无法解析），不判正常/计划内"
+    if age_seconds < -60: return "未知", f"状态时间比现在快{int(-age_seconds)}秒，时间不可信"
     mismatch = code_ver != disk_ver
-    stale = age_seconds is not None and age_seconds > 600
+    stale = age_seconds > 600
     if stop_kind == "user" and runner_count == 0:
         extra = "；状态为停抽前最后一次，未加载磁盘新版" if mismatch else ""
-        return "计划内", f"停抽中状态停在{code_ver}，磁盘{disk_ver}{extra}"
-    if mismatch: return "异常", f"实际加载{code_ver} 与磁盘{disk_ver} 不一致（磁盘新进程旧或反之）"
+        return "计划内", f"停抽中状态停在{code_ver}，磁盘{disk_ver}{extra}（整套加载未证明）"
+    if mismatch: return "异常", f"状态code_ver={code_ver} 与磁盘{disk_ver} 不一致（磁盘新进程旧或反之）"
     if stale: return "异常", f"状态已过期{int(age_seconds)}秒未更新"
-    if age_seconds is None: return "未知", "状态时间读不清"
-    return "正常", f"code_ver={code_ver} 与磁盘一致，状态新鲜"
+    return "未知", f"code_ver={code_ver} 与磁盘一致且状态新鲜，但无PID/启动时间/全模块版本，整套实际加载未证明"
 
 def parse_procs(lines):
-    """排除查询进程自身（命令行含 Get-CimInstance/reconcile 的 powershell）。"""
+    """只排除查询进程自身：Get-CimInstance Win32_Process 查询行；含runner.py的行不因提到reconcile被过滤。"""
     out = []
     for l in lines:
-        if "Get-CimInstance" in l or "reconcile.py" in l: continue
+        low = l.lower()
+        if "get-ciminstance" in low and "win32_process" in low: continue
+        if "reconcile.py" in low and "runner.py" not in low: continue
         out.append(l)
     return out
 
+def _norm(path_text):
+    return path_text.lower().replace("/", "\\").replace("\\\\", "\\")
+
+def _is_runner(p):
+    low = _norm(p)
+    return "runner.py" in low and "watchdog" not in low
+
 def device_runner_count(procs, runner_dir):
-    n = 0
-    for p in procs:
-        low = p.lower()
-        if "runner.py" in low and "watchdog" not in low and runner_dir.lower() in low: n += 1
-    return n
+    d = _norm(runner_dir)
+    return sum(1 for p in procs if _is_runner(p) and d in _norm(p))
+
+def unknown_runner_count(procs, runner_dirs):
+    dirs = [_norm(d) for d in runner_dirs]
+    return sum(1 for p in procs if _is_runner(p) and not any(d in _norm(p) for d in dirs))
+
+def exit_code(summary):
+    if summary.get("异常"): return 2
+    if summary.get("未知"): return 3
+    return 0
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--out", default="reconcile-result.json")
@@ -119,13 +139,14 @@ def main():
     else:
         procs = parse_procs([l for l in out.splitlines() if l.strip()])
         add("正常" if procs else "未知", "在跑进程", f"共{len(procs)}个相关进程（已排除查询自身）")
+    unknown_runners = unknown_runner_count(procs, [d[1] for d in DEVICES]) if rc == 0 else 0
     runner_counts = {}
     for dev, rdir, stop_path, status_path in DEVICES:
-        n = device_runner_count(procs, rdir) if rc == 0 else 0
+        n = device_runner_count(procs, rdir) if rc == 0 else None
         runner_counts[dev] = n
-        if rc != 0: add("未知", f"{dev}执行器进程", "进程查询失败")
+        if rc != 0: add("未知", f"{dev}执行器进程", "进程查询失败，跑没跑未知")
         else:
-            cat, detail = classify_executor(stop_kind[dev], n)
+            cat, detail = classify_executor(stop_kind[dev], n, unknown_runners)
             add(cat, f"{dev}执行器进程", detail)
     # 5. 状态过期与加载版本（逐台）
     for dev, rdir, stop_path, status_path in DEVICES:
@@ -141,7 +162,7 @@ def main():
         except Exception as e: add("未知", f"{dev}状态", f"读不到: {e}")
     summary = {c: sum(1 for i in items if i["category"] == c) for c in ["正常", "异常", "未知", "计划内"]}
     result = {"generated_at": now.isoformat(timespec="seconds"), "summary": summary, "items": items,
-              "note": "只读对账，只发现不自动修；未知不等于正常；计划内不当故障；有异常退出码2"}
+              "note": "只读对账，只发现不自动修；未知不等于正常；计划内不当故障；异常退出码2/未知退出码3；整套加载版本未证明"}
     with open(args.out, "w", encoding="utf-8") as f: json.dump(result, f, ensure_ascii=False, indent=2)
     md = [f"# 对账结果 {result['generated_at']}", "", f"正常{summary['正常']} 异常{summary['异常']} 未知{summary['未知']} 计划内{summary['计划内']}", ""]
     for cat in ["异常", "未知", "计划内", "正常"]:
@@ -151,5 +172,5 @@ def main():
         md.append("")
     with open(os.path.splitext(args.out)[0] + ".md", "w", encoding="utf-8") as f: f.write("\n".join(md))
     print(json.dumps(summary, ensure_ascii=False))
-    return 2 if summary["异常"] else 0
+    return exit_code(summary)
 if __name__ == "__main__": sys.exit(main())

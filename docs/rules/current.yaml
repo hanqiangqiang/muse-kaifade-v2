@@ -265,7 +265,8 @@ rules:
     requirement: "iPhone>MacBook>其他手机只在撞时间只能选一轮时比；时间够两轮都抽先抽开奖早的，不为等iPhone放掉MacBook"
     scope: "双台"
     source:
-      decided_at: '2026-12-22'
+      decided_at: '2026-12-21'
+      registered_at: '2026-12-22'
       quote_or_keypoint: "iPhone优于MacBook只在撞时间（2026-12-21确认）"
     status:
       design: specified
@@ -281,7 +282,8 @@ rules:
     requirement: "红米等其他手机只在剩2分钟内且最近iPhone/MacBook轮在5分钟外或没有时参加"
     scope: "双台"
     source:
-      decided_at: '2026-12-22'
+      decided_at: '2026-12-19'
+      registered_at: '2026-12-22'
       quote_or_keypoint: "红米门禁双台一致（2026-12-19定）"
     status:
       design: specified
@@ -297,7 +299,8 @@ rules:
     requirement: "接手小米剩40秒以上、华为75秒以上；不巡同一间；两轮分开抽，只有一轮无别的轮可双守；已参加不提前离开"
     scope: "双台"
     source:
-      decided_at: '2026-12-22'
+      decided_at: '2026-12-21'
+      registered_at: '2026-12-22'
       quote_or_keypoint: "接手小米40/华为75（2026-12-21定）"
     status:
       design: specified
@@ -342,7 +345,7 @@ rules:
     change: CHG-20261222-01
   - id: R-BOARD-001
     title: "看板当天历史同一份记录"
-    requirement: "当天明细与历史日历同记录同定性；事实验证后历史同步修正；2026-12-21华为确认应为4不是0"
+    requirement: "当天明细与历史日历同记录同定性；事实验证后历史同步修正；2026-12-21华为分组：凌晨4轮+白天琦儿4轮实际参加未中共8轮，晚间琦儿红米1轮核验确认结果待查，没参加成功2轮；旧说法确认应为4口径不清标待定，不作全天总数；核验确认/实际参加/开奖结果分开"
     scope: "看板"
     source:
       decided_at: '2026-12-22'
@@ -355,7 +358,7 @@ rules:
     verification: "原始记录复算与看板一致"
     acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
     note: "历史未套事实验证"
-    change: CHG-20261222-02
+    change: CHG-20261222-01
   - id: R-XIAOMI-001
     title: "小米恢复用新版"
     requirement: "解除停令且连家里WiFi+插电后用新版启动读回确认加载；补关注17间；查待查16轮；开始抽告诉用户；少一条安静不管"
@@ -457,7 +460,8 @@ rules:
     requirement: "华为提前180秒回直播间，小米保持提前120秒，不擅自改参数"
     scope: "双台"
     source:
-      decided_at: '2026-12-22'
+      decided_at: '2026-12-21'
+      registered_at: '2026-12-22'
       quote_or_keypoint: "小米保持提前120秒；华为保持180秒（2026-12-21定）"
     status:
       design: specified
@@ -498,5 +502,5 @@ rules:
         xiaomi: partial
     verification: "账本模板脚本进正式仓且对账真跑一次"
     acceptance_evidence: "未验收（无自然样本/独立复核证据，2026-12-22审查确认）"
-    note: "2026-12-22第一阶段落地中"
+    note: "对账code_ver仅runner.py哈希前8位，无PID/启动时间/全模块版本，整套加载未证明；补状态证据属CHG-20261222-01抽奖代码待办，未部署"
     change: CHG-20261222-02
