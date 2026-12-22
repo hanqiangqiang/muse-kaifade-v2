@@ -489,7 +489,7 @@ if "--live-fake" in sys.argv:
                     "p=subprocess.Popen([sys.executable, sys.argv[1]]);"
                     "open(sys.argv[2],'w').write(str(p.pid)); time.sleep(30)\n")
         # 阶段1: 华为runner.py. + 小米launcher链(子PID经文件登记)
-        p_dot = spawn([sys.executable, os.path.join(fake_dirs[0][1], "runner.py") + ".", "watchdog.py"])
+        p_dot = spawn([sys.executable, os.path.join(fake_dirs[0][1], "runner.py") + ".", os.path.join(tmp, "dot.pid")])
         pid_file = os.path.join(tmp, "child.pid")
         p_launch = spawn([sys.executable, os.path.join(fake_dirs[1][1], "launch_runner.py"),
                           os.path.join(fake_dirs[1][1], "runner.py"), pid_file])
