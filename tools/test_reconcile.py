@@ -66,7 +66,7 @@ for cmd, want in [(r"python -u C:\fudai\runner\runner.py", "runner"),
                   (r"python --unknown-opt C:\fudai\runner\runner.py", "candidate_unknown"),
                   (r"python -Z C:\fudai\runner\runner.py", "candidate_unknown"),
                   (r"python -u", "candidate_unknown")]:
-    check(f"选项 {cmd[:44]}", role(cmd)["role"], want)
+    check(f"选项 {cmd[:44]}", role(cmd, "py.exe" if cmd.startswith("py ") else "python.exe")["role"], want)
 check("引号空格路径", role(r'"C:\Program Files\Python\python.exe" -u "C:\fudai-xiaomi\runner\runner.py"')["device"], "小米")
 check("other脚本", role(r"python C:\tools\other.py")["role"], "other")
 
@@ -125,7 +125,8 @@ for name, mutate in [("11 CreationDate null", {"CreationDate": None}),
     bad = dict(child); bad.update(mutate)
     check(name + "校验", bool(validate_record(bad)), True)
     counts, unknown, summaries, extra, _, _other = analyze_procs([bad], DIRS)
-    check(name + "不完整不计数", (counts["小米"], proc_evidence(0, False, [bad], extra)[0]), (0, False))
+    check(name + "字段独立计数与不完整", (counts["小米"], proc_evidence(0, False, [bad], extra)[0]),
+          (1 if name == "13 父PID负数" else 0, False))
 check("缺end不完整", bool(parse_proc_output('{"_begin":true}\n' + line(child))[1]), True)
 check("计数不符不完整", bool(parse_proc_output(proto.replace('"count":1', '"count":2'))[1]), True)
 for rc, err in [(1, True), (0, True), (-1, True)]:
@@ -354,7 +355,7 @@ check("git超时保留部分输出", (rc_t, out_t, err_t), (-1, " M x", True))
 # 6 完整入口main: 干净基线+单注入+具体原因+负对照
 import hashlib, tempfile
 def run_main(proc_builder, git_status=("", 0, False), head_err=False, remote_err=False,
-             collect_fn=None, code_ver=None):
+             collect_fn=None, code_ver=None, status_ts="2026-12-22T13:59:30+08:00", clock=None):
     tmp = tempfile.mkdtemp(prefix="recon-main-")
     devices = []
     for dev in ("华为", "小米"):
@@ -363,9 +364,10 @@ def run_main(proc_builder, git_status=("", 0, False), head_err=False, remote_err
             with open(os.path.join(rdir, fn), "w") as f: f.write("# fake\n")
         stop = os.path.join(tmp, dev, "stop"); status = os.path.join(tmp, dev, "status.json")
         with open(stop, "w") as f: f.write('{"kind":"user"}')
-        disk_ver = hashlib.sha256(b"# fake\n").hexdigest()[:8]
+        with open(os.path.join(rdir, "runner.py"), "rb") as fake_disk:
+            disk_ver = hashlib.sha256(fake_disk.read()).hexdigest()[:8]
         with open(status, "w") as f:
-            json.dump({"ts": "2026-12-22T13:59:30+08:00",
+            json.dump({"ts": status_ts,
                        "code_ver": code_ver if code_ver is not None else disk_ver}, f)
         devices.append((dev, rdir, stop, status))
     def fake_run(cmd, cwd=None):
@@ -377,15 +379,16 @@ def run_main(proc_builder, git_status=("", 0, False), head_err=False, remote_err
     buf, ebuf = io.StringIO(), io.StringIO()
     with redirect_stdout(buf), redirect_stderr(ebuf):
         code = main(["--out", out_path], deps={
-            "now": now, "git_dirs": [("正式仓克隆", tmp, "main")], "devices": devices,
+            "now": now, "clock": clock or (lambda: now), "git_dirs": [("仓" + str(i), tmp, "main") for i in range(6)], "devices": devices,
+            "device_dirs": DIRS,
             "run": fake_run,
             "collect_procs": collect_fn or (lambda: (0, False, proc_records, [], 424242))})
     result = json.load(open(out_path, encoding="utf-8"))
     md = open(os.path.splitext(out_path)[0] + ".md", encoding="utf-8").read()
     return code, result, md, buf.getvalue(), ebuf.getvalue()
 def dev_runner(devices, dev="小米", pid=7001):
-    rdir = [d[1] for d in devices if d[0] == dev][0]
-    entry = os.path.join(rdir, "runner.py")
+    rdir = dict(DIRS)[dev]
+    entry = rdir + r"\runner.py"
     return rec(f'python "{entry}"', pid=pid)
 def item_cats(result, item):
     return sorted(i["category"] for i in result["items"] if i["item"] == item)
@@ -395,7 +398,7 @@ check("main干净基线退出0", (code, result["summary"]["异常"], result["sum
 # 单注入小米runner: 异常必须来自小米执行器停令项, 不是Git
 code, result, md, so, se = run_main(lambda d: [dev_runner(d)])
 check("main停令runner具体异常", (code, item_cats(result, "小米执行器进程")), (2, ["异常"]))
-check("main异常非Git触发", item_cats(result, "正式仓克隆"), ["正常"])
+check("main异常非Git触发", item_cats(result, "仓0"), ["正常"])
 # 负对照: 移除runner异常消失(基线已证); 候选不明只未知
 code, result, md, so, se = run_main(lambda d: [rec(r"python .\runner.py", pid=7002)])
 check("main负对照候选只未知", (code, result["summary"]["异常"]), (3, 0))
@@ -418,33 +421,180 @@ check("main boom假密钥0泄漏", "FAKESECRET" in blob5, False)
 # Git单命令带错/抛错不丢已证改动
 code, result, md, so, se = run_main(lambda d: [rec(r"python C:\tools\other.py", pid=7000)],
                                     git_status=(" M x\0", 0, False), remote_err=True)
-check("main远端带错保留改动异常", (code, item_cats(result, "正式仓克隆")), (2, ["异常", "未知"]))
+check("main远端带错保留改动异常", (code, item_cats(result, "仓0")), (2, ["异常", "未知"]))
 code, result, md, so, se = run_main(lambda d: [rec(r"python C:\tools\other.py", pid=7000)],
                                     git_status=("", 0, False), head_err=True)
-check("main HEAD带错未知", (code, item_cats(result, "正式仓克隆")), (3, ["未知"]))
+check("main HEAD带错未知", (code, item_cats(result, "仓0")), (3, ["未知"]))
 # 版本尾换行单注入未知
 code, result, md, so, se = run_main(lambda d: [rec(r"python C:\tools\other.py", pid=7000)],
                                     code_ver="5f0274a0\n")
 check("main版本尾换行未知", (code, result["summary"]["异常"]), (3, 0))
 
 
+# UTC ticks: calendar extremes and sub-microsecond precision, independent expected differences.
+from reconcile import _creation_instant
+for label, left, right, expected in [
+    ("epoch lower boundary", "0001-01-01T00:00:00+08:00", "0001-01-01T00:00:00Z", -28800 * 10_000_000),
+    ("epoch upper boundary", "9999-12-31T23:59:59-12:00", "9999-12-31T23:59:59Z", 43200 * 10_000_000),
+    ("timezone equivalence", "2026-12-22T17:00:00.1234567+08:00", "2026-12-22T09:00:00.1234567Z", 0),
+    ("100ns precision", "2026-12-22T09:00:00.1234567Z", "2026-12-22T09:00:00.1234566Z", 1),
+]:
+    check(label, _creation_instant(left) - _creation_instant(right), expected)
+for invalid_time in ("0000-01-01T00:00:00Z", "2026-02-29T00:00:00Z",
+                     "2026-12-22T00:00:00+14:01", "2026-12-22T00:00:00.12345678Z"):
+    check("invalid creation time", _creation_instant(invalid_time), None)
+
+# Unified evidence model: explicit expected outcomes independent of implementation.
+from reconcile import _creation_instant as ticks
+normal = rec(r"python C:\fudai\runner\runner.py", pid=3101)
+other_exe = dict(normal, ExecutablePath=r"C:\Other\python.exe")
+for permutation in itertools.permutations([normal, other_exe]):
+    c, u, _, e, _, _ = analyze_procs(list(permutation), DIRS)
+    check("exe conflict retains runner", (c["华为"], u, "PROCESS_IDENTITY_CONFLICT" in e), (1, 1, True))
+    c2, u2, _, _, _, _ = analyze_procs(list(permutation) + [normal], DIRS)
+    check("duplicate idempotence under conflict", (c2["华为"], u2), (1, 1))
+conflicting_parent = dict(normal, ParentProcessId=77)
+c, u, _, e, _, _ = analyze_procs([normal, conflicting_parent], DIRS)
+check("parent conflict retains independent runner", (c["华为"], u, "PROCESS_IDENTITY_CONFLICT" in e), (1, 1, True))
+conflicting_dev = dict(normal, CommandLine=r"python C:\fudai-xiaomi\runner\runner.py")
+c, u, _, e, _, _ = analyze_procs([normal, conflicting_dev], DIRS)
+check("device conflict does not assign", (c["华为"], c["小米"], u), (0, 0, 1))
+# Ineligible child cannot create a trusted venv edge.
+bad_kid = rec(r"python C:\fudai-xiaomi\runner\runner.py", pid=3104, ppid=930,
+              creation="2026-12-22T17:00:02+08:00")
+c, u, _, e, _, _ = analyze_procs([venv2_parent, kid_a, bad_kid], DIRS)
+check("venv ineligible child prevents trusted edge", (c["华为"], c["小米"], "VENV_CHAIN_UNPROVEN" in e), (1, 1, True))
+# Legacy array: a duplicate-key element cannot erase complete neighbours.
+array = '[' + json.dumps(normal) + ',{"ProcessId":1,"ProcessId":2},' + json.dumps(child) + ']'
+rs, errs = parse_proc_output(array)
+check("array duplicate key isolates element", (len(rs), rs[0]["ProcessId"], rs[1].get("_malformed"), rs[2]["ProcessId"], errs),
+      (3, 3101, "INVALID_PROCESS_ENVELOPE", 701, ["INVALID_PROCESS_ENVELOPE"]))
+rs, errs = parse_proc_output('[' + json.dumps(normal) + ',{"ProcessId":1')
+check("array truncated tail preserves prefix", (len(rs), rs[0]["ProcessId"], errs), (1, 3101, ["PROCESS_QUERY_TRUNCATED"]))
+# Independent literal status table derived from git-status porcelain-v1 documentation.
+valid_xy = {" M", " T", " A", " D", " R", " C", "D ", "DD", "AU", "UD", "UA", "DU", "AA", "UU", "??", "!!"}
+valid_xy |= {x + y for x in "MTARC" for y in " MTD"}
+for x, y in itertools.product(" MTADRCU?!Z", repeat=2):
+    xy = x + y
+    payload = (xy + " file\0" + ("old\0" if "R" in xy or "C" in xy else "")).encode()
+    got = parse_git_status(payload, 0, False)
+    want = ((0 if xy == "!!" else 1), True) if xy in valid_xy else (None, False)
+    check("porcelain XY " + repr(xy), got, want)
+check("git prefix before truncated rename", parse_git_status(b" M file\0R  new\0", 0, False), (1, False))
+check("git error stream and mismatch coexist", cats(classify_git(1, HEAD, 0, 0, OTHER, True, True, True)), ["异常", "未知", "未知"])
+# Complete main baseline and one injection; no arbitrary fake hash.
+code, result, md, so, se = run_main(lambda d: [dev_runner(d)])
+check("main precise one injection summary", (code, result["overall"], result["summary"]),
+      (2, "异常", {"正常": 12, "异常": 1, "未知": 1, "计划内": 4}))
+check("main exact unknown set", [(i["item"], i["detail"]) for i in result["items"] if i["category"] == "未知"],
+      [("小米状态", "ts=2026-12-22T13:59:30+08:00 无PID/启动时间/全模块版本，整套实际加载未证明")])
+check("main exact executor reason", [i["detail"] for i in result["items"] if i["item"] == "小米执行器进程"],
+      ["用户停令期间有1个已识别执行器进程在跑"])
+check("main no version mismatch", any("不一致" in i["detail"] for i in result["items"]), False)
+# Boundaries around creation-date underflow must not clear other device's findings.
+def extreme_pair(devices):
+    r1 = dev_runner(devices, "小米", 8111)
+    r2 = rec(r"python C:\fudai\runner\runner.py", pid=8112, ppid=8111, creation="0001-01-01T00:00:00+08:00")
+    return [r1, r2]
+code, result, *_ = run_main(extreme_pair)
+check("main extreme timestamp retains anomaly", (code, "异常" in item_cats(result, "小米执行器进程")), (2, True))
+# Duplicate-key array through the actual main entry.
+def collect_array():
+    rows, reasons = parse_proc_output(array)
+    return 0, False, rows, reasons, 424242
+code, result, *_ = run_main([], collect_fn=collect_array)
+check("main malformed array preserves alarm and unknown", (code, "异常" in item_cats(result, "小米执行器进程"), result["summary"]["未知"] > 0), (2, True, True))
+
+# Status age is measured at each read completion, not before Git queries.
+clock_values = iter([now, now + timedelta(seconds=10), now + timedelta(seconds=10),
+                     now + timedelta(seconds=11), now + timedelta(seconds=12)])
+code, result, *_ = run_main(lambda d: [rec(r"python C:\tools\other.py", pid=7000)],
+                            status_ts="2026-12-22T14:00:13+08:00", clock=lambda: next(clock_values))
+check("status updated during read", (code, result["summary"]["未知"], len(result["status_captures"])), (0, 0, 2))
+check("status read timestamp capture", (result["status_captures"][0]["started"], result["status_captures"][0]["finished"]),
+      ("2026-12-22T14:00:06.000000+08:00", "2026-12-22T14:00:16.000000+08:00"))
+# Main fallback preserves independently proved records if aggregate analysis fails.
+import reconcile as reconcile_module
+real_analyze = reconcile_module.analyze_procs
+def fail_batch(records, *args):
+    if len(records) > 1: raise RuntimeError("FAKESECRET-batch")
+    return real_analyze(records, *args)
+try:
+    reconcile_module.analyze_procs = fail_batch
+    code, result, md, so, se = run_main(lambda d: [dev_runner(d), rec(r"python C:\tools\other.py", pid=7000)])
+    check("main analysis failure preserves anomaly", (code, "异常" in item_cats(result, "小米执行器进程"),
+          "PROCESS_ANALYSIS_PARTIAL" in result["process_evidence"]["incomplete_reasons"]), (2, True, True))
+    check("main analysis failure no secret", "FAKESECRET-batch" in (json.dumps(result) + md + so + se), False)
+finally:
+    reconcile_module.analyze_procs = real_analyze
+# Cleanup must never use no-handle PID process termination.
+with open(__file__, encoding="utf-8") as src:
+    test_source = src.read()
+check("no PID-only termination", ("task" + "kill") in test_source.lower(), False)
+
+# A PID with an unverified creation time is still a possible parent identity.
+ambiguous_parent = dict(py_parent, CreationDate="bad")
+c, u, _, e, _, _ = analyze_procs([py_parent, ambiguous_parent, py_child], DIRS)
+check("invalid parent identity prevents edge", (c["小米"], "PY_LAUNCHER_CHILD_UNPROVEN" in e), (1, True))
+# A conflicting parent field on an extra child cannot make a venv chain trusted.
+kid_bad_parent = dict(bad_kid, ParentProcessId=930)
+kid_conflict_parent = dict(kid_bad_parent, ParentProcessId=777)
+c, u, _, e, _, _ = analyze_procs([venv2_parent, kid_a, kid_bad_parent, kid_conflict_parent], DIRS)
+check("possibly related conflicting child blocks edge", "VENV_CHAIN_UNPROVEN" in e, True)
+# Independent main execution: field conflict retains the stopped-device alarm.
+def main_conflict(devices):
+    a = dev_runner(devices); b = dict(a, ExecutablePath=r"C:\Other\python.exe")
+    return [a, b]
+code, result, *_ = run_main(main_conflict)
+check("main conflict retains proven runner", (code, "异常" in item_cats(result, "小米执行器进程"),
+      "PROCESS_IDENTITY_CONFLICT" in result["process_evidence"]["incomplete_reasons"]), (2, True, True))
+
+# A malformed field cannot hide a valid conflicting field in the same observation.
+partial_conflict = dict(normal, ParentProcessId=True,
+                        CommandLine=r"python C:\fudai-xiaomi\runner\runner.py")
+c, u, _, e, _, _ = analyze_procs([normal, partial_conflict], DIRS)
+check("partial row device conflict is local", (c["华为"], c["小米"], "INVALID_PARENT_PID" in e,
+      "PROCESS_IDENTITY_CONFLICT" in e), (0, 0, True, True))
+
+# More counterexamples pass through main, with exact device findings.
+code, result, *_ = run_main(lambda d: [venv2_parent, kid_a, bad_kid])
+check("main venv ineligible child", (code, "异常" in item_cats(result, "华为执行器进程"),
+      "异常" in item_cats(result, "小米执行器进程"),
+      "VENV_CHAIN_UNPROVEN" in result["process_evidence"]["incomplete_reasons"]), (2, True, True, True))
+code, result, *_ = run_main(lambda d: [py_parent, ambiguous_parent, py_child])
+check("main ambiguous parent", (code, "异常" in item_cats(result, "小米执行器进程"),
+      "PY_LAUNCHER_CHILD_UNPROVEN" in result["process_evidence"]["incomplete_reasons"]), (2, True, True))
+code, result, *_ = run_main(lambda d: [rec(r"python C:\tools\other.py", pid=7000)], git_status=(" T file\0", 0, False))
+check("main git type change", (code, result["summary"]["异常"]), (2, 6))
+code, result, *_ = run_main(lambda d: [rec(r"python C:\tools\other.py", pid=7000)], git_status=("?M file\0", 0, False))
+check("main invalid XY unknown", (code, result["summary"]["异常"], result["summary"]["未知"]), (3, 0, 6))
+code, result, *_ = run_main(lambda d: [rec(r"python C:\tools\other.py", pid=7000)], git_status=("!! file\0", 0, False))
+check("main ignored entry is clean", (code, result["summary"]["异常"], result["summary"]["未知"]), (0, 0, 0))
+code, result, *_ = run_main(lambda d: [rec(r"python C:\tools\other.py", pid=7000)], git_status=(" M file\0R  new\0", 0, False))
+check("main git prefix retained", (code, result["summary"]["异常"], result["summary"]["未知"]), (2, 6, 6))
+
+# The queried executable name, not a forged argv[0], determines interpreter identity.
+spoofed = rec(r"python C:\fudai\runner\runner.py", name="py.exe", pid=9901)
+c, u, _, _, _, _ = analyze_procs([spoofed], DIRS)
+check("py with forged python argv is unknown", (c["华为"], u), (0, 1))
+
+unlinked_kid = dict(kid_a, ProcessId=9191, ParentProcessId=None)
+c, u, _, e, _, _ = analyze_procs([venv2_parent, kid_a, unlinked_kid], DIRS)
+check("unlinked potential child prevents venv promotion", "VENV_CHAIN_UNPROVEN" in e, True)
+
 if "--live-fake" in sys.argv:
     import subprocess, tempfile, time
     from reconcile import collect_procs, _creation_instant
     tmp = tempfile.mkdtemp(prefix="reconcile-fake-")
     fake_dirs = [("华为", os.path.join(tmp, "huawei")), ("小米", os.path.join(tmp, "xiaomi"))]
-    registered = {}  # pid -> {"proc": Popen或None, "creation": 登记时创建时间}
+    owned = []
     def spawn(args):
-        p = subprocess.Popen(args); registered[p.pid] = {"proc": p, "creation": None}; return p
+        p = subprocess.Popen(args); owned.append(p); return p
     def register_child(pid):
-        registered[pid] = {"proc": None, "creation": None}
+        # Identification only: ownership of each child stays with its launcher.
+        return pid
     def snapshot_creations():
-        _, _, records, _, _ = collect_procs()
-        by_pid = {r.get("ProcessId"): r for r in records if isinstance(r, dict)}
-        for pid, info in registered.items():
-            if info["creation"] is None and pid in by_pid:
-                info["creation"] = by_pid[pid].get("CreationDate")
-        return by_pid
+        return None
     def collect():
         time.sleep(2)
         rc, errp, records, reasons, qpid = collect_procs()
@@ -457,37 +607,30 @@ if "--live-fake" in sys.argv:
         mine = [x for x in summaries if x["pid"] == pid]
         check(f"假进程逐实例[{label}]", [(x["role"], x["device"]) for x in mine], [(want_role, want_device)])
     def cleanup():
-        # 只处理登记表: 有句柄用句柄; 无句柄清理前复核PID+创建时间,
-        # 身份变化/不可核不杀且测试失败; 不按父PID扩大范围
-        try:
-            _, _, records, _, _ = collect_procs()
-            by_pid = {r.get("ProcessId"): r for r in records if isinstance(r, dict)}
-        except Exception:
-            by_pid = {}
-        for pid, info in list(registered.items()):
-            proc = info["proc"]
-            if proc is not None:
-                if proc.poll() is None: proc.terminate()
+        for proc in owned[:]:
+            try:
+                rc = proc.wait(timeout=20)
+                if rc != 0: fails.append(f"fake process exited with status {rc}")
+            except subprocess.TimeoutExpired:
+                fails.append("fake process cleanup timed out")
+                proc.terminate()
                 try: proc.wait(timeout=5)
-                except Exception: proc.kill()
-            elif pid in by_pid:
-                now_creation = by_pid[pid].get("CreationDate")
-                if info["creation"] is None or _creation_instant(now_creation) != _creation_instant(info["creation"]):
-                    fails.append(f"假进程清理身份不一致不杀 pid={pid}")
-                else:
-                    subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
-        registered.clear(); time.sleep(1)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    try: proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired: fails.append("owned process exit unconfirmed")
+            owned.remove(proc)
     try:
         for _, d in fake_dirs:
             os.makedirs(d)
             with open(os.path.join(d, "runner.py"), "w") as f:
                 f.write("import os,sys,time;"
                         "open(sys.argv[1],'w').write(str(os.getpid())) if len(sys.argv)>1 else None;"
-                        "time.sleep(30)\n")
+                        "time.sleep(8)\n")
         with open(os.path.join(fake_dirs[1][1], "launch_runner.py"), "w") as f:
             f.write("import subprocess,sys,time,os;"
                     "p=subprocess.Popen([sys.executable, sys.argv[1]]);"
-                    "open(sys.argv[2],'w').write(str(p.pid)); time.sleep(30)\n")
+                    "open(sys.argv[2],'w').write(str(p.pid)); sys.exit(p.wait())\n")
         # 阶段1: 华为runner.py. + 小米launcher链(子PID经文件登记)
         p_dot = spawn([sys.executable, os.path.join(fake_dirs[0][1], "runner.py") + ".", os.path.join(tmp, "dot.pid")])
         pid_file = os.path.join(tmp, "child.pid")
@@ -505,7 +648,7 @@ if "--live-fake" in sys.argv:
         # 阶段2: py链(子PID自报文件登记) + 混合后缀候选不明
         py_pid_file = os.path.join(tmp, "py-child.pid")
         p_py = spawn(["py", "-3.12", os.path.join(fake_dirs[1][1], "runner.py"), py_pid_file])
-        p_mix = spawn([sys.executable, os.path.join(fake_dirs[0][1], "runner.py") + " ."])
+        p_mix = spawn([sys.executable, "-c", "import time; time.sleep(8)", os.path.join(fake_dirs[0][1], "runner.py") + " ."])
         time.sleep(2)
         py_child_pid = int(open(py_pid_file).read().strip()); register_child(py_child_pid)
         snapshot_creations()
