@@ -320,6 +320,15 @@ try:
     import display_profile
 except Exception:
     display_profile = None
+
+if display_profile is not None:
+    GateRevoked = display_profile.GateRevoked
+    GateUnknownTimeout = display_profile.GateUnknownTimeout
+else:
+    class GateRevoked(BaseException):
+        pass
+    class GateUnknownTimeout(BaseException):
+        pass
 DEVICE_LOCK = DeviceLock("runner") if DeviceLock else None
 # 双台协同(2026-12-16用户: 小米华为数据利用起来分工, 不各抽各的)
 try:
@@ -376,8 +385,75 @@ def _check_ownership():
         raise LockLost("runner heartbeat")
 
 
+_GATE_GUARD = None
+
+def _gate_start(confirmed=False):
+    global _GATE_GUARD
+    if not CFG.get("four_conditions"):
+        return
+    if display_profile is None:
+        raise RuntimeError("display_profile模块缺失")
+    if not confirmed:
+        raise GateUnknownTimeout("启动前未完成完整门禁确认")
+    if _GATE_GUARD is not None:
+        return
+    guard = display_profile.GateGuard(
+        battery_probe=lambda: display_profile.gate_check_battery(CFG["device"]),
+        wifi_probe=lambda: display_profile.gate_check_wifi(CFG["device"]),
+        initial_ok=True,
+        battery_interval_s=1.0,
+        wifi_interval_s=5.0,
+        unknown_timeout_s=30.0,
+    )
+    _GATE_GUARD = guard
+    try:
+        guard.start()
+    except BaseException:
+        _GATE_GUARD = None
+        guard.stop()
+        raise
+
+def _gate_stop():
+    global _GATE_GUARD
+    guard = _GATE_GUARD
+    _GATE_GUARD = None
+    if guard is not None:
+        guard.stop()
+
+def _gate_checkpoint():
+    if not CFG.get("four_conditions"):
+        return
+    if _GATE_GUARD is None:
+        raise GateUnknownTimeout("看守器未启动，禁止设备操作")
+    _GATE_GUARD.checkpoint()
+
+def _device_action(func, *args, **kwargs):
+    if not CFG.get("four_conditions"):
+        return DEVICE_LOCK.perform(func, *args, **kwargs)
+    if _GATE_GUARD is None:
+        raise GateUnknownTimeout("看守器未启动，禁止设备操作")
+    with _GATE_GUARD.action():
+        return DEVICE_LOCK.perform(func, *args, **kwargs)
+
+def _is_adb_transport_command(args, kwargs):
+    import shlex
+    cmd = args[0] if args else kwargs.get("args", ())
+    if isinstance(cmd, str):
+        tokens = shlex.split(cmd)
+    elif isinstance(cmd, (list, tuple)):
+        tokens = [str(x) for x in cmd]
+    else:
+        return False
+    if len(tokens) >= 2 and tokens[1].lower() in ("connect", "disconnect"):
+        return True
+    if len(tokens) >= 4 and tokens[1].lower() == "-s" and tokens[3].lower() in ("connect", "disconnect"):
+        return True
+    return False
+
 def _device_run(*args, **kwargs):
-    return DEVICE_LOCK.perform(subprocess.run, *args, **kwargs)
+    if CFG.get("four_conditions") and _is_adb_transport_command(args, kwargs):
+        return DEVICE_LOCK.perform(subprocess.run, *args, **kwargs)
+    return _device_action(subprocess.run, *args, **kwargs)
 
 
 def _display_run(*args, **kwargs):
@@ -1284,7 +1360,11 @@ def _patrol_remaining():
 
 def _patrol_sleep(seconds):
     left = _patrol_remaining()
-    time.sleep(seconds if left is None else min(seconds, left))
+    delay = seconds if left is None else min(seconds, left)
+    if CFG.get("four_conditions") and _GATE_GUARD is not None:
+        _GATE_GUARD.wait(delay)
+    else:
+        time.sleep(delay)
     _patrol_remaining()
 
 def _patrol_cutoff(queue_items, now, room=None):
@@ -1303,10 +1383,7 @@ def _return_list_proven(deadline):
     finally:
         _PATROL_CUTOFF[0] = previous
 
-def _req(path, data=None, timeout=15):
-    left = _patrol_remaining()  # 巡房预算: 单步请求超时按剩余预算截断
-    if left is not None:
-        timeout = min(timeout, left)
+def _req_http(path, data=None, timeout=15):
     # 单步超时上限15秒(2026-12-14 12:25停更): 读屏正常3-8秒, 点按/滑动<2秒;
     # 旧40秒让单步卡住最长拖40秒、读屏重试拖124秒, 队列轮次直接过期
     r = urllib.request.Request(BASE + path,
@@ -1315,6 +1392,16 @@ def _req(path, data=None, timeout=15):
     with urllib.request.urlopen(r, timeout=timeout) as f:
         b = f.read()
         return json.loads(b) if b[:1] == b"{" else b
+
+def _req(path, data=None, timeout=15):
+    left = _patrol_remaining()
+    if left is not None:
+        timeout = min(float(timeout), float(left))
+    base_path = str(path).split("?", 1)[0]
+    readonly = base_path in ("/ocr", "/health", "/shot")
+    if CFG.get("four_conditions") and readonly and _GATE_GUARD is not None:
+        return _GATE_GUARD.call_readonly(_req_http, path, data, timeout)
+    return _req_http(path, data, timeout)
 
 def ocr():
     t0 = time.time(); last = None
@@ -1347,7 +1434,7 @@ def _action_req(path, data, retries=0):
     last = None
     for i in range(retries + 1):
         try:
-            return DEVICE_LOCK.perform(_req, path, data)
+            return _device_action(_req, path, data)
         except GateBusy:
             return {"ok": False, "err": "gate_busy", "dispatched": False}
         except Exception as e:
@@ -1499,6 +1586,16 @@ def apply_display(profile, reason):
          f"pending={data.get('pending')} error={data.get('error')}")
     return ok, data
 
+_apply_display_unwrapped = apply_display
+
+def apply_display(profile, reason):
+    if profile == "draw" and CFG.get("four_conditions"):
+        if _GATE_GUARD is None:
+            raise GateUnknownTimeout("抽奖显示切换时看守器未启动")
+        with _GATE_GUARD.action():
+            return _apply_display_unwrapped(profile, reason)
+    return _apply_display_unwrapped(profile, reason)
+
 def guarding_future():
     if GUARD and (GUARD.get("state") == "unknown" or GUARD.get("draw_epoch", 0) > time.time()):
         return True
@@ -1587,7 +1684,7 @@ DOUYIN_PKG = "com.ss.android.ugc.aweme"
 def foreground_pkg():
     try:
         r = subprocess.run(["adb", "-s", CFG["device"], "shell",
-                            "dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'"],
+                            "dumpsys window displays | grep -E 'mCurrentFocus|mFocusedApp'"],
                            capture_output=True, timeout=12)
         out = (r.stdout or b"").decode(errors="ignore")
         m = re.search(r"mCurrentFocus=Window\{[^}]*\s([\w.]+)/", out)
@@ -1680,9 +1777,9 @@ def ensure_douyin_foreground(room="列表页"):
     # 先拉起抖音再走回列表; 只拉起不强停, 不打断已有页面状态
     _patrol_remaining()
     pkg = foreground_pkg()
-    if pkg is None or pkg == DOUYIN_PKG:
-        # 识别不出前台时不乱拉起: monkey 拉已在前台的抖音可能把直播间顶回首页
+    if pkg == DOUYIN_PKG:
         return False
+    # 前台不是抖音或识别不出(None): 插电连家里WiFi时照常切回抖音抽(2026-12-23用户定, 不加前台门禁)
     t0 = time.time()
     try:
         _device_run(["adb", "-s", CFG["device"], "shell", "monkey", "-p", DOUYIN_PKG,
@@ -3855,9 +3952,13 @@ def main():
         return
     if organize_gate(pj=load_possibly_joined()) == "organize_wait" or gap_gate(pj=load_possibly_joined()) == "gap_wait":
         alog("整理阶段","停抽待命","整理/中间时段启动不切抽奖显示配置, 主循环待命到恢复时间再查两条标准切配置")
+    elif CFG.get("four_conditions") and not CFG.get("display_profile"):
+        _gate_start(confirmed=True)
     elif not CFG.get("display_profile"):
         pass
     else:
+        if CFG.get("four_conditions"):
+            _gate_start(confirmed=True)
         _dok,_ddata=apply_display("draw", "两条标准满足开抽前切抽奖配置")
         if not _dok:
             alog("通道","停抽","抽奖显示配置未切成/读回不符, 不按错坐标抽, 恢复原版待重试")
@@ -3871,6 +3972,12 @@ def main():
     qualification_table()
     try:
         recover_possibly_joined(_status_snapshot)
+    except (GateRevoked, GateUnknownTimeout) as e:
+        alog("通道","停抽归还",f"启动恢复守房时两条标准失效/未知超时, 不再操作手机: {e}")
+        _gate_stop()
+        restore_original(f"启动恢复时门禁失效: {e}")
+        _cleanup_locks(lock)
+        return
     except Exception as e:
         alog("守房", "续守异常", str(e))
         if GUARD or load_possibly_joined():
@@ -3891,15 +3998,8 @@ def main():
     _exit_reason="crash_or_unknown"
     try:
         while time.time() < deadline and not os.path.exists(stop_file):
-            if CFG.get("four_conditions") and time.time()-_last_gate>60:
-                _last_gate=time.time()
-                _gok,_greason=gate_check()
-                if not _gok and guarding_future() and "门禁未知" in _greason:
-                    alog("通道","守房","已守房中门禁未知不打断守房, 开奖后再查两条标准")
-                elif not _gok:
-                    alog("通道","停抽归还",f"触发条件失效立刻停抽: {_greason}")
-                    _exit_reason=f"gate_fail: {_greason}"
-                    return
+            if CFG.get("four_conditions") and _GATE_GUARD is not None:
+                _gate_checkpoint()
             if DEVICE_LOCK is not None and DEVICE_LOCK.held:
                 _check_ownership()
             CFG = load_config()
@@ -3910,6 +4010,7 @@ def main():
             if _og == "organize_wait":
                 _gap_waiting = False
                 if not _organize_waiting:
+                    _gate_stop()
                     _organize_waiting = True
                     alog("整理阶段", "停抽待命", f"{CFG.get('organize_start', '03:00')}-{CFG.get('organize_end', '08:00')}不巡房/不参加新轮/不返房/不刷视频, 已参加守房收尾不受影响, {CFG.get('organize_end', '08:00')}自动恢复")
                     if DEVICE_LOCK is not None and DEVICE_LOCK.held:
@@ -3928,6 +4029,7 @@ def main():
                     _gap_waiting = True
                     alog("中间时段", "停抽待命", f"{gap_label()}停抽待命不巡房/不参加新轮/不返房, 已参加守房收尾不受影响, 华为每半小时刷3个短视频看评论")
                     if CFG.get("four_conditions"):
+                        _gate_stop()
                         try: restore_original("中间时段不抽")
                         except Exception: pass
                         if DEVICE_LOCK is not None and DEVICE_LOCK.held:
@@ -3973,6 +4075,7 @@ def main():
                     if not _gok:
                         alog("中间时段", "停抽归还", f"恢复时间已到但两条标准不满足不抽: {_greason}")
                         _exit_reason = f"gate_fail: {_greason}"; return
+                    _gate_start(confirmed=True)
                     _dok, _ddata = apply_display("draw", "中间时段结束恢复开抽切抽奖配置")
                     if not _dok:
                         alog("中间时段", "停抽", "恢复开抽抽奖显示配置未切成/读回不符, 恢复原版待重试")
@@ -3991,6 +4094,8 @@ def main():
                 if not _gok:
                     alog("整理阶段", "停抽归还", f"恢复时间已到但两条标准不满足不抽: {_greason}")
                     _exit_reason = f"gate_fail: {_greason}"; return
+                if CFG.get("four_conditions"):
+                    _gate_start(confirmed=True)
                 _dok, _ddata = (apply_display("draw", "整理阶段结束恢复开抽切抽奖配置") if CFG.get("display_profile") else (True, {}))
                 if not _dok:
                     alog("整理阶段", "停抽", "恢复开抽抽奖显示配置未切成/读回不符, 恢复原版待重试")
@@ -4216,6 +4321,10 @@ def main():
                 if GUARD or load_possibly_joined(): continue
                 try: navigate_to_list()
                 except Exception: pass
+    except (GateRevoked, GateUnknownTimeout) as e:
+        _exit_reason=f"gate_fail: {e}"
+        alog("通道","停抽归还",f"两条标准失效/未知超时立刻停抽, 不再点按手机: {e}")
+        return
     except Exception:
         _exit_reason="crash"
         raise
@@ -4223,6 +4332,7 @@ def main():
         if _exit_reason == "crash_or_unknown":
             _exit_reason="deadline_or_stop_file"
     finally:
+        _gate_stop()
         if DEVICE_LOCK.lost:
             raise LockLost("keep guard and claim")
         try: save_queue()

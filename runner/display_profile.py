@@ -294,3 +294,306 @@ def gate_check(device, adb_path=None, run=None):
         return True, "两条标准满足 wifi=Younger的wifi_5G 插电充电中", True
     except Exception as e:
         return False, "gate检查异常%s" % e, False
+class GateRevoked(BaseException):
+    """两条使用标准已明确失效。"""
+
+class GateUnknownTimeout(BaseException):
+    """门禁未知超过等待上限。"""
+
+def _gate_text(value):
+    if isinstance(value, bytes):
+        return value.decode(errors="replace")
+    return str(value or "")
+
+def gate_check_battery(device, adb_path=None, run=None):
+    run = run or _default_run
+    adb = adb_path or default_adb_path()
+    try:
+        rc, out, err = run(
+            [adb, "-s", device, "shell", "dumpsys battery"], 2
+        )
+        if rc != 0:
+            return False, "门禁未知: 电池查询失败", False
+        out = _gate_text(out)
+        if "AC powered: true" in out or "USB powered: true" in out:
+            return True, "插电充电中", True
+        if ("AC powered: false" in out
+                and "USB powered: false" in out):
+            return False, "未插电充电", True
+        return False, "门禁未知: 电池字段不完整", False
+    except Exception as e:
+        return False, "门禁未知: 电池检查异常 %s" % e, False
+
+def gate_check_wifi(device, adb_path=None, run=None):
+    import re
+    run = run or _default_run
+    adb = adb_path or default_adb_path()
+    try:
+        rc, out, err = run([adb, "-s", device, "get-state"], 2)
+        if rc != 0 or _gate_text(out).strip() != "device":
+            return False, "门禁未知: adb未连通", False
+        rc, out, err = run(
+            [adb, "-s", device, "shell",
+                "dumpsys wifi | grep -m1 -E 'mWifiInfo|SSID:'"], 4
+        )
+        if rc != 0:
+            return False, "门禁未知: WiFi读取失败", False
+        out = _gate_text(out)
+        if not out.strip():
+            return False, "门禁未知: WiFi输出为空", False
+        pos = out.find("Younger")
+        while pos >= 0:
+            prev = out[pos - 1] if pos > 0 else ""
+            end = pos + len("Younger")
+            next_char = out[end] if end < len(out) else ""
+            prev_ok = not (prev and prev.isascii() and prev.isalnum())
+            next_ok = not (next_char and ((next_char.isascii() and next_char.isalnum()) or next_char in "_-"))
+            if prev_ok and next_ok:
+                return True, "家庭WiFi确认", True
+            pos = out.find("Younger", pos + 1)
+        return False, "不在家里WiFi", True
+    except Exception as e:
+        return False, "门禁未知: WiFi检查异常 %s" % e, False
+
+class GateGuard:
+    def __init__(
+        self,
+        battery_probe,
+        wifi_probe,
+        initial_ok=False,
+        battery_interval_s=1.0,
+        wifi_interval_s=5.0,
+        unknown_timeout_s=30.0,
+    ):
+        import threading
+        import time
+        self._time = time
+        self._battery_probe = battery_probe
+        self._wifi_probe = wifi_probe
+        self._battery_interval = max(0.2, float(battery_interval_s))
+        self._wifi_interval = max(1.0, float(wifi_interval_s))
+        self._unknown_timeout = max(1.0, float(unknown_timeout_s))
+        self._action_lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._condition = threading.Condition(self._lock)
+        self._stop_event = threading.Event()
+        self._revoked = threading.Event()
+        self._pending = threading.Event()
+        now = time.monotonic()
+        seed = bool(initial_ok)
+        self._battery_ok = seed
+        self._wifi_ok = seed
+        self._last_battery = now if seed else 0.0
+        self._last_wifi = now if seed else 0.0
+        self._state = "ok" if seed else "unknown"
+        self._reason = "启动检查已通过" if seed else "门禁尚未确认"
+        self._unknown_since = None if seed else now
+        self._pending_since = None
+        self._revocation_reason = None
+        self._thread = None
+        self._started = False
+        self._stopped = False
+
+    @property
+    def state(self):
+        with self._lock:
+            return self._state
+
+
+    @property
+    def reason(self):
+        with self._lock:
+            return self._revocation_reason or self._reason
+
+    @property
+    def revoked(self):
+        return self._revoked.is_set()
+
+    def _refresh_locked(self):
+        if self._stopped:
+            self._state = "stopped"
+            return
+        if self._revoked.is_set():
+            self._state = "revoked"
+            return
+        if self._pending.is_set():
+            self._state = "unknown"
+            return
+        if self._battery_ok and self._wifi_ok:
+            self._state = "ok"
+            self._unknown_since = None
+            return
+        self._state = "unknown"
+        if self._unknown_since is None:
+            self._unknown_since = self._time.monotonic()
+
+    def _update(self, name, result):
+        try:
+            ok, reason, adb_ok = result
+            ok = bool(ok)
+            reason = str(reason)
+            adb_ok = bool(adb_ok)
+        except Exception as e:
+            ok = False
+            adb_ok = False
+            reason = "门禁未知: 探测结果异常 %s" % e
+        if not ok:
+            with self._lock:
+                now = self._time.monotonic()
+                self._pending.set()
+                self._pending_since = now
+                self._reason = reason
+                if self._unknown_since is None:
+                    self._unknown_since = now
+        with self._action_lock:
+            with self._lock:
+                if self._stopped:
+                    self._pending.clear()
+                    return
+                if name == "battery":
+                    self._battery_ok = ok
+                    if ok:
+                        self._last_battery = self._time.monotonic()
+                elif name == "wifi":
+                    self._wifi_ok = ok
+                    if ok:
+                        self._last_wifi = self._time.monotonic()
+                if not ok and adb_ok:
+                    self._revocation_reason = reason
+                    self._revoked.set()
+                self._reason = reason
+                self._pending.clear()
+                self._pending_since = None
+                self._refresh_locked()
+                self._condition.notify_all()
+
+    def _call_probe(self, probe):
+        try:
+            result = probe()
+            ok, reason, adb_ok = result
+            return bool(ok), str(reason), bool(adb_ok)
+        except Exception as e:
+            return False, "门禁未知: 探测异常 %s" % e, False
+
+    def _run(self):
+        next_battery = self._time.monotonic()
+        next_wifi = next_battery + self._wifi_interval
+        while not self._stop_event.is_set():
+            now = self._time.monotonic()
+            if now >= next_battery:
+                try:
+                    result = self._battery_probe()
+                except Exception as e:
+                    result = (False, "门禁未知: 电池探测异常 %s" % e, False)
+                self._update("battery", result)
+                next_battery = self._time.monotonic() + self._battery_interval
+                if self._revoked.is_set():
+                    return
+            now = self._time.monotonic()
+            if now >= next_wifi:
+                try:
+                    result = self._wifi_probe()
+                except Exception as e:
+                    result = (False, "门禁未知: WiFi探测异常 %s" % e, False)
+                self._update("wifi", result)
+                next_wifi = self._time.monotonic() + self._wifi_interval
+                if self._revoked.is_set():
+                    return
+            delay = max(0.01, min(next_battery, next_wifi) - self._time.monotonic())
+            self._stop_event.wait(min(0.1, delay))
+
+    def start(self):
+        if self._started or self._stopped:
+            return
+        self._started = True
+        import threading
+        self._thread = threading.Thread(
+            target=self._run,
+            name="fudai-gate-guard",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def stop(self):
+        with self._lock:
+            if self._stopped:
+                return
+            self._stopped = True
+            self._refresh_locked()
+            self._condition.notify_all()
+        self._stop_event.set()
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=0.2)
+
+
+    def _wait_ready(self):
+        while not self._check():
+            with self._condition:
+                self._condition.wait(timeout=0.1)
+
+    class _Action:
+        def __init__(self, guard): self.guard, self.held = guard, False
+        def __enter__(self):
+            while True:
+                self.guard._wait_ready()
+                self.guard._action_lock.acquire()
+                try:
+                    if self.guard._check():
+                        self.held = True
+                        return self
+                except BaseException:
+                    self.guard._action_lock.release()
+                    raise
+                self.guard._action_lock.release()
+        def __exit__(self, *exc):
+            if self.held: self.held = False; self.guard._action_lock.release()
+            return False
+
+    def action(self):
+        return self._Action(self)
+
+    def checkpoint(self):
+        self._wait_ready()
+
+    def wait(self, seconds):
+        end = self._time.monotonic() + max(0.0, float(seconds))
+        while True:
+            self._wait_ready()
+            remaining = end - self._time.monotonic()
+            if remaining <= 0: return
+            with self._condition:
+                self._condition.wait(timeout=min(0.1, remaining))
+    def _check(self):
+        with self._lock:
+            if self._stopped: raise GateRevoked("门禁看守器已停止")
+            if self._revoked.is_set(): raise GateRevoked(self._revocation_reason or self._reason)
+            self._refresh_locked()
+            if self._state == "ok" and not self._pending.is_set():
+                return True
+            since = self._pending_since if self._pending.is_set() else self._unknown_since
+            if since is not None and self._time.monotonic() - since >= self._unknown_timeout:
+                raise GateUnknownTimeout("门禁未知超过30秒: %s" % self._reason)
+            return False
+
+    def call_readonly(self, func, *args, **kwargs):
+        import threading
+        self._wait_ready()
+        done = threading.Event()
+        result = []
+        def worker():
+            try:
+                result.append((True, func(*args, **kwargs)))
+            except BaseException as e:
+                result.append((False, e))
+            finally:
+                done.set()
+        thread = threading.Thread(target=worker, name="fudai-readonly-http", daemon=True)
+        thread.start()
+        while not done.wait(0.1):
+            self.checkpoint()
+        self.checkpoint()
+        ok, value = result[0]
+        if not ok:
+            raise value
+        return value
