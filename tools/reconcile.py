@@ -76,10 +76,13 @@ def classify_executor(stop_kind, runner_count, unknown_runners=0, evidence_compl
         out.append(("异常", f"用户停令期间有{runner_count}个已识别执行器进程在跑"))
     if runner_count > 1:
         out.append(("异常", f"同一台有{runner_count}个已识别执行器进程，重复控制"))
-    if not evidence_complete:
-        out.append(("未知", "进程查询不完整（带错误/字段缺失/命令行不可读/空结果未证明），不能判没跑"))
-    if unknown_runners > 0:
-        out.append(("未知", f"有{unknown_runners}个候选执行器归属/入口不明，不能判没跑"))
+    if not evidence_complete or unknown_runners > 0:
+        reasons = []
+        if not evidence_complete:
+            reasons.append("进程查询不完整（带错误/字段缺失/命令行不可读/空结果未证明）")
+        if unknown_runners > 0:
+            reasons.append(f"有{unknown_runners}个候选执行器归属/入口不明")
+        out.append(("未知", "；".join(reasons) + "，不能判没跑"))
     if out: return out
     if stop_kind == "user":
         return [("计划内", "用户停令在位，完整查询确认执行器没跑")]
@@ -181,7 +184,10 @@ def validate_record(rec):
     if not nonblank(exe): reasons.append("INVALID_EXECUTABLE_PATH")
     if nonblank(name) and nonblank(exe):
         base = exe.replace("/", "\\").rsplit("\\", 1)[-1].lower()
-        if base not in (name.lower(), name.lower() + ".exe"):
+        expected = name.lower()
+        if not expected.endswith(".exe"):
+            expected += ".exe"
+        if base != expected:
             reasons.append("NAME_EXE_MISMATCH")
     command = rec.get("CommandLine")
     if not isinstance(command, str) or not command.strip(): reasons.append("INVALID_COMMAND_LINE")
@@ -250,9 +256,15 @@ class _JSONObject(dict):
         self.duplicate = len({k for k, _ in pairs}) != len(pairs)
 
 def _has_duplicate(value):
-    if isinstance(value, _JSONObject):
-        return value.duplicate or any(_has_duplicate(v) for v in value.values())
-    if isinstance(value, list): return any(_has_duplicate(v) for v in value)
+    """Iterative duplicate-key walk; deep but bounded JSON must not recurse in Python."""
+    pending = [value]
+    while pending:
+        current = pending.pop()
+        if isinstance(current, _JSONObject):
+            if current.duplicate: return True
+            pending.extend(current.values())
+        elif isinstance(current, list):
+            pending.extend(current)
     return False
 
 def _recover_array_prefix(text):
@@ -299,12 +311,33 @@ def collect_procs():
         return -1, True, [], ["PROCESS_QUERY_START_FAILED"], None
     try:
         out, err = p.communicate(timeout=60)
+    except subprocess.TimeoutExpired as exc:
+        # communicate() may raise with the already-read prefix in .output. A
+        # second communicate() normally returns the complete stream, but some
+        # cleanup races/mocks return it empty. Prefer the second complete result
+        # when present; otherwise retain the TimeoutExpired prefix. A timeout is
+        # always incomplete, regardless of how many rows were already collected.
+        try: p.kill()
+        except Exception: pass
+        try:
+            final_out, final_err = p.communicate(timeout=10)
+        except Exception as cleanup_exc:
+            final_out = getattr(cleanup_exc, "output", None)
+            final_err = getattr(cleanup_exc, "stderr", None)
+        out = final_out if final_out else (exc.output or "")
+        err = final_err if final_err else (exc.stderr or "")
+        if isinstance(out, bytes): out = out.decode("utf-8", "replace")
+        if isinstance(err, bytes): err = err.decode("utf-8", "replace")
+        records, reasons = parse_proc_output(out)
+        return -1, True, records, sorted(set(reasons + ["PROCESS_QUERY_TIMEOUT"])), p.pid
     except Exception:
-        p.kill()
+        try: p.kill()
+        except Exception: pass
         try: out, err = p.communicate(timeout=10)
         except Exception: out, err = "", "timeout"
+        if isinstance(out, bytes): out = out.decode("utf-8", "replace")
         records, reasons = parse_proc_output(out)
-        return -1, True, records, reasons + ["PROCESS_QUERY_TIMEOUT"], p.pid
+        return -1, True, records, sorted(set(reasons + ["PROCESS_QUERY_FAILED"])), p.pid
     records, reasons = parse_proc_output(out)
     return p.returncode, bool(err and err.strip()), records, reasons, p.pid
 
@@ -416,9 +449,11 @@ def _components(path_text):
         if comp == "..":
             if parts: parts.pop()
             continue
-        if "~" in comp or comp.endswith(" ") or comp.endswith("..") or not comp.rstrip("."):
+        normalized = comp.rstrip(".")
+        if ("~" in comp or comp.endswith(" ") or comp.endswith("..") or
+                not normalized or normalized.endswith(" ")):
             return None
-        parts.append(comp.rstrip(".").lower())
+        parts.append(normalized.lower())
     return [m.group(1).lower() + ":"] + parts
 
 def _is_python(rec):
@@ -438,6 +473,14 @@ def classify_proc(rec, device_dirs):
     entry_role为受控枚举, 不输出任意文件名; entry_comps仅内部链条比对。"""
     if not _is_python(rec):
         return {"role": "other", "device": None, "entry_role": "other", "entry_comps": None}
+    name = str(rec.get("Name", "")).lower()
+    executable = rec.get("ExecutablePath")
+    if not isinstance(executable, str) or not executable.strip():
+        return {"role": "candidate_unknown", "device": None, "entry_role": "unknown", "entry_comps": None}
+    executable_base = executable.replace("/", "\\").rsplit("\\", 1)[-1].lower()
+    expected_executable = name if name.endswith(".exe") else name + ".exe"
+    if executable_base != expected_executable:
+        return {"role": "candidate_unknown", "device": None, "entry_role": "unknown", "entry_comps": None}
     cmdline = rec.get("CommandLine") if isinstance(rec.get("CommandLine"), str) else ""
     kind, entry, exe = parse_entry(cmdline)
     observed_name = str(rec.get("Name", "")).lower().removesuffix(".exe")
@@ -448,13 +491,18 @@ def classify_proc(rec, device_dirs):
         return {"role": "candidate_unknown", "device": None, "entry_role": "unknown", "entry_comps": None}
     if kind == "none":
         return {"role": "other", "device": None, "entry_role": "other", "entry_comps": None}
+    comps = _components(entry)
     raw_base = entry.replace("/", "\\").rsplit("\\", 1)[-1]
+    # For absolute paths use the normalized final component. This resolves
+    # Windows dot segments such as runner.py\. and runner.py\sub\.. while
+    # _components still rejects relative, UNC, short-name and trailing-space
+    # paths whose file identity cannot be established.
+    base = comps[-1] if comps else raw_base.rstrip(".").lower()
     stripped_base = raw_base.rstrip(". ").lower()
-    if raw_base.lower() not in ROLE_BY_BASE and not (raw_base.endswith(".") and raw_base[:-1].lower() in ROLE_BY_BASE):
+    if not comps and raw_base.lower() not in ROLE_BY_BASE and not (
+            raw_base.endswith(".") and raw_base[:-1].lower() in ROLE_BY_BASE):
         if stripped_base in ROLE_BY_BASE or "runner" in stripped_base:
             return {"role": "candidate_unknown", "device": None, "entry_role": "unknown", "entry_comps": None}
-    base = raw_base.rstrip(".").lower()
-    comps = _components(entry)
     device, exact = None, False
     if comps:
         for dev, ddir in device_dirs:
@@ -475,7 +523,12 @@ def classify_proc(rec, device_dirs):
             target = None
             for i, t in enumerate(toks):
                 if _components(t) == comps and i + 1 < len(toks):
-                    target = _components(toks[i + 1]); break
+                    target_arg = toks[i + 1]
+                    # A terminal separator turns a file target into a
+                    # directory-style path; do not normalize it into runner.py.
+                    if not target_arg.endswith(("\\", "/")):
+                        target = _components(target_arg)
+                    break
             out.update({"role": "launcher", "target_comps": target})
             return out
         out["role"] = "py_launcher" if exe in ("py.exe", "py") else "runner"
@@ -505,10 +558,10 @@ class ProcessInstance:
     def __init__(self, key):
         self.key = key
         self.pid = None
+        self.creation_ticks = None
         self.indices = []
         self.field = {k: set() for k in ("parent", "name", "exe", "role", "device", "entry", "target")}
         self.errors = set()
-        self.commands = set()
 
     def one(self, name):
         vals = self.field[name]
@@ -530,8 +583,10 @@ class ProcessGraph:
             candidates = self.by_pid.get(parent_pid, [])
             if len(candidates) != 1: continue
             parent = candidates[0]
-            if not isinstance(parent.key[1], int) or not isinstance(child.key[1], int): continue
-            if child.key[1] < parent.key[1]: continue
+            # key[1] may be an array index for an invalid timestamp. Only a
+            # validated CreationDate stored on the instance can establish order.
+            if parent.creation_ticks is None or child.creation_ticks is None: continue
+            if child.creation_ticks < parent.creation_ticks: continue
             if not parent.field["exe"] or not child.field["exe"]: continue
             if not parent.one("device") or parent.one("device") != child.one("device"): continue
             target = parent.one("target") if parent.one("role") == "launcher" else parent.one("entry")
@@ -567,30 +622,28 @@ def analyze_procs(records, device_dirs, query_pid=None, parent_pid=None):
         inst = groups.setdefault(key, ProcessInstance(key))
         inst.indices.append(idx); inst.errors.update(reasons)
         if valid_pid: inst.pid = pid
+        if instant is not None: inst.creation_ticks = instant
         if valid_ppid: inst.field["parent"].add(ppid)
         if "INVALID_NAME" not in reasons:
             name = rec["Name"].lower()
             inst.field["name"].add(name[:-4] if name.endswith(".exe") else name)
-        if "INVALID_COMMAND_LINE" not in reasons:
-            inst.commands.add(rec["CommandLine"])
         if "INVALID_EXECUTABLE_PATH" not in reasons and "NAME_EXE_MISMATCH" not in reasons:
             comps = _components(rec["ExecutablePath"])
             if comps is not None: inst.field["exe"].add(tuple(comps))
             else: inst.errors.add("INVALID_EXECUTABLE_PATH"); extra.add("INVALID_EXECUTABLE_PATH")
+        # Preserve the Name/CommandLine pairing from each observation. A
+        # Cartesian product of independently merged names and commands creates
+        # impossible python/pythonw combinations and can erase proven evidence.
+        if "INVALID_NAME" not in reasons and "INVALID_COMMAND_LINE" not in reasons:
+            if _is_query_self(rec, query_pid, parent_pid):
+                c = {"role": "query_self", "device": None, "entry_comps": None}
+            else:
+                c = classify_proc(rec, device_dirs)
+            for field, value in (("role", c["role"]), ("device", c["device"]),
+                                 ("entry", c.get("entry_comps")), ("target", c.get("target_comps"))):
+                if isinstance(value, list): value = tuple(value)
+                inst.field[field].add(value)
     instances = list(groups.values())
-    for inst in instances:
-        for name in inst.field["name"]:
-            for command in inst.commands:
-                synthetic = {"Name": name, "CommandLine": command}
-                if (query_pid is not None and inst.pid == query_pid and inst.one("parent") == parent_pid
-                        and name == "powershell"):
-                    c = {"role": "query_self", "device": None, "entry_comps": None}
-                else:
-                    c = classify_proc(synthetic, device_dirs)
-                for field, value in (("role", c["role"]), ("device", c["device"]),
-                                     ("entry", c.get("entry_comps")), ("target", c.get("target_comps"))):
-                    if isinstance(value, list): value = tuple(value)
-                    inst.field[field].add(value)
     graph = ProcessGraph(instances)
     self_count = 0
     other_instances = 0
@@ -605,7 +658,12 @@ def analyze_procs(records, device_dirs, query_pid=None, parent_pid=None):
         if conflicts:
             extra.add("PROCESS_IDENTITY_CONFLICT"); unknown += 1
             summaries[idx]["reasons"] = sorted(set(summaries[idx]["reasons"] + ["PROCESS_IDENTITY_CONFLICT"]))
-        if not inst.field["role"] or inst.key[0] == "unknown":
+        if not inst.field["role"]:
+            other_instances += 1
+            continue
+        if inst.key[0] == "unknown":
+            if role in ("runner", "py_launcher", "launcher", "candidate_unknown"):
+                unknown += 1
             other_instances += 1
             continue
         if role == "query_self" and not conflicts and not inst.errors:

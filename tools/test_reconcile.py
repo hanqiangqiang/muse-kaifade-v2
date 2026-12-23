@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """对账测试: 预期由案例标签/独立规则表给出, 不由被测分类器反推。
-覆盖第五次复审33条(七类) + 已通过项回归。--live-fake: Windows隔离假进程,
+覆盖既有复审不变量与回归项，以及Codex独立提出的七项进程证据反例。
+--live-fake: Windows隔离假进程,
 假进程逐实例验, 识别与整机完整性分开报, 清理只杀预登记PID。"""
-import io, itertools, json, os, sys
+import io, itertools, json, os, sys, subprocess
 from contextlib import redirect_stdout, redirect_stderr
+from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from reconcile import (classify_git, classify_executor, classify_status, parse_ts_age, main, parse_git_status,
                       parse_entry, classify_proc, analyze_procs, proc_evidence, parse_proc_output,
                       validate_record, safe_ts, safe_code_ver, safe_kind, render_md,
-                      _is_query_self, exit_code, overall)
+                      _is_query_self, exit_code, overall, collect_procs)
 fails = []; checks = 0
 def check(name, got, want):
     global checks; checks += 1
@@ -581,6 +583,111 @@ check("py with forged python argv is unknown", (c["华为"], u), (0, 1))
 unlinked_kid = dict(kid_a, ProcessId=9191, ParentProcessId=None)
 c, u, _, e, _, _ = analyze_procs([venv2_parent, kid_a, unlinked_kid], DIRS)
 check("unlinked potential child prevents venv promotion", "VENV_CHAIN_UNPROVEN" in e, True)
+
+# --- 第九次复审：Codex独立复现的七项反例 ---
+# 1) Windows路径规范化后的最终文件名决定入口，不看原始最后一个路径分量。
+for suffix in [r"\.", r"\sub\.."]:
+    path = r"C:\fudai\runner\runner.py" + suffix
+    c = role("python " + path)
+    check(f"第九次-1规范路径{suffix}", (c["role"], c["device"]), ("runner", "华为"))
+    code, result, *_ = run_main(lambda d, p=path: [rec("python " + p, pid=9801)])
+    check(f"第九次-1停令报警{suffix}", (code, item_cats(result, "华为执行器进程")),
+          (2, ["异常"]))
+
+# 2) 同一PID/创建时间的python与pythonw逐行独立证明入口；交叉组合不得伪造候选未知，
+#    仍保留身份字段冲突并保留至少一个已证runner下界。坏记录不得抹掉合法行。
+same_py = rec(r"python C:\fudai\runner\runner.py", name="python.exe", pid=9802)
+same_py["ExecutablePath"] = r"C:\Python\python.exe"
+same_pyw = rec(r"pythonw C:\fudai\runner\runner.py", name="pythonw.exe", pid=9802)
+same_pyw["ExecutablePath"] = r"C:\Python\pythonw.exe"
+c, u, s, e, _, _ = analyze_procs([same_py, same_pyw], DIRS)
+check("第九次-2身份冲突仍保留runner下界",
+      (c["华为"], u, "PROCESS_IDENTITY_CONFLICT" in e), (1, 1, True))
+code, result, *_ = run_main([same_py, same_pyw])
+check("第九次-2身份冲突停令异常并未知",
+      (code, item_cats(result, "华为执行器进程")), (2, ["异常", "未知"]))
+same_bad = dict(same_py); same_bad["CommandLine"] = ["FAKESECRET-BAD-DUP"]
+c, u, s, e, _, _ = analyze_procs([same_py, same_bad], DIRS)
+check("第九次-2同身份坏行不抹合法runner",
+      (c["华为"], "INVALID_COMMAND_LINE" in e), (1, True))
+
+# 3) 无效CreationDate不得把数组下标当作创建时间建立launcher/venv父子边。
+venv_epoch_parent = rec(r"python C:\fudai\runner\runner.py", pid=9803,
+                        creation="0001-01-01T00:00:00.0000001+00:00")
+venv_epoch_parent["ExecutablePath"] = r"C:\fudai\.venv\Scripts\python.exe"
+bad_time_child = rec(r"python C:\fudai\runner\runner.py", pid=9804, ppid=9803,
+                     creation="INVALID-CREATION")
+other_shift = rec(r"python C:\tools\other.py", pid=9805, creation="INVALID-CREATION")
+order_results = set()
+for sample in ([venv_epoch_parent, bad_time_child, other_shift],
+               [bad_time_child, venv_epoch_parent, other_shift],
+               [other_shift, bad_time_child, venv_epoch_parent],
+               [other_shift, venv_epoch_parent, bad_time_child]):
+    c, u, s, e, _, _ = analyze_procs(sample, DIRS)
+    order_results.add((tuple(sorted(c.items())), u, tuple(e)))
+check("第九次-3无效时间不借用数组序号", len(order_results), 1)
+check("第九次-3无效子时间不闭环",
+      any("VENV_CHAIN_UNPROVEN" in result[2] for result in order_results), True)
+
+# 4) 旧数组中的深层重复键只隔离坏元素，不能递归崩溃或丢失前缀。
+deep_dup = '{"x":[' * 520 + '{"dup":0,"dup":1}' + ']}' * 520
+deep_array = "[" + json.dumps(child, ensure_ascii=False) + "," + deep_dup + "]"
+deep_raised = False
+try:
+    deep_records, deep_reasons = parse_proc_output(deep_array)
+except RecursionError:
+    deep_raised = True; deep_records, deep_reasons = [], ["RECURSION_ERROR"]
+check("第九次-4深层重复键保留前缀",
+      (deep_raised, len(deep_records), deep_records[0].get("ProcessId") if deep_records else None,
+       deep_records[-1].get("_malformed") if deep_records else None,
+       "INVALID_PROCESS_ENVELOPE" in deep_reasons),
+      (False, 2, child["ProcessId"], "INVALID_PROCESS_ENVELOPE", True))
+
+# 5) Name=python.exe时，ExecutablePath=python.exe.exe不是合法解释器身份。
+double_exe = rec(r"python C:\fudai\runner\runner.py", pid=9806)
+double_exe["ExecutablePath"] = r"C:\Python\python.exe.exe"
+c, u, s, e, _, _ = analyze_procs([double_exe], DIRS)
+check("第九次-5双exe非法解释器不计",
+      (c["华为"], u, "NAME_EXE_MISMATCH" in e), (0, 1, True))
+code, result, *_ = run_main([double_exe])
+check("第九次-5双exe停令不能误绿",
+      (code, item_cats(result, "华为执行器进程")), (3, ["未知"]))
+
+# 6) launcher runner.py目标的尾反斜杠是非精确目标，父子链必须判未知。
+launch_slash = rec("python C:\\fudai\\runner\\launch_runner.py "
+                   "C:\\fudai\\runner\\runner.py\\", pid=9807)
+launch_child = rec(r"python C:\fudai\runner\runner.py", pid=9808, ppid=9807,
+                   creation="2026-12-22T17:00:01+08:00")
+c, u, s, e, _, _ = analyze_procs([launch_slash, launch_child], DIRS)
+check("第九次-6launcher尾斜杠不闭环",
+      (c["华为"], "LAUNCHER_CHILD_UNPROVEN" in e), (1, True))
+
+# 7) 超时即使已收集445条记录也必须不完整；TimeoutExpired.output部分前缀不能丢。
+timeout_rows = [dev_runner([], "华为", 9810)] + [
+    rec(r"python C:\tools\other.py", pid=9900 + i) for i in range(444)]
+timeout_payload = "{\"_begin\":true}\n" + "\n".join(json.dumps(x) for x in timeout_rows)
+class _TimedOutProcess:
+    pid = 9988
+    def __init__(self): self.calls = 0; self.killed = False
+    def communicate(self, timeout=None):
+        self.calls += 1
+        if self.calls == 1:
+            raise subprocess.TimeoutExpired(["powershell"], timeout, output=timeout_payload.encode())
+        return "", ""
+    def kill(self): self.killed = True
+timed_out = _TimedOutProcess()
+with patch("reconcile.subprocess.Popen", return_value=timed_out):
+    trc, terr, trecords, treasons, tqpid = collect_procs()
+check("第九次-7超时部分445条保留",
+      (trc, len(trecords), "PROCESS_QUERY_TIMEOUT" in treasons, tqpid, timed_out.killed),
+      (-1, 445, True, 9988, True))
+code, result, *_ = run_main(timeout_rows,
+                            collect_fn=lambda: (-1, True, timeout_rows,
+                                                ["PROCESS_QUERY_TIMEOUT"], 9988))
+check("第九次-7超时445条不能全绿",
+      (code, item_cats(result, "华为执行器进程"),
+       "PROCESS_QUERY_TIMEOUT" in result["process_evidence"]["incomplete_reasons"]),
+      (2, ["异常", "未知"], True))
 
 if "--live-fake" in sys.argv:
     import subprocess, tempfile, time
