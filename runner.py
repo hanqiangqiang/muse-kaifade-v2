@@ -304,6 +304,7 @@ COUPON_SLOTS = set()  # 误开优惠券的槽位x, 核验重开避开(D批)
 stats = {"discovered": 0, "joined": 0, "join_remaining": [], "stay_secs": [], "missed": [], "rounds": []}
 visited_at = {}
 panelfail_streak = [0]
+ui_unresolved_streak = [0]  # 2026-12-24用户定: 连续3次读不到就关闭抖音进程重开
 nobag_count = {}
 nobag_until = {}
 # --- 2026-12-15四家审查汇总落地 ---
@@ -3545,15 +3546,51 @@ def icon_wait_for(room):
     # 2026-12-21用户定: 所有直播间等图标统一30秒, 取消30/32/42分档, 延长0。
     return int(CFG.get("icon_wait_s", 30))
 
+_READ_OK_RESULTS = {"nobag", "joined", "joined_unknown", "skip", "retry_queue",
+                    "low_gate_deferred", "room_blocked"}
+
+def note_room_read_result(room, result, expected=None):
+    """2026-12-24用户改定: 不等20分钟, 连续3次所有直播间读不到
+    (ui_unresolved)就关闭抖音进程再开, 不清缓存不注销。任一读清/
+    参加清零; 守房中绝不强停; 队列近轮先返房不拖过, 本次不清零。"""
+    if result in _READ_OK_RESULTS:
+        ui_unresolved_streak[0] = 0
+        return False
+    if result != "ui_unresolved":
+        return False
+    ui_unresolved_streak[0] += 1
+    alog(room, "读不到计数", f"连续读不到{ui_unresolved_streak[0]}/3次")
+    if ui_unresolved_streak[0] < 3:
+        return False
+    if guarding_future():
+        alog(room, "通道断恢复", "连续3次读不到但正在守房, 不强停抖音")
+        return False
+    _now = time.time()
+    if expected is not None and expected.get("draw", 0) - _now < 60:
+        alog(room, "通道断恢复", "连续3次读不到但本轮剩余不足60秒, 不强停拖过开奖")
+        return False
+    if expected is None and any(q.get("draw", 0) - _now < CFG.get("return_lead_s", 180) + 60
+                                for q in queue):
+        alog(room, "通道断恢复", "连续3次读不到但队列有近轮先返房, 强停延后")
+        return False
+    ui_unresolved_streak[0] = 0
+    alog(room, "通道断恢复", "连续3次读不到, 关闭抖音进程再开(不清缓存不注销)")
+    _alert("UI_UNRESOLVED_3_RESTART", room=room)
+    recover_app(room)
+    navigate_to_list()
+    return True
+
 def check_room(room, ax, ay, claimed=False, expected=None):
     # 全部调用方都从关注->直播中列表点入(巡房/翻屏找人/返房find_in_list),
     # 刷视频不走这里。标记来源供host_state: 名字看不清不拦(用户2026-12-21)。
     _prev_entry = _ENTRY_FROM_FOLLOWED_LIST[0]
     _ENTRY_FROM_FOLLOWED_LIST[0] = True
     try:
-        return _check_room_entry(room, ax, ay, claimed, expected)
+        result = _check_room_entry(room, ax, ay, claimed, expected)
     finally:
         _ENTRY_FROM_FOLLOWED_LIST[0] = _prev_entry
+    note_room_read_result(room, result, expected=expected)
+    return result
 
 def _check_room_entry(room, ax, ay, claimed=False, expected=None):
     if expected is not None:
