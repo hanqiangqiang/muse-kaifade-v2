@@ -2385,13 +2385,19 @@ def coin_fee(txt):
     return max(ms) if ms else None
 
 def payment_decision(diamond, coin, paid_diamond=0, paid_coin=0, trio=False):
-    """支付分界纯函数: 返回pay/stop/None。1钻石/1抖币内直接付;
-    超过停下找用户; 三人房钻石要多少付多少老规矩保留, 抖币仍守1。"""
+    """支付分界纯函数: 每轮只允许一次、且金额明确不超过1钻/1抖币。
+    trio 参数仅为兼容旧调用保留；三人房不再豁免金额上限。"""
     if diamond is None and coin is None:
         return None
-    if diamond is not None and not trio and diamond + paid_diamond > 1:
+    # 两种币不能各付一次；已经预落盘/支付过任一种，本轮不再触发第二笔。
+    if (paid_diamond or 0) > 0 or (paid_coin or 0) > 0:
         return "stop"
-    if coin is not None and coin + paid_coin > 1:
+    # 同一屏同时识别出两种金额，无法确认实际扣款路径，按不明确处理。
+    if diamond is not None and coin is not None:
+        return "stop"
+    if diamond is not None and diamond > 1:
+        return "stop"
+    if coin is not None and coin > 1:
         return "stop"
     return "pay"
 
@@ -2515,6 +2521,11 @@ def btn_kind(text):
     if any(k in text for k in FAN_KEYS): return "fan"
     if any(k in text for k in COMMENT_KEYS): return "comment"
     return "other"
+
+def join_button_kind(btn):
+    """区分常规粉丝团任务行与底部独立付费CTA；二者都属于fan任务。"""
+    return btn.get("_join_kind") or btn_kind(btn.get("text", ""))
+
 def panel_pending_tasks(panel_txt, line_texts):
     """核验面板待办(纯函数): 粉丝团/评论按钮还在且未见已达成才算待办。
     2026-12-15样本"加入购物粉丝团 已达成/发送评论:.. 已达成"不是待办;
@@ -2537,10 +2548,12 @@ def panel_pending_tasks(panel_txt, line_texts):
         tasks.append("other")
     return tasks
 def task_buttons(d):
-    """按行匹配拆列 OCR。冲突或未知状态不点，评论文案不能当按钮。"""
+    """按行匹配拆列 OCR。粉丝团未达成时，识别任务行下方独立的底部CTA。
+    CTA金额不在此处放行；调用方必须再次确认它明确为1钻并先落盘额度。"""
     txt, rows = panel(d)
     states = {"fan": set(), "comment": set(), "other": set()}
     buttons = []
+    fan_pending_y = []
     for row in rows:
         label = row["text"].strip()
         kind = btn_kind(label)
@@ -2551,15 +2564,49 @@ def task_buttons(d):
                      if s["text"].strip() in ("已达成", "未达成")
                      and s["x"] > row["x"] and abs(s["y"] - row["y"]) <= 15)
         states[kind].update(marks)
+        if kind == "fan" and "未达成" in marks and "已达成" not in marks:
+            fan_pending_y.append(row["y"])
         if label in JOIN_KEYS + ["发送评论", "发表评论", "加入购物粉丝团"]:
             buttons.append(row)
     if any(k in txt for k in ("已加入粉丝团", "已点亮", "粉丝团任务已完成")):
         states["fan"].add("已达成")
     if "任务已完成" in txt or "等待开奖" in txt:
         return []
-    return [b for b in buttons if states[btn_kind(b["text"])] == {"未达成"}
-            or (btn_kind(b["text"]) == "other" and "待参与" in txt
-                and not any(states.values()) and "达成" not in txt)]
+
+    # 12-23实测：任务行“点亮粉丝团 未达成”与底部“加入粉丝团（1钻石）”
+    # 是两个不同动作。底部CTA在任务行下方且没有同y状态标记；不能让前者的
+    # clicked_kinds=fan 把后者一并去重。CTA金额无论可读与否都先纳入候选，
+    # 由参加流程的严格金额门决定是否允许点按。
+    fan_cta_rows = []
+    if states["fan"] == {"未达成"} and fan_pending_y:
+        min_cta_y = max(fan_pending_y) + 15
+        for row in rows:
+            label = row["text"].strip()
+            if "加入粉丝团" not in label or btn_kind(label) != "fan" or row["y"] <= min_cta_y:
+                continue
+            row_marks = set(re.findall("已达成|未达成", label))
+            row_marks.update(s["text"].strip() for s in rows
+                             if s["text"].strip() in ("已达成", "未达成")
+                             and s["x"] > row["x"] and abs(s["y"] - row["y"]) <= 15)
+            if row_marks:
+                continue
+            fan_cta_rows.append(row)
+
+    out = [b for b in buttons if states[btn_kind(b["text"])] == {"未达成"}
+           or (btn_kind(b["text"]) == "other" and "待参与" in txt
+               and not any(states.values()) and "达成" not in txt)]
+    for row in fan_cta_rows:
+        # 避免同一行既以旧的精确JOIN_KEYS加入，又以CTA候选重复出现。
+        replaced = False
+        for i, existing in enumerate(out):
+            if existing is row or (existing.get("x"), existing.get("y"), existing.get("text")) == \
+                    (row.get("x"), row.get("y"), row.get("text")):
+                out[i] = dict(row, _join_kind="fan_paid")
+                replaced = True
+                break
+        if not replaced:
+            out.append(dict(row, _join_kind="fan_paid"))
+    return out
 
 
 def choose_join_btn(btn, clicked_kinds, secs=None):
@@ -2567,14 +2614,33 @@ def choose_join_btn(btn, clicked_kinds, secs=None):
     只剩已点过的粉丝团/评论按钮时返回None, 禁止重复点充当参加
     (2026-12-16陈伯23:04/旭旭宝宝23:32只点粉丝团、评论未完成)。"""
     if not btn: return None
-    groups = {k: [l for l in btn if btn_kind(l["text"]) == k] for k in ("fan", "comment", "other")}
-    # 剩余<70秒先发评论(实际参加入口), 粉丝团后补: 陈伯23:04剩余35秒先点粉丝团,
-    # 核验完已过开奖, 评论没发上。时间够仍粉丝团优先(用户定)。
-    order = ("comment", "fan", "other") if (clicked_kinds or (secs and secs < 70)) else ("fan", "comment", "other")
+    groups = {k: [l for l in btn if join_button_kind(l) == k]
+              for k in ("fan", "fan_paid", "comment", "other")}
+    # 已点任务行fan但未点底部独立付费CTA时，必须先补这个不同动作；
+    # CTA一旦点过，同时标记fan，防止核验后再点同一笔1钻。
+    if "fan" in clicked_kinds and "fan_paid" not in clicked_kinds:
+        order = ("fan_paid", "comment", "other")
+    # 剩余<70秒先发评论(实际参加入口), 粉丝团后补。
+    elif clicked_kinds or (secs and secs < 70):
+        order = ("comment", "fan", "fan_paid", "other")
+    else:
+        order = ("fan", "fan_paid", "comment", "other")
     for k in order:
         if groups[k] and k not in clicked_kinds:
             return max(groups[k], key=lambda l: l["y"])
     return None
+
+def fan_paid_cta_decision(btn, paid_diamond=0, paid_coin=0):
+    """底部粉丝团CTA专用门：只有明确1钻且本轮没有任何支付记录才可点。"""
+    if join_button_kind(btn) != "fan_paid":
+        return "not_applicable", None
+    amount = diamond_fee(btn.get("text", ""))
+    if amount is None:
+        return "unknown", None
+    if amount != 1 or payment_decision(amount, None, paid_diamond=paid_diamond,
+                                      paid_coin=paid_coin) != "pay":
+        return "stop", amount
+    return "pay", amount
 def verify_icon_hits(hits, prefer_slot, coupon_slots):
     """核验重开图标候选(纯函数): 本轮成功槽位优先保留, 误开过券的槽位剔除。"""
     out = []
@@ -2614,7 +2680,8 @@ def reopen_panel_verify(room, d):
     """参加后核验正向证明链(dot移植+Astra身份检查): 先证实当前是原主播
     目标面板, 关后正向证实回到直播界面, 只在原槽位重开, 重开倒计时与
     原轮差<45秒才算同一轮; 错页/读不清/缺原槽位不换槽碰运气、不拿旧
-    读屏确认, 返回None交状态不明守房。join_confirmed保留现行确认门。"""
+    读屏确认, 返回None交状态不明守房。中间帧OCR不明时只复读、不追加点击；
+    最终仍必须正向证实目标面板且倒计时同轮。join_confirmed保留现行确认门。"""
     t0 = time.time()
     room_frame(room, d)
     slot = LAST_PANEL_SLOT
@@ -2631,6 +2698,18 @@ def reopen_panel_verify(room, d):
     if not slot or _entry not in ("target_panel", "room_visible"):
         alog(room, "确认", f"核验未重开：入口未证实目标面板/直播界面 view={_entry}或缺原槽位，状态不明守房不记成功", t0)
         return None
+
+    def _read_until_classified(current, delays=(1.2, 1.8)):
+        """动画/OCR过渡帧只复读；绝不把unknown升级成room_visible/target_panel。"""
+        view = verification_view(current, room)
+        for delay in delays:
+            if view not in ("unknown", "unreadable"):
+                break
+            time.sleep(delay)
+            current = room_frame(room, ocr_safe())
+            view = verification_view(current, room)
+        return current, view
+
     if _entry == "room_visible":
         # 点参加已关面板回到直播界面: 不用关, 直接原槽位重开
         d2 = d; view = "room_visible"
@@ -2641,7 +2720,7 @@ def reopen_panel_verify(room, d):
         tap(x["x"], x["y"]) if x else tap(*slot)
         time.sleep(1.2 if _close_try == 0 else 2)
         d2 = room_frame(room, ocr_safe())
-        view = verification_view(d2, room)
+        d2, view = _read_until_classified(d2)
         if view == "target_panel":
             d = d2
             continue
@@ -2650,7 +2729,7 @@ def reopen_panel_verify(room, d):
         # 关面板后优惠券弹窗拦截(Astra保留): 关券后仍须正向证实回直播界面
         _kind = popup_kind(" ".join(texts(d2)))
         d2 = room_frame(room, close_popup(room, d2))
-        view = verification_view(d2, room)
+        d2, view = _read_until_classified(d2)
         alog(room, "确认", f"再点开核验: 关面板后{_kind}弹窗已处理, view={view}", t0)
     if view != "room_visible":
         alog(room, "确认", f"核验未重开：关闭未正向证实回直播界面 view={view}，状态不明守房", t0)
@@ -2661,10 +2740,10 @@ def reopen_panel_verify(room, d):
         time.sleep(1.2)
         opened = room_frame(room, ocr_safe())
         view = verification_view(opened, room)
-        if view != "target_panel":
-            time.sleep(3)  # 面板晚开复读, 同open_panel防点关刚打开的面板
-            opened = room_frame(room, ocr_safe())
-            view = verification_view(opened, room)
+        # 先等待同一次点击的页面状态落稳。unknown/unreadable只复读，
+        # 不能因瞬时OCR漏读而立刻判失败，也不能趁unknown换槽点按。
+        if view in ("unknown", "unreadable", "room_visible"):
+            opened, view = _read_until_classified(opened, delays=(1.5, 2.0, 2.5))
         if view == "target_panel" or view != "room_visible":
             break
         # 原槽位点按被吞: 按刚读到的图标位置复点(图标会移位/倒计时文本
@@ -2742,11 +2821,23 @@ def anchored_secs(secs2, anchor_draw, now, tol=45):
 def _join_panel_inner(room, d, secs, prize):
     clicked_draw = None
     clicked_kinds = set()
+    fan_payment_reserved = 0
     _pj = load_possibly_joined() or {}
     if _pj and _pj.get("round_id") != _ROUND.get()["round_id"]:
         raise RuntimeError("已有其他轮守房记录，停止新轮")
     paid_total = _pj.get("paid_total", 0)
     paid_coin = _pj.get("coin_paid_total", 0)
+
+    def _stop_payment(alert_kind, detail, message):
+        diag_shot(room, "payment-amount-unknown" if alert_kind == "payment_amount_unknown" else "payment-over-limit")
+        _alert(alert_kind, room=room, prize=prize, **detail)
+        alog(room, "参加", message)
+        if clicked_draw:
+            res = stay(room, clicked_draw, prize)
+            stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
+                                     "join_remaining": None, "result": res, "confirmed": False})
+        return False
+
     for attempt in range(3):  # 点参加->再点开核验->有待办补点->再核验; 状态不明冻结不盲重
         room_frame(room, d)
         alog(room, "参加决策", f"第{attempt+1}次 剩余{secs}秒 决策={join_decision(secs, CFG['join_at_s'], CFG['return_lead_s'])} join_at={CFG['join_at_s']} return_lead={CFG['return_lead_s']}", countdown_s=secs, prize=prize)
@@ -2763,6 +2854,17 @@ def _join_panel_inner(room, d, secs, prize):
                                          "join_remaining": None, "result": res, "confirmed": False})
             return False
         btn = task_buttons(d)
+        # 若同屏已识别到底部独立粉丝团付费CTA，先于任何任务行点击检查金额。
+        # 否则金额看不清时可能先点免费条件行，再落入不可判断的付费入口。
+        # 明确1钻允许继续；>1或不明一律零点击并告警。
+        fan_paid_candidates = [b for b in btn if join_button_kind(b) == "fan_paid"]
+        for _cta in fan_paid_candidates:
+            _cta_decision, _cta_amount = fan_paid_cta_decision(_cta, paid_total, paid_coin)
+            if _cta_decision in ("unknown", "stop"):
+                _alert_kind = "payment_amount_unknown" if _cta_decision == "unknown" else "payment_over_limit"
+                return _stop_payment(_alert_kind,
+                                     {"diamond": _cta_amount, "action": "fan_team_join"},
+                                     f"底部粉丝团付费按钮金额{_cta_amount if _cta_amount is not None else '不明'}，点击任何任务行前已拦截，不点不付：{_cta['text'][:100]}")
         if attempt > 0 and clicked_draw and not btn:
             alog(room, "参加", "首次已点状态不明, 冻结不盲重, 留房守到开奖")
             res = stay(room, clicked_draw, prize)
@@ -2803,25 +2905,27 @@ def _join_panel_inner(room, d, secs, prize):
         # payment guard: 1钻石/1抖币内直接付, 超过停下找用户(2026-12-21用户定)
         txt, _ = panel(d)
         _coin = coin_fee(" ".join(texts(d)))
-        if payment_decision(None, _coin, paid_coin=paid_coin) == "stop" and "任务已完成" not in txt:
-            diag_shot(room, "payment-over-limit")
-            _alert("payment_over_limit", room=room, coin=_coin, prize=prize)
-            alog(room, "参加", f"支付页{_coin}抖币超过1抖币，停下不付已截图告警找用户：{txt[:150]}")
-            if clicked_draw:
-                res = stay(room, clicked_draw, prize)
-                stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
-                                         "join_remaining": None, "result": res, "confirmed": False})
-            return False
         dm = diamond_fee(txt)
-        if dm is not None and dm + paid_total > 1 and "任务已完成" not in txt and not is_redpacket(room):
-            diag_shot(room, "payment-over-limit")
-            _alert("payment_over_limit", room=room, diamond=dm, prize=prize)
-            alog(room, "参加", f"付费{dm}钻石超过1钻石，停下不付已截图告警找用户：{txt[:150]}")
-            if clicked_draw:  # 已点参加补任务超1钻绝不退房(Codex P0)
-                res = stay(room, clicked_draw, prize)
-                stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
-                                         "join_remaining": None, "result": res, "confirmed": False})
-            return False
+        chosen_kind = join_button_kind(chosen)
+        cta_decision, cta_dm = fan_paid_cta_decision(chosen, paid_total, paid_coin)
+        if chosen_kind == "fan_paid" and cta_decision == "unknown":
+            return _stop_payment("payment_amount_unknown", {"action": "fan_team_join"},
+                                 f"底部粉丝团付费按钮金额看不清，不点不付，已截图告警找用户：{chosen['text'][:100]}")
+        if "任务已完成" not in txt:
+            _gate = payment_decision(dm, _coin, paid_diamond=paid_total, paid_coin=paid_coin)
+            if _gate == "stop":
+                _over = ((dm is not None and dm > 1) or (_coin is not None and _coin > 1)
+                         or paid_total > 0 or paid_coin > 0)
+                _kind = "payment_over_limit" if _over else "payment_amount_unknown"
+                return _stop_payment(_kind, {"diamond": dm, "coin": _coin},
+                                     f"支付金额超过本轮一次≤1钻/1抖币门槛或币种不明确，停下不付已截图告警找用户：{txt[:150]}")
+        if chosen_kind == "fan_paid":
+            # 底部“加入粉丝团（N钻）”本身就是一次付费动作；只允许明确1钻，
+            # 并在任何点击前把本轮额度持久化，崩溃/重启也不能再次扣款。
+            if cta_decision != "pay":
+                _kind = "payment_over_limit" if cta_decision == "stop" else "payment_amount_unknown"
+                return _stop_payment(_kind, {"diamond": cta_dm, "action": "fan_team_join"},
+                                     f"底部粉丝团按钮金额{cta_dm if cta_dm is not None else '不明'}，不满足单轮一次1钻门槛，不点不付：{chosen['text'][:100]}")
         t0 = time.time(); delay = random.uniform(2, 4); _patrol_sleep(delay)
         _sample_draw = clicked_draw or (_ROUND.get().get("claim") or {}).get("claim_draw") or (t0 + secs)
         if not clicked_kinds:
@@ -2846,10 +2950,22 @@ def _join_panel_inner(room, d, secs, prize):
             if not save_possibly_joined(room, prize, clicked_draw):
                 stay(room, clicked_draw, prize)
                 return False
+        if chosen_kind == "fan_paid":
+            if not save_possibly_joined(room, prize, clicked_draw, paid_total=paid_total + cta_dm,
+                                        coin_paid_total=paid_coin):
+                alog(room, "参加", "粉丝团1钻额度预落盘失败，不点底部付费按钮；已点参加则继续守房")
+                if clicked_draw:
+                    stay(room, clicked_draw, prize)
+                return False
+            paid_total += cta_dm
+            fan_payment_reserved = cta_dm
         click_secs = secs
         if not clicked_kinds:
             _PATROL_CUTOFF[0] = None  # 首次点击前清巡房截止, 已可能参加不被预算打断
-        tap(btn[0]["x"], btn[0]["y"]); clicked_kinds.add(btn_kind(btn[0]["text"]))
+        tap(btn[0]["x"], btn[0]["y"])
+        clicked_kinds.add(chosen_kind)
+        if chosen_kind == "fan_paid":
+            clicked_kinds.add("fan")
         alog(room, "参加", f"第{attempt+1}次延迟{delay:.1f}秒点{btn[0]['text']}({btn[0]['x']},{btn[0]['y']})参加时剩余约{secs}秒",
              t0, tap={"x": btn[0]["x"], "y": btn[0]["y"]}, countdown_s=secs, prize=prize)
         time.sleep(1.5); d = room_frame_after_comment_tap(room, ocr_safe()) if btn_kind(btn[0]["text"]) == "comment" else room_frame(room, ocr_safe())
@@ -2859,60 +2975,83 @@ def _join_panel_inner(room, d, secs, prize):
         if snd and btn_kind(btn[0]["text"]) == "comment":
             tap(snd[0]["x"], snd[0]["y"]); time.sleep(3); d = room_frame_after_comment_tap(room, ocr_safe()); txt2, _ = panel(d)
             alog(room, "参加", f"去发表评论后点发送({snd[0]['x']},{snd[0]['y']})")
-        # 支付页抖币: 1抖币内直接付继续抽, 超过停下截图告警找用户
+        # 支付页抖币：金额必须明确、币种本轮只付一次；先落盘再点支付。
         _coin = coin_fee(" ".join(texts(d)))
+        _pbtn = [l for l in d.get("lines", [])
+                 if l["text"].strip() in ("立即支付", "确认支付", "继续支付")]
         if _coin is not None and "任务已完成" not in txt2:
-            if payment_decision(None, _coin, paid_coin=paid_coin) == "stop":
-                diag_shot(room, "payment-over-limit")
-                _alert("payment_over_limit", room=room, coin=_coin, prize=prize)
-                alog(room, "参加", f"支付页{_coin}抖币超过1抖币，停下不付已截图告警找用户；已点参加留房守到开奖")
-                res = stay(room, clicked_draw, prize)
-                stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
-                                         "join_remaining": None, "result": res, "confirmed": False})
-                return False
-            _pbtn = [l for l in d.get("lines", []) if l["text"].strip() in ("立即支付", "确认支付", "继续支付")]
+            _coin_gate = payment_decision(None, _coin, paid_diamond=paid_total, paid_coin=paid_coin)
+            if _coin_gate == "stop":
+                _kind = "payment_over_limit" if _coin > 1 or paid_total > 0 or paid_coin > 0 else "payment_amount_unknown"
+                return _stop_payment(_kind, {"coin": _coin},
+                                     f"支付页{_coin}抖币超过本轮一次≤1钻/1抖币门槛，停下不付已截图告警；已点参加留房守到开奖")
+            if fan_payment_reserved:
+                return _stop_payment("payment_over_limit", {"coin": _coin, "diamond_reserved": fan_payment_reserved},
+                                     f"粉丝团1钻已预留，本轮不再触发第二笔抖币支付：{txt2[:150]}")
             if len(_pbtn) == 1:
                 if not save_possibly_joined(room, prize, clicked_draw, paid_total=paid_total,
                                             coin_paid_total=paid_coin + _coin):
-                    alog(room, "参加", "抖币额度落盘失败, 不点支付; 已点参加留房守到开奖")
-                    res = stay(room, clicked_draw, prize)
-                    stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
-                                             "join_remaining": None, "result": res, "confirmed": False})
+                    alog(room, "参加", "抖币额度落盘失败，不点支付；已点参加留房守到开奖")
+                    stay(room, clicked_draw, prize)
                     return False
                 paid_coin += _coin
                 tap(_pbtn[0]["x"], _pbtn[0]["y"]); time.sleep(3)
                 d = room_frame(room, ocr_safe()); txt2, _ = panel(d)
-                alog(room, "参加", f"支付{_coin}抖币已确认(额度已先落盘), 本轮累计{paid_coin}抖币, 继续抽")
-        # diamond confirm dialog: <=1 pay, >1 stop
+                _alert("payment_made", room=room, coin=_coin, prize=prize, payment_status="submitted")
+                alog(room, "参加", f"支付{_coin}抖币已提交(额度已先落盘), 本轮累计{paid_coin}抖币")
+        elif _pbtn and "任务已完成" not in txt2:
+            # 支付按钮明确存在但币种/金额OCR没有读清：绝不点击。
+            return _stop_payment("payment_amount_unknown", {"action": "coin_payment"},
+                                 f"识别到抖币支付按钮但金额看不清，不点不付已截图告警：{txt2[:150]}")
+
+        # 钻石支付确认：无金额、金额>1、币种重复或按钮不唯一均冻结；
+        # 粉丝团底部CTA已预留的同一笔1钻，可继续完成它弹出的唯一确认按钮。
         dm = diamond_fee(txt2)
-        if dm is not None and "任务已完成" not in txt2:
-            if is_redpacket(room) and any(k in txt2 for k in ("余额不足", "钻石不足", "去充值", "充值抖币")):
-                alog(room, "参加", f"三人房付费{dm}钻石但余额不足需充抖币, 停下报用户; 已点参加留房守到开奖: {txt2[:150]}")
-                res = stay(room, clicked_draw, prize)
-                stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
-                                         "join_remaining": None, "result": res, "confirmed": False})
-                return False
-            if dm + paid_total > 1 and not is_redpacket(room):
-                diag_shot(room, "payment-over-limit")
-                _alert("payment_over_limit", room=room, diamond=dm, prize=prize)
-                alog(room, "参加", f"付费确认{dm}钻石累计{dm + paid_total}超过1，停下不付已截图告警找用户；已点参加可能已参加，留房守到开奖")
-                res = stay(room, clicked_draw, prize)
-                stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
-                                         "join_remaining": None, "result": res, "confirmed": False})
-                return False
-            cbtn = [l for l in panel(d)[1] if btn_kind(btn[0]["text"]) != "comment" and l["text"].strip() in ("确认", "支付", "确认支付", "确认点亮", "点亮")]
-            if len(cbtn) == 1:
-                # 额度先落盘再点确认(Codex四轮: 原点完才存, 确认后立即中断
-                # 重启再见1钻弹窗会再付); 保存失败不付, 已点参加继续守房
-                if not save_possibly_joined(room, prize, clicked_draw, paid_total=paid_total + dm):
-                    alog(room, "参加", f"付费额度落盘失败, 不点确认不付; 已点参加可能已参加, 留房守到开奖")
-                    res = stay(room, clicked_draw, prize)
-                    stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
-                                             "join_remaining": None, "result": res, "confirmed": False})
+        cbtn = [l for l in panel(d)[1]
+                if join_button_kind(btn[0]) != "comment"
+                and l["text"].strip() in ("确认", "支付", "确认支付", "确认点亮", "点亮")]
+        if cbtn and "任务已完成" not in txt2:
+            if dm is None:
+                return _stop_payment("payment_amount_unknown", {"action": "diamond_payment"},
+                                     f"钻石确认按钮存在但金额看不清，不点不付已截图告警：{txt2[:150]}")
+            if len(cbtn) != 1:
+                return _stop_payment("payment_amount_unknown", {"diamond": dm, "confirm_buttons": len(cbtn)},
+                                     f"钻石金额可读但确认按钮不唯一，不点不付已截图告警：{txt2[:150]}")
+            if fan_payment_reserved:
+                if dm != fan_payment_reserved:
+                    return _stop_payment("payment_over_limit" if dm > 1 else "payment_amount_unknown",
+                                         {"diamond": dm, "diamond_reserved": fan_payment_reserved},
+                                         f"底部粉丝团按钮已预留{fan_payment_reserved}钻，但确认页金额为{dm}，不继续点：{txt2[:150]}")
+                # 同一底部CTA弹出的确认，不重复占额度；此前已预落盘1钻。
+                tap(cbtn[0]["x"], cbtn[0]["y"]); time.sleep(3)
+                d = room_frame(room, ocr_safe()); txt2, _ = panel(d)
+                _alert("payment_made", room=room, diamond=dm, prize=prize, payment_status="confirmed")
+                alog(room, "参加", f"粉丝团支付{dm}钻石已确认(额度在CTA点击前已落盘), 房间={room}，本轮累计{paid_total}钻")
+                fan_payment_reserved = 0
+            else:
+                _diamond_gate = payment_decision(dm, None, paid_diamond=paid_total, paid_coin=paid_coin)
+                if _diamond_gate != "pay":
+                    _kind = "payment_over_limit" if dm > 1 or paid_total > 0 or paid_coin > 0 else "payment_amount_unknown"
+                    return _stop_payment(_kind, {"diamond": dm},
+                                         f"付费确认{dm}钻石超过本轮一次≤1钻/1抖币门槛，停下不付已截图告警：{txt2[:150]}")
+                # 额度先落盘再点确认，保存失败不付。三人房与普通房同一门槛。
+                if not save_possibly_joined(room, prize, clicked_draw, paid_total=paid_total + dm,
+                                            coin_paid_total=paid_coin):
+                    alog(room, "参加", "付费额度落盘失败，不点确认不付；已点参加可能已参加，留房守到开奖")
+                    stay(room, clicked_draw, prize)
                     return False
                 paid_total += dm
-                tap(cbtn[0]["x"], cbtn[0]["y"]); time.sleep(3); d = room_frame(room, ocr_safe()); txt2, _ = panel(d)
-                alog(room, "参加", f"付费{dm}钻石已确认(额度已先落盘), 本轮累计{paid_total}钻" + ("(三人房超1钻按用户规矩支付)" if is_redpacket(room) and paid_total > 1 else ""))
+                tap(cbtn[0]["x"], cbtn[0]["y"]); time.sleep(3)
+                d = room_frame(room, ocr_safe()); txt2, _ = panel(d)
+                _alert("payment_made", room=room, diamond=dm, prize=prize, payment_status="confirmed")
+                alog(room, "参加", f"支付{dm}钻石已确认(额度已先落盘), 房间={room}，本轮累计{paid_total}钻")
+        elif fan_payment_reserved:
+            # 没有二次确认按钮：底部CTA点击就是提交动作。额度已先落盘，
+            # 报告房间和金额，随后仍必须完成原槽位重开核验。
+            _alert("payment_made", room=room, diamond=fan_payment_reserved, prize=prize,
+                   payment_status="submitted_by_fan_cta")
+            alog(room, "参加", f"底部粉丝团支付{fan_payment_reserved}钻石已提交，额度已在点击前落盘；房间={room}")
+            fan_payment_reserved = 0
         # 每次点参加后必须再点开福袋核验(2026-12-17用户重申), 面板开着也要关掉重开
         d = reopen_panel_verify(room, d)
         if d is None and secs and secs > 40:
