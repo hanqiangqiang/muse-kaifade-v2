@@ -9,6 +9,11 @@ for _assign in ("ROOM_ALIAS", "ROOM_PREFIX_ALIAS"):
 for name in ("join_decision", "anchored_secs", "ocr_fix", "room_key", "is_pseudo_room", "prize_segment", "prize_priority", "pick_queue", "conflict_top", "icon_candidates", "icon_hits", "prize_of"):
     fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
     exec(compile(ast.Module([fn], []), "runner.py", "exec"), ns)
+# pick_queue now applies per-round effective return lead; keep its fixture focused on
+# the already-loaded prize tier policy rather than importing the entire OCR classifier.
+ns["is_low_value_phone"] = lambda prize: bool(re.search(r"红米|Redmi", str(prize or ""), re.I))
+_eff_fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "effective_return_lead")
+exec(compile(ast.Module([_eff_fn], []), "runner.py", "exec"), ns)
 f = ns["join_decision"]
 assert f(549) == "queue" and f(301) == "queue" and f(300) == "wait" and f(180) == "join" and f(157) == "join" and f(1) == "too_late"
 # 非手机跳过正则(与handle_panel同一表达式)
@@ -30,13 +35,14 @@ qs = [{"room": "陈三废姐弟", "prize": "红米Redmi14C", "draw": now + 250},
       {"room": "彩虹夫妇", "prize": "iPhone17", "draw": now + 279},
       {"room": "高芋芋", "prize": "iPhone17", "draw": now + 900}]
 assert ns["pick_queue"](qs, now)["room"] == "彩虹夫妇"  # 差<180 iPhone优先于更早的红米
-assert ns["pick_queue"](qs[:1], now)["room"] == "陈三废姐弟"  # 无撞时间照常返
-far = [{"room": "陈三废姐弟", "prize": "红米", "draw": now + 250},
-       {"room": "彩虹夫妇", "prize": "iPhone17", "draw": now + 250 + 180}]
+assert ns["pick_queue"](qs[:1], now) is None  # 红米有效返房提前量封顶120秒, 250秒时继续巡房
+assert ns["pick_queue"]([{"room": "陈三废姐弟", "prize": "红米Redmi14C", "draw": now + 120}], now)["room"] == "陈三废姐弟"
+far = [{"room": "陈三废姐弟", "prize": "红米", "draw": now + 100},
+       {"room": "彩虹夫妇", "prize": "iPhone17", "draw": now + 100 + 180}]
 assert ns["pick_queue"](far, now)["room"] == "陈三废姐弟"  # 差>=180不让位
 assert ns["conflict_top"](qs, now + 250, "红米Redmi14C")["room"] == "彩虹夫妇"
 assert ns["conflict_top"](qs, now + 279, "iPhone17") is None  # 本轮是iPhone不让位
-assert ns["conflict_top"](far, now + 250, "红米") is None
+assert ns["conflict_top"](far, now + 100, "红米") is None
 # 2026-12-21 iPhone>MacBook: MacBook早iPhone120秒选iPhone; 早480秒先MacBook两轮都抽
 _mb_ip = [{"room": "罗拉密码", "prize": "MacBook Pro", "draw": now + 100},
           {"room": "彩虹夫妇", "prize": "iPhone17", "draw": now + 220}]

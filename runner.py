@@ -345,6 +345,9 @@ DOUBLE_ROOMS = {"贾乃亮"}  # 用户2026-12-18: 剩余100秒内双账号同轮
 YIELD_SUPPRESS = {}  # (room_key,draw)->until 让位后抑制重选同轮
 YIELD_EVENTS = []  # {ts,room,draw,target} 60秒无接管自愈检查
 _BIZ_ALERTED = {}
+_PATROL_LOG_AT = {}
+_PATROL_PEER_REFRESH_AT = [0.0]
+_USER_QUEUE_IMPORT_LOCK = threading.Lock()
 _coord_pub_at = [0]
 _state_alerts = set()
 
@@ -1045,52 +1048,102 @@ def is_pseudo_room(name):
 def save_queue():
     # 与room_state/browse_state共用_atomic_json(重试+直写兜底+不抛异常),
     # 不再自带一份无保护replace(2026-12-15 15:29崩溃根因)
-    _atomic_json(os.path.join(STATE_DIR, "queue.json"), queue)
+    return _atomic_json(os.path.join(STATE_DIR, "queue.json"), queue)
+
 def import_user_queue():
-    """用户提醒轮次入口(2026-12-19补小米: 此前只有华为有, 小米写user_queue永远看不见,
-    13:09用户点名小米先去陈三废同轮漏掉)。外部写 state/user_queue.json
-    [{room,prize,draw,found_at}], 主循环顶部+巡房每屏导入合并(同房同开奖值去重),
-    导入后清空。来源shared_from=user=用户点名双台可同抽, 不被peer认领拦。
-    本账号未关注的房followed_known=False不返房(只抽已关注, 待关注办完再抽)。
-    返回True=队列已有到返房时间的急轮, 巡房应中断回主循环顶部返房。"""
-    path=os.path.join(STATE_DIR,"user_queue.json")
+    """原子接管用户提醒快照并合并进本机队列。
+    外部格式保持 [{room,prize,draw,found_at}]。先把user_queue.json原子改名为
+    独立processing文件，再读取/合并/落盘；接管后外部新写入会留在原路径，绝不整体
+    清空新文件。任何解析或队列落盘失败都保留processing文件供下次重试。
+    返回新增条目数，不承担急轮判断；急轮/巡房截止统一由patrol_deadline判断。"""
+    path = os.path.join(STATE_DIR, "user_queue.json")
+    imported = 0
+    if not _USER_QUEUE_IMPORT_LOCK.acquire(blocking=False):
+        return 0
     try:
-        with open(path, encoding="utf-8") as fh: items = json.load(fh)
-    except Exception:
-        items=[]
-    if isinstance(items,list) and items:
-        now=time.time(); changed=False
-        for it in items:
+        pending = sorted(str(p) for p in Path(STATE_DIR).glob("user_queue.json.processing-*"))
+        if os.path.exists(path):
+            claimed = path + ".processing-" + uuid.uuid4().hex
             try:
-                room=str(it["room"]); draw=float(it["draw"])
-            except Exception:
+                os.replace(path, claimed)
+                pending.append(claimed)
+            except FileNotFoundError:
+                pass  # 外部写入/另一轮接管已先移动, 下次再读
+            except OSError as exc:
+                _k = ("user_queue_claim", type(exc).__name__)
+                if time.time() - _BIZ_ALERTED.get(_k, 0) > 60:
+                    _BIZ_ALERTED[_k] = time.time()
+                    alog("用户提醒", "导入失败", f"原子接管失败 {type(exc).__name__}, 保留原文件")
+        for claimed in pending:
+            if not os.path.exists(claimed):
                 continue
-            if draw<=now+20:
-                alog(room,"用户提醒",f"提醒轮次已过期({iso(draw)}开奖), 不导入")
+            try:
+                with open(claimed, encoding="utf-8") as fh:
+                    items = json.load(fh)
+            except Exception as exc:
+                _k = ("user_queue_parse", os.path.basename(claimed))
+                if time.time() - _BIZ_ALERTED.get(_k, 0) > 60:
+                    _BIZ_ALERTED[_k] = time.time()
+                    alog("用户提醒", "导入失败", f"接管文件暂不可解析({type(exc).__name__}), 保留待重试")
                 continue
-            hit=None
-            for q in queue:
-                if canon_room(q.get("room",""))==canon_room(room) and q.get("draw")==draw:
-                    hit=q; break
-            if hit is not None:
-                if hit.get("shared_from")!="user":
-                    hit["shared_from"]="user"; hit["source"]="user"; changed=True
-                    alog(room,"用户提醒",f"已有队列条目补来源标用户提醒 {iso(draw)}开奖")
+            if not isinstance(items, list):
+                _k = ("user_queue_shape", os.path.basename(claimed))
+                if time.time() - _BIZ_ALERTED.get(_k, 0) > 60:
+                    _BIZ_ALERTED[_k] = time.time()
+                    alog("用户提醒", "导入失败", "接管文件不是列表, 保留待修复")
                 continue
-            _fol=is_followed(room)
-            queue.append({"room":room,"prize":it.get("prize") or "iPhone","draw":draw,
-                          "found_at":it.get("found_at"),"shared_from":"user","source":"user",
-                          "page_kind":"target","followed_known":bool(_fol)})
-            changed=True
-            alog(room,"用户提醒",f"用户提醒轮次导入队列 {it.get('prize') or 'iPhone'} {iso(draw)}开奖 本账号已关注={_fol}" + ("" if _fol else " 未关注不返房待关注办完"))
-        try:
-            _atomic_json(path,[])
-        except Exception:
-            pass
-        if changed:
-            queue.sort(key=lambda x:x["draw"]); save_queue()
-    lead=CFG.get("return_lead_s",120)
-    return any(q.get("draw",0)-time.time()<=lead and q.get("followed_known") is not False for q in queue)
+            now = time.time()
+            all_valid = True
+            for it in items:
+                if not isinstance(it, dict):
+                    all_valid = False
+                    continue
+                try:
+                    room = str(it["room"])
+                    draw = float(it["draw"])
+                except (KeyError, TypeError, ValueError):
+                    all_valid = False
+                    continue
+                if draw <= now + 20:
+                    alog(room, "用户提醒", f"提醒轮次已过期({iso(draw)}开奖), 不导入")
+                    continue
+                hit = None
+                for q in queue:
+                    if canon_room(q.get("room", "")) == canon_room(room) and q.get("draw") == draw:
+                        hit = q
+                        break
+                if hit is not None:
+                    if hit.get("shared_from") != "user":
+                        hit["shared_from"] = "user"
+                        hit["source"] = "user"
+                        alog(room, "用户提醒", f"已有队列条目补来源标用户提醒 {iso(draw)}开奖")
+                    continue
+                followed = is_followed(room)
+                queue.append({"room": room, "prize": it.get("prize") or "iPhone", "draw": draw,
+                              "found_at": it.get("found_at"), "shared_from": "user", "source": "user",
+                              "page_kind": "target", "followed_known": bool(followed)})
+                imported += 1
+                alog(room, "用户提醒", f"用户提醒轮次导入队列 {it.get('prize') or 'iPhone'} {iso(draw)}开奖 本账号已关注={followed}" + ("" if followed else " 未关注不返房待关注办完"))
+            queue.sort(key=lambda x: x["draw"])
+            # 每个processing快照先确保队列持久化成功, 再删除快照。
+            # 即使这次已并入内存、落盘失败, 下次重读也会按房间+开奖值去重。
+            saved = save_queue()
+            if all_valid and saved:
+                try:
+                    os.remove(claimed)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    # 已落盘但删除失败, 下次重复读会去重, 不影响新写入文件。
+                    pass
+            elif not all_valid:
+                _k = ("user_queue_invalid_items", os.path.basename(claimed))
+                if time.time() - _BIZ_ALERTED.get(_k, 0) > 60:
+                    _BIZ_ALERTED[_k] = time.time()
+                    alog("用户提醒", "导入失败", "接管文件含无效条目, 保留原快照待修复")
+        return imported
+    finally:
+        _USER_QUEUE_IMPORT_LOCK.release()
 def load_queue():
     global queue
     try:
@@ -1185,6 +1238,86 @@ def first_action_prize_gate(room, prize, draw_epoch):
     ok, why, _ = xiaomi_low_value_gate(prize, remaining, known, now, room)
     return None if ok else why
 
+def effective_return_lead(q, configured_lead):
+    """每轮实际返房提前量: 低价值手机最多120秒; 点名/续守保留原设备提前量。"""
+    try:
+        lead = max(0.0, float(configured_lead))
+    except (TypeError, ValueError):
+        lead = 120.0
+    if q.get("shared_from") == "user" or q.get("_recover_guard"):
+        return lead
+    if is_low_value_phone(q.get("prize")):
+        return min(lead, 120.0)
+    return lead
+
+def refresh_patrol_peer(now=None, force=False):
+    """巡房路径刷新对方认领快照; 失败保留最近成功值, 不把读故障当作对方未认领。"""
+    if COORD is None:
+        return COORD_PEER[0] if "COORD_PEER" in globals() else None
+    now = time.time() if now is None else now
+    if not force and now - _PATROL_PEER_REFRESH_AT[0] < 1.0:
+        return COORD_PEER[0]
+    _PATROL_PEER_REFRESH_AT[0] = now
+    try:
+        _peer_id, peer = COORD.peer_of(COORD.read_state(), COORD_ID)
+        COORD_PEER[0] = peer
+    except Exception:
+        # 状态读取失败不能清空最近已知认领, 避免双台同时执行同一轮。
+        pass
+    return COORD_PEER[0]
+
+
+def _peer_has_claimed_round(q, now, peer=None, peer_claimed_fn=None):
+    if peer is None:
+        peer = COORD_PEER[0] if "COORD_PEER" in globals() else None
+    if peer_claimed_fn is None and COORD is not None:
+        peer_claimed_fn = getattr(COORD, "peer_claimed", None)
+    if peer is None or not callable(peer_claimed_fn):
+        return False
+    try:
+        return bool(peer_claimed_fn(room_key, q.get("room"), q.get("draw"), peer, now))
+    except Exception:
+        return False
+
+def queue_patrol_eligibility(q, now, return_lead_s, queue_items=None, current_room=None,
+                             peer=None, peer_claimed_fn=None):
+    """巡房/等待/返房截止统一使用的队列资格。
+    返回(eligible, reason, 本轮有效提前量)。对方认领只让本机暂不接管, 不删除条目。
+    点名/续守/双守房不被对方认领拦; 点名/续守的低价值门禁豁免保持原样。"""
+    try:
+        draw = float(q.get("draw", 0))
+    except (TypeError, ValueError):
+        return False, "invalid_draw", 0
+    if draw <= now + 20:
+        return False, "expired", 0
+    if q.get("followed_known") is False:
+        return False, "not_followed", 0
+    if current_room and room_key(q.get("room", "")) == room_key(current_room):
+        return False, "current_room", 0
+    if float(q.get("_claim_retry_at", 0) or 0) > now:
+        return False, "claim_retry", 0
+
+    named = q.get("shared_from") == "user"
+    recovery = bool(q.get("_recover_guard"))
+    double_round = is_double_room(q.get("room", "")) and draw - now <= 100
+    if not (named or recovery or double_round) and _peer_has_claimed_round(q, now, peer, peer_claimed_fn):
+        return False, "peer_claimed", 0
+
+    if CFG.get("low_value_gate") and is_low_value_phone(q.get("prize")) and not (named or recovery):
+        known = list(queue_items or [])
+        known.extend(list(COORD_SHADOW) if "COORD_SHADOW" in globals() else [])
+        # 已由對方認领的顶级轮不能继续挡本机低价值轮(与参加前门禁口径一致)。
+        known = [item for item in known if not (
+            prize_priority(item.get("prize"), item.get("room")) <= 1
+            and _peer_has_claimed_round(item, now, peer, peer_claimed_fn))]
+        ok, _reason, _nearest = xiaomi_low_value_gate(
+            q.get("prize"), int(draw - now), known, now, q.get("room"))
+        if not ok:
+            # 仍保留该轮的有效返房时刻供等待循环计算下一次唤醒；但它不构成巡房中断。
+            return False, "low_value_gate", effective_return_lead(q, return_lead_s)
+
+    return True, "eligible", effective_return_lead(q, return_lead_s)
+
 def queue_return_done(q, now, ok):
     """返房条目何时可删(纯函数可单测): 正常结束(参加/错过已记录)删;
     异常中断且开奖还远(>120秒)且没重试过则保留, 下一轮/重启重返一次,
@@ -1247,7 +1380,8 @@ def is_target_prize(seg, room=None, txt=""):
     return False
 def pick_queue(qs, now, lead=300):
     """队列取舍纯函数: 到返房时间的轮次里, 与最早轮开奖差<180秒时按iPhone>MacBook>其他手机取舍"""
-    due = [q for q in qs if q["draw"] - now <= lead and q.get("_claim_retry_at", 0) <= now and q.get("followed_known") is not False]
+    due = [q for q in qs if q["draw"] - now <= effective_return_lead(q, lead)
+           and q.get("_claim_retry_at", 0) <= now and q.get("followed_known") is not False]
     if not due: return None
     rec = [q for q in due if q.get("_recover_guard")]
     if rec: return min(rec, key=lambda q: q["draw"])  # 重启续守优先(Codex三轮)
@@ -1276,11 +1410,10 @@ def conflict_top(qs, draw_epoch, prize, room=None, peer=None):
             return q
     return None
 def known_far_round(name, now):
-    """已知同房远期轮(本机队列或对方在线共享影子队列)普通巡房跳过(Codex五轮:
-    华为17:00记陈三废17:13:54, 小米17:01又进同房读17:13:53)。与本机队列
-    同规则: draw-now>return_lead才跳, 到180秒仍正常竞争接管, 不设整房长冷却。"""
-    lead = CFG.get("return_lead_s", 180)
-    return any(room_key(q.get("room", "")) == room_key(name) and q.get("draw", 0) - now > lead
+    """已知同房未到该轮有效返房窗口时不重复进房; 各轮按自身提前量判断。"""
+    configured = CFG.get("return_lead_s", 180)
+    return any(room_key(q.get("room", "")) == room_key(name)
+               and q.get("draw", 0) - now > effective_return_lead(q, configured)
                for q in list(queue) + list(COORD_SHADOW))
 def patrol_plan(queue_draws, now, return_lead_s):
     """远期队列巡房计划纯函数(2026-12-18 16:42用户: 小米应巡房却久等):
@@ -1295,36 +1428,56 @@ def patrol_plan(queue_draws, now, return_lead_s):
     if remain>return_lead_s+60:
         return 2, 15
     return 1, max(0, min(60, remain-return_lead_s))
-def patrol_deadline(queue_items, now, return_lead_s, current_room=None):
-    """巡房返房截止(纯函数, 2026-12-19合批): 队列下一可执行轮进入
-    返房提前量+90秒内不再新开巡房; 已到返房时刻巡房立刻收尾。
-    低价值门禁会拦的远期红米轮不挡巡房找iPhone; 同房轮不挡进本房。
-    返回(是否禁止新巡房, 截止轮, 距返房时刻秒)。"""
+def patrol_deadline(queue_items, now, return_lead_s, current_room=None, peer=None, peer_claimed_fn=None):
+    """统一资格后的巡房返房截止。
+    各轮用自己的有效提前量(低价值手机最多120秒); 优先最早到达返房截止的轮。
+    纯函数可测, peer/peer_claimed_fn可注入; 未传时兼容读取COORD_PEER/COORD.peer_claimed。
+    返回(是否进入截止前90秒, 截止轮, 距其返房时刻秒)。"""
     cands = []
+    pending = []
     for q in (queue_items or []):
-        draw = q.get("draw", 0)
-        if draw <= now + 20 or q.get("followed_known") is False:
-            continue
-        if current_room and room_key(q.get("room", "")) == room_key(current_room):
-            continue
-        if CFG.get("low_value_gate") and is_low_value_phone(q.get("prize")) \
-                and not q.get("_recover_guard") and q.get("shared_from") != "user":
-            _ok, _r, _n = xiaomi_low_value_gate(q.get("prize"), int(draw - now),
-                                                list(queue_items), now, q.get("room"))
-            if not _ok:
-                continue  # 门禁拦下的红米轮只记队列, 巡房继续找iPhone
-        cands.append(q)
-    if not cands:
-        return False, None, None
-    nxt = min(cands, key=lambda q: q["draw"])
-    to_return = nxt["draw"] - return_lead_s - now
-    return to_return <= 90, nxt, to_return
+        eligible, reason, lead = queue_patrol_eligibility(
+            q, now, return_lead_s, queue_items, current_room, peer, peer_claimed_fn)
+        if lead:
+            to_return = float(q["draw"]) - lead - now
+            if eligible:
+                cands.append((to_return, q))
+            elif reason == "low_value_gate":
+                pending.append((to_return, q))
+    # 已具备返房资格的轮次先决定是否中断巡房。若仅剩被低价值门禁挡住的轮次，
+    # 返回其预计120秒门槛时刻供等待循环≤2秒复查，但不得因此中断/停止巡房。
+    if cands:
+        to_return, nxt = min(cands, key=lambda item: (item[0], item[1].get("draw", 0)))
+        return to_return <= 90, nxt, to_return
+    if pending:
+        to_return, nxt = min(pending, key=lambda item: (item[0], item[1].get("draw", 0)))
+        return False, nxt, to_return
+    return False, None, None
 
-def patrol_must_stop(current_room=None):
-    """巡房中是否已跨过队列返房时刻(立刻收尾返房)。"""
-    blocked, nxt, to_return = patrol_deadline(queue, time.time(),
-                                              CFG.get("return_lead_s", 180), current_room)
-    return (to_return is not None and to_return <= 0), nxt
+def patrol_must_stop(current_room=None, peer=None, peer_claimed_fn=None):
+    """巡房中是否已跨过统一资格判断后的队列返房时刻(立刻收尾返房)。"""
+    if peer is None and peer_claimed_fn is None:
+        peer = refresh_patrol_peer()
+    blocked, nxt, to_return = patrol_deadline(
+        queue, time.time(), CFG.get("return_lead_s", 180), current_room, peer, peer_claimed_fn)
+    return (blocked and to_return is not None and to_return <= 0), nxt
+
+def wait_for_patrol_queue(max_wait_s):
+    """等待巡房返房窗口时，每≤2秒导入新提醒并复核同一资格判断。
+    返回True表示应回主循环处理到期返房；无合格候选(如对方已认领)则提前返回巡房。"""
+    start = time.time()
+    while time.time() - start < max(0.0, max_wait_s):
+        import_user_queue()
+        peer = refresh_patrol_peer()
+        blocked, nxt, to_return = patrol_deadline(
+            queue, time.time(), CFG.get("return_lead_s", 180), peer=peer)
+        if nxt is None or (blocked and to_return is not None and to_return <= 0):
+            return True
+        remaining = max_wait_s - (time.time() - start)
+        if remaining <= 0:
+            break
+        time.sleep(min(2.0, remaining))
+    return False
 
 def queue_str():
     if not queue: return "队列无已知真实开奖"
@@ -1334,11 +1487,13 @@ def write_status(room, doing, last):
     if DEVICE_LOCK is not None and DEVICE_LOCK.held:
         _check_ownership()
     coord_publish(doing)
+    status = {"ts": iso(), "room": room, "doing": doing, "last": last, "guard": GUARD,
+              "queue_next": queue_str(), "queue": queue, "shadow_queue": COORD_SHADOW, "stats": stats,
+              "mode": CFG.get("mode"), "code_ver": CODE_VER}
+    # _commit使用同目录唯一临时文件、读回校验、单次os.replace, 不走_atomic_json的
+    # 最长数秒重试/备份移动/直写兜底, 避免心跳状态写入拖慢主循环或暴露半截JSON。
     try:
-        with open(os.path.join(STATE_DIR, "status-now.json"), "w", encoding="utf-8") as f:
-            json.dump({"ts": iso(), "room": room, "doing": doing, "last": last, "guard": GUARD,
-                       "queue_next": queue_str(), "queue": queue, "shadow_queue": COORD_SHADOW, "stats": stats,
-                       "mode": CFG.get("mode"), "code_ver": CODE_VER}, f, ensure_ascii=False, indent=1)
+        _commit(os.path.join(STATE_DIR, "status-now.json"), status)
     except Exception:
         pass
 
@@ -1368,8 +1523,14 @@ def _patrol_sleep(seconds):
     _patrol_remaining()
 
 def _patrol_cutoff(queue_items, now, room=None):
-    _, _, delta = patrol_deadline(queue_items, now, CFG["return_lead_s"], room)
-    return now + delta if delta is not None else None
+    peer = refresh_patrol_peer(now)
+    blocked, nxt, delta = patrol_deadline(
+        queue_items, now, CFG["return_lead_s"], room, peer=peer)
+    if nxt is None or delta is None:
+        return None
+    eligible, _reason, _lead = queue_patrol_eligibility(
+        nxt, now, CFG["return_lead_s"], queue_items, room)
+    return now + delta if eligible else None
 
 def _return_list_proven(deadline):
     """巡房中断后下次点头像前先正向证实已回直播列表, 未证实不点旧坐标。"""
@@ -3508,7 +3669,9 @@ def try_enter_room(room, ax, ay):
 
 def _check_room(room, ax, ay, claimed=False, expected=None):
     if expected is None and not claimed:
-        _blocked, _nxt, _to = patrol_deadline(queue, time.time(), CFG.get("return_lead_s", 180), room)
+        _peer = refresh_patrol_peer()
+        _blocked, _nxt, _to = patrol_deadline(
+            queue, time.time(), CFG.get("return_lead_s", 180), room, peer=_peer)
         if _blocked:
             alog(room, "查房", f"队列{_nxt.get('room')}距返房时刻{_to:.0f}秒(<=90), 不再新开巡房, 回主循环返房")
             return "patrol_deadline"
@@ -4254,7 +4417,10 @@ def main():
             save_queue()
             COORD_BROWSE_DUE[0] = next_browse_at
             coord_sync(); coord_publish()
-            q = (COORD.pick_divided(room_key, queue, COORD_PEER[0], time.time(), CFG["return_lead_s"], prio=lambda x: prize_priority(x.get("prize"), x.get("room")), double_rooms=DOUBLE_ROOMS) if COORD is not None and hasattr(COORD, "pick_divided") else pick_queue(queue, time.time(), CFG["return_lead_s"]))
+            _pick_now = time.time()
+            _pick_queue = [x for x in queue
+                           if x.get("draw", 0) - _pick_now <= effective_return_lead(x, CFG["return_lead_s"])]
+            q = (COORD.pick_divided(room_key, _pick_queue, COORD_PEER[0], _pick_now, CFG["return_lead_s"], prio=lambda x: prize_priority(x.get("prize"), x.get("room")), double_rooms=DOUBLE_ROOMS) if COORD is not None and hasattr(COORD, "pick_divided") else pick_queue(_pick_queue, _pick_now, CFG["return_lead_s"]))
             if q and CFG.get("low_value_gate") and not q.get("_recover_guard"):
                 _low_block = xiaomi_low_gate_block(q.get("room"), q.get("prize"), int(q["draw"] - time.time()))
                 if _low_block:
@@ -4323,15 +4489,19 @@ def main():
                     time.sleep(2)
                     continue
                 _PATROL_NEEDS_LIST[0] = False
-            _pblocked, _pnxt, _pto = patrol_deadline(queue, time.time(), CFG["return_lead_s"])
+            _patrol_peer = refresh_patrol_peer()
+            _pblocked, _pnxt, _pto = patrol_deadline(
+                queue, time.time(), CFG["return_lead_s"], peer=_patrol_peer)
             if _pblocked:
-                # 队列轮进入返房提前量+90秒: 不新开巡房, 等到返房时刻主循环取轮
+                # 队列轮进入返房提前量+90秒: 不新开巡房, 等到返房时刻主循环取轮。
+                # alog按result去重, 倒计时变化会产生新result, 所以按同轮+同原因限频。
                 _wait = max(1, min(30, _pto)) if _pto and _pto > 0 else 2
-                alog("列表页", "查房", f"队列{_pnxt.get('room')}距返房时刻{_pto:.0f}秒, 不新开巡房等{_wait:.0f}秒返房")
-                _w0 = time.time()
-                while time.time() - _w0 < _wait:
-                    if import_user_queue(): break
-                    time.sleep(min(2, _wait - (time.time() - _w0)))
+                _plog_key = (room_key(_pnxt.get("room", "")), int(_pnxt.get("draw", 0)), "patrol_wait")
+                _plog_now = time.time()
+                if _plog_now - _PATROL_LOG_AT.get(_plog_key, 0) >= 60:
+                    _PATROL_LOG_AT[_plog_key] = _plog_now
+                    alog("列表页", "查房", f"队列{_pnxt.get('room')}距返房时刻{_pto:.0f}秒, 不新开巡房等{_wait:.0f}秒返房")
+                wait_for_patrol_queue(_wait)
                 continue
             try:
                 rooms, d = list_rooms()
@@ -4363,9 +4533,12 @@ def main():
                 if navigate_to_list() is None:
                     time.sleep(10)
                 continue
-            if import_user_queue():
-                alog("列表页","用户提醒","巡房中导入到返房时间的急轮, 中断巡房回主循环返房")
-                continue
+            import_user_queue()
+            _patrol_peer = refresh_patrol_peer()
+            _iblocked, _inxt, _ito = patrol_deadline(
+                queue, time.time(), CFG["return_lead_s"], peer=_patrol_peer)
+            if _iblocked:
+                continue  # 新导入轮次只按统一有效提前量/低价值门禁/对方认领判断
             A = CFG["a_rooms"]
             rooms = [r for r in rooms if not is_pseudo_room(r[0]) and len(r[0]) >= 2 and "没有更多" not in r[0]]
             if trio_all_present([r[0] for r in rooms]):
@@ -4416,7 +4589,10 @@ def main():
                     alog("列表页", "查房", "列表已到底，回顶部刷新重新查房")
                     scroll_to_top(); swipe(360, 500, 360, 1300); time.sleep(5)
                     swipes = 0; last_list_sig = None; continue
-                _max_swipes, _patrol_wait = patrol_plan([q["draw"] for q in queue], time.time(), CFG["return_lead_s"])
+                _plan_now = time.time()
+                _plan_draws = [q["draw"] + CFG["return_lead_s"] - effective_return_lead(q, CFG["return_lead_s"])
+                               for q in queue]
+                _max_swipes, _patrol_wait = patrol_plan(_plan_draws, _plan_now, CFG["return_lead_s"])
                 # 2026-12-19全巡实录: 关注主播在列表顶部直播中区, 本屏已无关注房说明已翻进推荐区,
                 # 再上滑只读服装店(小米106屏进房4次)。只在本屏仍有关注房(直播区未翻完)时才上滑找更多。
                 if swipes < _max_swipes and any(is_followed(n) for n, _x, _y in rooms):
@@ -4431,21 +4607,27 @@ def main():
                     # 等队列前先回顶部再清swipes(2026-12-16小米实测: 只清计数不回顶,
                     # 每等60秒再上滑一屏, 越翻越深进服装店区, 返房前还要花约40秒爬回顶部)
                     scroll_to_top()
-                    wait_s = patrol_plan([q["draw"] for q in queue], time.time(), CFG["return_lead_s"])[1]
-                    _waited = 0
-                    while _waited < wait_s + 1:
-                        if import_user_queue(): break
-                        time.sleep(min(2, wait_s + 1 - _waited)); _waited += 2
+                    _plan_now = time.time()
+                    _plan_draws = [q["draw"] + CFG["return_lead_s"] - effective_return_lead(q, CFG["return_lead_s"])
+                                   for q in queue]
+                    wait_s = patrol_plan(_plan_draws, _plan_now, CFG["return_lead_s"])[1]
+                    wait_for_patrol_queue(wait_s + 1)
                     swipes = 0
-                    if import_user_queue(): continue
+                    import_user_queue()
+                    _patrol_peer = refresh_patrol_peer()
+                    _wb, _wq, _wd = patrol_deadline(
+                        queue, time.time(), CFG["return_lead_s"], peer=_patrol_peer)
+                    if _wb and _wd is not None and _wd <= 0:
+                        continue
                     navigate_to_list(); continue
                 alog("列表页", "查房", "无新房间，回顶部等15秒刷新巡房")
                 scroll_to_top()
-                _waited = 0
-                while _waited < 12:
-                    if import_user_queue(): break
-                    time.sleep(2); _waited += 2
-                if import_user_queue():
+                wait_for_patrol_queue(12)
+                import_user_queue()
+                _patrol_peer = refresh_patrol_peer()
+                _wb, _wq, _wd = patrol_deadline(
+                    queue, time.time(), CFG["return_lead_s"], peer=_patrol_peer)
+                if _wb and _wd is not None and _wd <= 0:
                     swipes = 0; continue
                 navigate_to_list(); swipes = 0; continue
             name, ax, ay = cand

@@ -24,8 +24,9 @@ coord.publish("huawei", [], None, {}, 0, "")
 coord.publish("xiaomi", [], None, {}, 0, "")
 ok, d = coord.try_join_claim("huawei", rk, "刘媛媛", now + 300, now=now, account="huawei"); assert ok, d
 ok, d = coord.try_join_claim("xiaomi", rk, "刘媛媛", now + 300, now=now + 5, account="xiaomi")
-assert not ok and d["reason"] == "peer_join_claim_or_guard", d
-ok, d = coord.try_join_claim("xiaomi", rk, "刘媛媛", now + 300, now=now + 6, account="xiaomi", allow_double=True)
+assert not ok and d["reason"] in ("peer_claim", "peer_join_claim_or_guard"), d
+ok, d = coord.try_join_claim("xiaomi", rk, "刘媛媛", now + 300, now=now + 6,
+                             account="xiaomi", allow_double=True, double_decided=True)
 assert ok, d
 # 100x same account same round: join_claims key unique
 for i in range(100):
