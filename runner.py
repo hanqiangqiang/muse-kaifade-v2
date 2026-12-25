@@ -997,10 +997,17 @@ def room_key(name):
     k = re.sub(r"^(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])[^0-9A-Za-z\u4e00-\u9fff]+(?=[\u4e00-\u9fff])", "", k)  # 1218·潮爸老刘
     k = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", k)     # 去标点/省略号/括号
     k = k.lower()                                          # 拉丁大小写变体同键
-    k = re.sub(r"\d+(?:\.\d+)?万$", "", k)              # 观看人数尾巴 ..2万/4万/1万
-    k = re.sub(r"\d{1,2}号$", "", k)                      # 孙铱15号 -> 孙铱
-    k = re.sub(r"(?<=[\u4e00-\u9fff])\d+$", "", k)      # 宜婴红山茶花1512/高矮胖瘦1 数字尾巴
-    k = re.sub(r"(?<=[\u4e00-\u9fff])[a-z]{1,2}$", "", k)  # 佰澳朗德儿童D/DH 截断拉丁尾巴
+    # 尾巴规则迭代到稳定(2026-12-25朱瓜瓜同轮双条目: 朱瓜瓜25号
+    # 与朱瓜瓜25号8...旧顺序先剥号再剥数字, 后者剥完8露出25号
+    # 不再回头, 两键不同同轮进队列两次)。
+    for _ in range(4):
+        _prev = k
+        k = re.sub(r"\d+(?:\.\d+)?万$", "", k)          # 观看人数尾巴 ..2万/4万/1万
+        k = re.sub(r"\d{1,2}号$", "", k)                  # 孙铱15号 -> 孙铱
+        k = re.sub(r"(?<=[\u4e00-\u9fff])\d+$", "", k)  # 宜婴红山茶花1512/高矮胖瘦1 数字尾巴
+        k = re.sub(r"(?<=[\u4e00-\u9fff])[a-z]{1,2}$", "", k)  # 佰澳朗德儿童D/DH 截断拉丁尾巴
+        if k == _prev:
+            break
     if k in ROOM_ALIAS:
         return ROOM_ALIAS[k]
     for prefix, canon in ROOM_PREFIX_ALIAS:
@@ -1046,9 +1053,29 @@ def is_pseudo_room(name):
                 or re.fullmatch(r"(?:早|晚|明早|今晚)?\d{1,2}点(?:开播)?", n)
                 or re.search(r"双1[12]|年终大促|年终收官", n))
 
+def dedupe_queue_entries(entries):
+    """同房同轮去重(纯函数): 房名变体归一同键且开奖差<90秒是同一轮
+    (用户2026-12-23定: 同主播同奖品只差几十秒不可能是两轮)。
+    保留用户提醒条目优先, 其次先发现的; 不同房/差>=90秒不合并。"""
+    out = []
+    for q in entries or []:
+        dup = None
+        for kept in out:
+            if room_key(kept.get("room", "")) == room_key(q.get("room", "")) and \
+                    abs((kept.get("draw") or 0) - (q.get("draw") or 0)) < 90:
+                dup = kept
+                break
+        if dup is None:
+            out.append(q)
+        elif q.get("shared_from") == "user" and dup.get("shared_from") != "user":
+            out[out.index(dup)] = q
+    return out
+
 def save_queue():
     # 与room_state/browse_state共用_atomic_json(重试+直写兜底+不抛异常),
     # 不再自带一份无保护replace(2026-12-15 15:29崩溃根因)
+    # 落盘前同轮去重, 清掉房名变体双条目(2026-12-25朱瓜瓜)。
+    queue[:] = dedupe_queue_entries(queue)
     return _atomic_json(os.path.join(STATE_DIR, "queue.json"), queue)
 
 def import_user_queue():
@@ -2740,11 +2767,12 @@ def task_buttons(d):
     # clicked_kinds=fan 把后者一并去重。CTA金额无论可读与否都先纳入候选，
     # 由参加流程的严格金额门决定是否允许点按。
     fan_cta_rows = []
+    shop_cta_rows = []
     if states["fan"] == {"未达成"} and fan_pending_y:
         min_cta_y = max(fan_pending_y) + 15
         for row in rows:
             label = row["text"].strip()
-            if "加入粉丝团" not in label or btn_kind(label) != "fan" or row["y"] <= min_cta_y:
+            if btn_kind(label) != "fan" or row["y"] <= min_cta_y:
                 continue
             row_marks = set(re.findall("已达成|未达成", label))
             row_marks.update(s["text"].strip() for s in rows
@@ -2752,22 +2780,35 @@ def task_buttons(d):
                              and s["x"] > row["x"] and abs(s["y"] - row["y"]) <= 15)
             if row_marks:
                 continue
-            fan_cta_rows.append(row)
+            # 2026-12-25小米实测(高芋芋/遥发服装0/2): 底部大按钮
+            # “加入购物粉丝团并关注主播”才是执行入口, 上面任务行
+            # “加入购物粉丝团 未达成”只是说明文字, 点它两项都不达成。
+            # 旧代码只认任务行、底部长标签不在精确名单里被丢弃。
+            if "加入购物粉丝团" in label and ("并关注" in label or "并点亮" in label):
+                shop_cta_rows.append(row)
+            elif "加入粉丝团" in label:
+                fan_cta_rows.append(row)
 
     out = [b for b in buttons if states[btn_kind(b["text"])] == {"未达成"}
            or (btn_kind(b["text"]) == "other" and "待参与" in txt
                and not any(states.values()) and "达成" not in txt)]
-    for row in fan_cta_rows:
+    if shop_cta_rows:
+        # 有底部购物粉丝团按钮时, 任务行不是按钮, 不许再点任务行
+        # 冒充已点粉丝团(点完clicked_kinds=fan会把底部按钮一并去重)。
+        _shop_y = min(r["y"] for r in shop_cta_rows)
+        out = [b for b in out if not (btn_kind(b["text"]) == "fan" and b["y"] < _shop_y)]
+    for row, _kind in [(r, "fan_paid") for r in fan_cta_rows] + \
+                      [(r, "fan_shop") for r in shop_cta_rows]:
         # 避免同一行既以旧的精确JOIN_KEYS加入，又以CTA候选重复出现。
         replaced = False
         for i, existing in enumerate(out):
             if existing is row or (existing.get("x"), existing.get("y"), existing.get("text")) == \
                     (row.get("x"), row.get("y"), row.get("text")):
-                out[i] = dict(row, _join_kind="fan_paid")
+                out[i] = dict(row, _join_kind=_kind)
                 replaced = True
                 break
         if not replaced:
-            out.append(dict(row, _join_kind="fan_paid"))
+            out.append(dict(row, _join_kind=_kind))
     return out
 
 
@@ -2777,7 +2818,11 @@ def choose_join_btn(btn, clicked_kinds, secs=None):
     (2026-12-16陈伯23:04/旭旭宝宝23:32只点粉丝团、评论未完成)。"""
     if not btn: return None
     groups = {k: [l for l in btn if join_button_kind(l) == k]
-              for k in ("fan", "fan_paid", "comment", "other")}
+              for k in ("fan", "fan_paid", "fan_shop", "comment", "other")}
+    # 底部购物粉丝团按钮是评论的前置动作(0/2时无一键评论入口),
+    # 没点过就先点它, 不受剩余<70秒先评论影响; 点过后下轮选评论。
+    if groups["fan_shop"] and "fan_shop" not in clicked_kinds:
+        return max(groups["fan_shop"], key=lambda l: l["y"])
     # 已点任务行fan但未点底部独立付费CTA时，必须先补这个不同动作；
     # CTA一旦点过，同时标记fan，防止核验后再点同一笔1钻。
     if "fan" in clicked_kinds and "fan_paid" not in clicked_kinds:
@@ -3141,7 +3186,7 @@ def _join_panel_inner(room, d, secs, prize):
             _PATROL_CUTOFF[0] = None  # 首次点击前清巡房截止, 已可能参加不被预算打断
         tap(btn[0]["x"], btn[0]["y"])
         clicked_kinds.add(chosen_kind)
-        if chosen_kind == "fan_paid":
+        if chosen_kind in ("fan_paid", "fan_shop"):
             clicked_kinds.add("fan")
         alog(room, "参加", f"第{attempt+1}次延迟{delay:.1f}秒点{btn[0]['text']}({btn[0]['x']},{btn[0]['y']})参加时剩余约{secs}秒",
              t0, tap={"x": btn[0]["x"], "y": btn[0]["y"]}, countdown_s=secs, prize=prize)
@@ -3561,8 +3606,16 @@ def icon_wait_for(room):
     # 2026-12-21用户定: 所有直播间等图标统一30秒, 取消30/32/42分档, 延长0。
     return int(CFG.get("icon_wait_s", 30))
 
+# 读清清零名单(2026-12-25华为12:14误触发教训): 记队列(queued)、
+# 参加但核验没确认(fail)、已参加(already)、只读记队列(readonly)、
+# 图标已见但福袋页打不开(panelfail)、列表能读清但房名对不上
+# (ui_unresolved_list)都证明页面读得清, 必须清零。旧名单漏了
+# queued/fail, 中间两次读清没清零, 加上房名对不上算读不到两次,
+# 凑满3次误关抖音重开。skip_claimed/patrol_deadline/gap_pause
+# 没进房没读屏, 中性不清零也不计数。
 _READ_OK_RESULTS = {"nobag", "joined", "joined_unknown", "skip", "retry_queue",
-                    "low_gate_deferred", "room_blocked"}
+                    "low_gate_deferred", "room_blocked", "queued", "fail",
+                    "already", "readonly", "panelfail", "ui_unresolved_list"}
 
 def note_room_read_result(room, result, expected=None):
     """2026-12-24用户改定: 不等20分钟, 连续3次所有直播间读不到
@@ -3762,7 +3815,9 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
             alog(room, "跳过", f"等图标原因=list_page, 不计无图标次数, 巡房{wait_s}秒后复查")
         else:
             alog(room, "返房", "等图标原因=list_page, 不计无图标次数, 按返房余量决定重试")
-        return "ui_unresolved"
+        # 列表页面能读清、只是房名对不上/没进房, 不是读不到:
+        # 单独结果清零连续计数, 返房重试逻辑与ui_unresolved相同。
+        return "ui_unresolved_list"
     if not hit and not same_host(room, d):
         return "room_blocked"
     if not hit and wm.get("reason") == "patrol_deadline":
@@ -3978,15 +4033,15 @@ def return_to(q):
             if remaining > 120 and not q.get("_return_retries"): return "retain"
             alog(room, "返房", "身份不明不再重试，参加情况待查")
             return
-        if r not in ("nobag", "ui_unresolved", "retry_queue"):
+        if r not in ("nobag", "ui_unresolved", "ui_unresolved_list", "retry_queue"):
             # 读到别的批次被跳过/面板失败但队列目标轮还远: 保留条目重返一次, 不许吃掉
             if r in ("skip", "fail", "panelfail") and remaining > 120:
                 alog(room, "返房", f"本趟结果{r}但队列目标轮还剩{int(remaining)}秒, 保留队列重返一次")
                 return "retain"
             return
         # 页面稳定没图标不盲目重进; 页面异常/等更早批次后没读到面板/剩余很足才重进一次
-        if attempt == 0 and (r in ("ui_unresolved", "retry_queue") and remaining > 60 or remaining > CFG["join_at_s"] + 60):
-            alog(room, "返房", f"{'页面异常' if r=='ui_unresolved' else '等更早批次后重读' if r=='retry_queue' else '剩余时间很足'}，退房重进一次（剩余{int(remaining)}秒）")
+        if attempt == 0 and (r in ("ui_unresolved", "ui_unresolved_list", "retry_queue") and remaining > 60 or remaining > CFG["join_at_s"] + 60):
+            alog(room, "返房", f"{'页面异常' if r.startswith('ui_unresolved') else '等更早批次后重读' if r=='retry_queue' else '剩余时间很足'}，退房重进一次（剩余{int(remaining)}秒）")
             c2 = find_in_list(room, deadline=q["draw"] - 40)
             if c2: coords = c2
             continue
