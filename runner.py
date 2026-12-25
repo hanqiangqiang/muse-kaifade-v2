@@ -2787,7 +2787,16 @@ def task_buttons(d):
             if "加入购物粉丝团" in label and ("并关注" in label or "并点亮" in label):
                 shop_cta_rows.append(row)
             elif "加入粉丝团" in label:
-                fan_cta_rows.append(row)
+                # 2026-12-26 00:26旭旭宝宝实测: 底部按钮被OCR拆成同排两段
+                # “加入粉丝团”(x=295,y=1363)+“(1钻石)”(x=428,y=1363),
+                # 只拿标签段判金额会误判金额不明、拦截不付。合并同排右侧
+                # 金额碎片再交严格金额门; 无碎片仍不明, >1仍停, 门不变。
+                _amt = [s["text"].strip() for s in rows
+                        if s is not row and s["x"] > row["x"]
+                        and abs(s["y"] - row["y"]) <= 15
+                        and re.search(r"\d+\s*钻", s["text"])]
+                fan_cta_rows.append(
+                    dict(row, text=label + "".join(_amt)) if _amt else row)
 
     out = [b for b in buttons if states[btn_kind(b["text"])] == {"未达成"}
            or (btn_kind(b["text"]) == "other" and "待参与" in txt
