@@ -2782,9 +2782,11 @@ def choose_join_btn(btn, clicked_kinds, secs=None):
     # CTA一旦点过，同时标记fan，防止核验后再点同一笔1钻。
     if "fan" in clicked_kinds and "fan_paid" not in clicked_kinds:
         order = ("fan_paid", "comment", "other")
-    # 剩余<70秒先发评论(实际参加入口), 粉丝团后补。
+    # 剩余<70秒先发评论(实际参加入口), 粉丝团后补。核验补点时底部
+    # "加入粉丝团"CTA优先于任务行(2026-12-24用户定: 让加入粉丝团就加入),
+    # 任务行点过不等于已加入, 不多绕一轮。
     elif clicked_kinds or (secs and secs < 70):
-        order = ("comment", "fan", "fan_paid", "other")
+        order = ("comment", "fan_paid", "fan", "other")
     else:
         order = ("fan", "fan_paid", "comment", "other")
     for k in order:
@@ -2926,17 +2928,30 @@ def reopen_panel_verify(room, d):
     alog(room, "确认", f"再点开核验：已证实同一目标面板 cd={cd} {panel(opened)[0][:200]}", t0)
     return opened
 
-def join_confirmed(panel_txt, full_txt, line_texts):
+def join_confirmed(panel_txt, full_txt, line_texts, room=None):
     """参加确认门(纯函数可单测): 只看任务已完成/等待开奖/任务完成且无参与抽奖/去发表评论等待办。
     粉丝团按钮存在本身不再否决已完成状态: 2026-12-15 10:47彩虹夫妇/11:06潮爸老刘两轮
     页面已读到"任务已完成等待开奖"+"加入购物粉丝团 已达成", 旧门把FAN_KEYS当未完成标志误记未确认。
-    参加流程里该点的加入粉丝团照常先点(上方attempt逻辑不变), 这里只改确认判定。"""
+    参加流程里该点的加入粉丝团照常先点(上方attempt逻辑不变), 这里只改确认判定。
+    陈泽/陈伯/旭旭宝宝(2026-12-24用户定): 必须参与粉丝团, 点完福袋再点开确认,
+    让加入粉丝团就加入; 确认须评论与粉丝团两项都完整"已达成"且无"未达成",
+    只读到评论已达成、粉丝团行没读到, 不算确认(旧门已达成>=1会误确认)。"""
+    trio = bool(room) and any(x in str(room) for x in ("陈泽", "陈伯", "旭旭宝宝"))
+    if trio:
+        if "未达成" in panel_txt or panel_pending_tasks(panel_txt, line_texts):
+            return False
+        fan_done = bool(re.search(
+            r"(?:点亮粉丝团|加入粉丝团|点亮粉丝灯牌|点亮灯牌|加入购物粉丝团)\s*已达成",
+            panel_txt)) or any(k in panel_txt for k in
+                               ("已加入粉丝团", "粉丝团任务已完成"))
+        comment_done = bool(re.search(r"(?:发送评论|发表评论)[^未]{0,16}已达成", panel_txt))
+        return fan_done and comment_done
     if ("已参与" in full_txt or "参与成功" in full_txt) and not panel_pending_tasks(panel_txt, line_texts):
         return True
     done = any(k in panel_txt for k in ("任务已完成", "等待开奖", "任务完成"))
     if done and not panel_pending_tasks(panel_txt, line_texts):
         return True
-    # 三人会员面板形态: 参与条件 发送评论:点点关注 未达成/已达成 点亮粉丝团 未达成/已达成,
+    # 会员面板形态: 参与条件 发送评论:点点关注 未达成/已达成 点亮粉丝团 未达成/已达成,
     # 没有任务已完成/等待开奖字样; 全部已达成且无未达成、无待办即参加成功
     if ("未达成" not in panel_txt and panel_txt.count("已达成") >= 1
             and ("参与条件" in panel_txt or "人已参加" in panel_txt)
@@ -3034,7 +3049,7 @@ def _join_panel_inner(room, d, secs, prize):
                                      "join_remaining": None, "result": res, "confirmed": False})
             return False
         _txt0, _ = panel(d)
-        if attempt == 0 and not clicked_kinds and secs and join_confirmed(_txt0, " ".join(texts(d)), texts(d)):
+        if attempt == 0 and not clicked_kinds and secs and join_confirmed(_txt0, " ".join(texts(d)), texts(d), room):
             # 进房面板已全部达成(此前已参加): 不再点任何任务, 直接确认守房截图
             draw_epoch = time.time() + secs
             save_possibly_joined(room, prize, draw_epoch, state="joined", paid_total=paid_total)
@@ -3235,7 +3250,7 @@ def _join_panel_inner(room, d, secs, prize):
         if cd_bad:
             alog(room, "确认", f"确认重读倒计时{secs2}秒与参加时开奖时间{iso(clicked_draw)}差超过45秒, 判定误读, 按参加时倒计时剩余{secs}秒守房不提前退房", countdown_s=secs, prize=prize)
         full2 = " ".join(texts(d))  # 确认看全屏: 图标区(y150-350)可能显示已参与/等待开奖, panel只取y>350会漏
-        if join_confirmed(txt2, full2, texts(d)):
+        if join_confirmed(txt2, full2, texts(d), room):
             draw_epoch = max(clicked_draw, time.time() + secs)
             save_possibly_joined(room, prize, draw_epoch, state="joined", paid_total=paid_total)
             stats["joined"] += 1; stats["join_remaining"].append(click_secs)  # 参加时剩余非核验时(Codex统计失真)
