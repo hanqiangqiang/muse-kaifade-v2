@@ -944,7 +944,7 @@ function deviceCard(d,now,single,sharedCount,nextShared){
     if(guard){
       h+='<p class="trunc" style="margin-top:6px;font-size:14px;font-weight:600">'+esc(guard.room)+"</p>";
       h+='<p class="trunc" style="margin-top:2px;font-size:12px;color:var(--dim)">'+esc(guard.prize)+" · "+guard.drawHms+" 开奖</p>";
-      h+='<p style="margin-top:4px;font-size:11.5px;color:var(--dim)">'+(d.guardShot?shotHtml(d.guardShot,guard.confirmed,64)+' 参加核验截图 '+(d.guardShot.tsHms||""):shotHtml(null,guard.confirmed,20))+"</p>";
+      h+='<p style="margin-top:4px;font-size:11.5px;color:var(--dim)">'+(d.guardShot?shotHtml(d.guardShot,guard.confirmed,64)+' 参与成功截图 '+(d.guardShot.tsHms||""):shotHtml(null,guard.confirmed,20))+"</p>";
     }else{
       var msg=outGuard?"参加中的是「"+outGuard.room+"」的"+outGuard.prize+"，不在当前显示范围，点「全部奖品」能看到。"
         :sharedCount>0?"三台共享发现了还没参加的 "+sharedCount+" 条，在右边列着。"
@@ -1000,7 +1000,7 @@ function deviceCard(d,now,single,sharedCount,nextShared){
   return h+"</section>";
 }
 function shotHtml(shot,confirmed,h){
-  if(shot)return '<a href="/shot?id='+encodeURIComponent(shot.id)+'" target="_blank" rel="noopener" title="参加核验截图 '+esc(shot.tsHms||"")+'"><img src="/shot?id='+encodeURIComponent(shot.id)+'" alt="参加核验截图" style="height:'+h+'px;width:auto;border-radius:4px;border:1px solid var(--border);vertical-align:middle"></a>';
+  if(shot)return '<a href="/shot?id='+encodeURIComponent(shot.id)+'" target="_blank" rel="noopener" title="参与成功截图 '+esc(shot.tsHms||"")+'"><img src="/shot?id='+encodeURIComponent(shot.id)+'" alt="参与成功截图" style="height:'+h+'px;width:auto;border-radius:4px;border:1px solid var(--border);vertical-align:middle"></a>';
   return '<span style="flex-shrink:0;font-size:11px;color:var(--faint)">'+(confirmed===false?"暂无成功截图":"暂无截图")+'</span>';
 }
 function validSection(now){
@@ -1170,7 +1170,11 @@ function todaySection(devices,multi){
       if(multi)h+='<span style="width:28px;flex-shrink:0;color:var(--dim)">'+esc(r.deviceLabel)+"</span>";
       h+='<span class="trunc" style="flex:1;min-width:0;font-weight:500">'+esc(r.room)+"</span>";
       h+='<span class="trunc" style="max-width:76px;flex-shrink:0;color:var(--dim)">'+esc(r.prize)+"</span>";
-      h+=shotHtml(r.shot,r.confirmed,20);
+      // 截图是开奖前拍的参与成功图，标注参与成功；未中奖是开奖结果，两件事分开，
+      // 不把参与成功等开奖的截图挂在未中奖结果上（2026-12-25 用户纠正）。
+      if(r.shot)h+='<span style="flex-shrink:0;display:inline-flex;align-items:center;gap:3px">'+shotHtml(r.shot,r.confirmed,20)
+        +'<span style="font-size:11px;color:var(--wait)">参与成功</span></span>';
+      else h+=shotHtml(null,r.confirmed,20);
       h+=r.resultText==="中奖了"
         ?'<span class="pill" style="background:var(--good-soft);color:var(--good);padding:1px 6px;flex-shrink:0">中奖了</span>'
         :'<span style="flex-shrink:0;font-weight:500;color:'+(r.resultText.indexOf("等")>=0?"var(--wait)":"var(--dim)")+'">'+esc(r.resultText)+"</span>";
