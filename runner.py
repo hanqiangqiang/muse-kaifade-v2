@@ -305,6 +305,11 @@ stats = {"discovered": 0, "joined": 0, "join_remaining": [], "stay_secs": [], "m
 visited_at = {}
 panelfail_streak = [0]
 ui_unresolved_streak = [0]  # 2026-12-24用户定: 连续3次读不到就关闭抖音进程重开
+# 2026-12-26用户定: 5分钟探活。华为抖音无响应弹窗挡54分钟, 列表标题
+# 还在程序以为在列表页空转, 进房失败(ui_unresolved_list)又清零计数。
+_last_business_progress = [time.time()]  # 最近一次真进房读清/参加
+_entry_fail_streak = [0]  # 连续点4次仍在列表没进房
+_last_probe_restart = [0.0]  # 探活重开10分钟内不重复
 nobag_count = {}
 nobag_until = {}
 # --- 2026-12-15四家审查汇总落地 ---
@@ -1676,11 +1681,16 @@ POPUPS = [
     ("智慧助手位置", ("智慧助手", "访问位置信息"), None),
 ]
 def popup_kind(txt):
+    # 2026-12-26华为卡死54分钟: 弹窗OCR拆行只读到"关闭应用/等待",
+    # 原精确句"无响应。是否将其关闭"没读全, 弹窗没被认出。放宽:
+    # 关闭应用+(无响应或等待)同屏即系统无响应弹窗(聊天文字不会同屏
+    # 出现关闭应用按钮)。绝不点等待, close_popup点关闭应用重开。
+    if "关闭应用" in txt and ("无响应" in txt or "等待" in txt):
+        return "应用无响应"
     if "智慧助手" in txt and "访问位置信息" in txt:
         return "智慧助手位置"
     for kind, keys, _ in POPUPS:
-        if kind == "智慧助手位置": continue
-        if kind == "应用无响应" and "关闭应用" not in txt: continue  # 防聊天文字误判
+        if kind in ("智慧助手位置", "应用无响应"): continue
         if any(k in txt for k in keys): return kind
     return None
 
@@ -2135,6 +2145,13 @@ def refresh_empty_list(d):
 
 def list_rooms():
     d = ocr()
+    if popup_kind(" ".join(texts(d))):
+        # 弹窗盖在列表上时标题"正在直播"仍可读, is_live_list会误判正常
+        # 列表空转(2026-12-26卡死54分钟)。先关弹窗再读列表。
+        d = close_popup("列表页", d, allow_back=True) or ocr()
+        if not is_live_list(d):
+            d = navigate_to_list()
+            if d is None: return [], ocr()
     if any("你关注的人暂未开播" in t for t in texts(d)):
         d = refresh_empty_list(d)
         if any("你关注的人暂未开播" in t for t in texts(d)):
@@ -3630,8 +3647,44 @@ def note_room_read_result(room, result, expected=None):
     """2026-12-24用户改定: 不等20分钟, 连续3次所有直播间读不到
     (ui_unresolved)就关闭抖音进程再开, 不清缓存不注销。任一读清/
     参加清零; 守房中绝不强停; 队列近轮先返房不拖过, 本次不清零。"""
+    if result == "ui_unresolved_list":
+        # 点4次12秒仍在列表没进房: 列表读得清但进不去, 可能是无响应
+        # 弹窗挡点按。连续3间进不去就探活: 先认弹窗关, 没有就强停重开。
+        # 不再清零装没事(2026-12-26连错12次空转54分钟)。
+        ui_unresolved_streak[0] = 0  # 列表读得清, 不算读不到(12-25口径保留)
+        _entry_fail_streak[0] += 1
+        alog(room, "探活", f"连续进房失败{_entry_fail_streak[0]}/3次(点4次仍在列表)")
+        if _entry_fail_streak[0] < 3 or guarding_future():
+            return False
+        _now = time.time()
+        if expected is not None and expected.get("draw", 0) - _now < 60:
+            return False
+        if expected is None and any(q.get("draw", 0) - _now < CFG.get("return_lead_s", 180) + 60
+                                    for q in queue):
+            alog(room, "探活", "连续进房失败但队列有近轮先返房, 探活重开延后")
+            return False
+        if _now - _last_probe_restart[0] < 600:
+            alog(room, "探活", "10分钟内已探活重开过, 不连环强停")
+            _entry_fail_streak[0] = 0
+            return False
+        _entry_fail_streak[0] = 0
+        _last_probe_restart[0] = _now
+        _last_business_progress[0] = _now
+        d = ocr_safe()
+        if d is not None and popup_kind(" ".join(texts(d))) == "应用无响应":
+            alog(room, "探活", "认出抖音无响应弹窗, 点关闭应用重开")
+            _alert("UNRESPONSIVE_POPUP_RESTART", room=room)
+            close_popup(room, d, allow_back=True)
+        else:
+            alog(room, "探活", "连续3间进不去且没认出弹窗, 关闭抖音进程再开(不清缓存不注销)")
+            _alert("ENTRY_FAIL_3_RESTART", room=room)
+            recover_app(room)
+        navigate_to_list()
+        return True
     if result in _READ_OK_RESULTS:
         ui_unresolved_streak[0] = 0
+        _entry_fail_streak[0] = 0
+        _last_business_progress[0] = time.time()
         return False
     if result != "ui_unresolved":
         return False
@@ -4279,6 +4332,37 @@ def recover_possibly_joined(status_snapshot=None):
         _ENTRY_FROM_FOLLOWED_LIST[0] = False
         _ROUND.reset(token)
 
+def probe_no_progress(rooms, now=None):
+    """5分钟探活(2026-12-26用户定): 列表里有关注房、没守房、队列无近轮,
+    但5分钟没真进房读清/参加, 就查无响应弹窗, 没有也强停重开一次。
+    空列表/全冷却无候选不触发(供给问题不是卡死); 10分钟内不重复。"""
+    now = now or time.time()
+    if now - _last_business_progress[0] < 300:
+        return False
+    if guarding_future() or load_possibly_joined():
+        return False
+    if any(q.get("draw", 0) - now < CFG.get("return_lead_s", 180) + 60 for q in queue):
+        return False
+    if not any(is_followed(n) for n, _x, _y in rooms):
+        return False
+    if now - _last_probe_restart[0] < 600:
+        _last_business_progress[0] = now
+        return False
+    _last_probe_restart[0] = now
+    _last_business_progress[0] = now
+    _entry_fail_streak[0] = 0
+    d = ocr_safe()
+    if d is not None and popup_kind(" ".join(texts(d))) == "应用无响应":
+        alog("列表页", "探活", "5分钟无业务进展, 认出抖音无响应弹窗, 点关闭应用重开")
+        _alert("UNRESPONSIVE_POPUP_RESTART", room="列表页")
+        close_popup("列表页", d, allow_back=True)
+    else:
+        alog("列表页", "探活", "5分钟无业务进展且列表有关注房, 关闭抖音进程再开(不清缓存不注销)")
+        _alert("NO_PROGRESS_5MIN_RESTART", room="列表页")
+        recover_app("列表页")
+    navigate_to_list()
+    return True
+
 def biz_alert_check(now=None):
     """业务自愈(2026-12-18): 让位60秒无接管自动建。"""
     now = now or time.time()
@@ -4671,6 +4755,8 @@ def main():
                     except Exception: pass
                 continue
             # 巡房按列表顺序与队列(2026-12-21用户取消名单分档, 不再优先任何人)
+            if probe_no_progress(rooms):
+                continue
             cand = None
             biz_alert_check()
             for name, ax, ay in rooms:
