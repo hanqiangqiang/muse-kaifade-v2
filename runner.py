@@ -2803,7 +2803,10 @@ def task_buttons(d):
             # 旧代码只认任务行、底部长标签不在精确名单里被丢弃。
             if "加入购物粉丝团" in label and ("并关注" in label or "并点亮" in label):
                 shop_cta_rows.append(row)
-            elif "加入粉丝团" in label:
+            elif any(k in label for k in ("加入粉丝团", "点亮粉丝团",
+                                           "点亮粉丝灯牌", "点亮灯牌")):
+                # 点亮粉丝团（1钻石）与加入粉丝团（1钻石）是同一付费动作
+                # (2026-12-26 Codex回放: 点亮未走付费分支会漏付), 同走严格1钻门。
                 # 2026-12-26 00:26旭旭宝宝实测: 底部按钮被OCR拆成同排两段
                 # “加入粉丝团”(x=295,y=1363)+“(1钻石)”(x=428,y=1363),
                 # 只拿标签段判金额会误判金额不明、拦截不付。合并同排右侧
@@ -2876,6 +2879,19 @@ def fan_paid_cta_decision(btn, paid_diamond=0, paid_coin=0):
                                       paid_coin=paid_coin) != "pay":
         return "stop", amount
     return "pay", amount
+
+def fan_diamond_confirm(lines, txt):
+    """粉丝团一键支付确认弹窗(2026-12-26 23:44陈伯/12-27 00:11旭旭宝宝实测):
+    标题"确认支付", 正文"确认一键支付1钻石加入粉丝团吗", 按钮"确认并不再提醒/取消"。
+    标题不是按钮; 金额只认绑在"一键支付N钻...加入粉丝团"句里的数,
+    同屏余额/奖池等其他钻数不冒充应付。返回(金额, 唯一按钮或None);
+    正文/按钮只读到一半返回(金额或None, None或按钮), 调用方停下不点标题。"""
+    m = re.search(r"一键支付\s*(\d+)\s*钻\s*(?:石)?\s*加入粉丝\s*团", txt or "")
+    btns = [l for l in (lines or []) if l["text"].strip() == "确认并不再提醒"]
+    if not m and not btns:
+        return None, None
+    return (int(m.group(1)) if m else None), (btns[0] if len(btns) == 1 else None)
+
 def verify_icon_hits(hits, prefer_slot, coupon_slots):
     """核验重开图标候选(纯函数): 本轮成功槽位优先保留, 误开过券的槽位剔除。"""
     out = []
@@ -3223,10 +3239,20 @@ def _join_panel_inner(room, d, secs, prize):
         if snd and btn_kind(btn[0]["text"]) == "comment":
             tap(snd[0]["x"], snd[0]["y"]); time.sleep(3); d = room_frame_after_comment_tap(room, ocr_safe()); txt2, _ = panel(d)
             alog(room, "参加", f"去发表评论后点发送({snd[0]['x']},{snd[0]['y']})")
+        # 粉丝团一键支付弹窗先认: 标题"确认支付"不是抖币按钮, 正文已读清
+        # N钻加入粉丝团时走下面钻石确认, 不被抖币分支判金额看不清拦截
+        # (2026-12-26 23:44陈伯/12-27 00:11旭旭宝宝两轮因此漏付)。
+        _dm_bound, _fan_cbtn = fan_diamond_confirm(panel(d)[1], txt2)
         # 支付页抖币：金额必须明确、币种本轮只付一次；先落盘再点支付。
         _coin = coin_fee(" ".join(texts(d)))
-        _pbtn = [l for l in d.get("lines", [])
-                 if l["text"].strip() in ("立即支付", "确认支付", "继续支付")]
+        _pbtn_all = [l for l in d.get("lines", [])
+                     if l["text"].strip() in ("立即支付", "确认支付", "继续支付")]
+        # 同屏有立即/继续支付真按钮时, "确认支付"只当标题不点。
+        _pbtn = [l for l in _pbtn_all if l["text"].strip() != "确认支付"] or _pbtn_all
+        if _coin is not None and _dm_bound is not None and "任务已完成" not in txt2:
+            return _stop_payment("payment_amount_unknown",
+                                 {"coin": _coin, "diamond": _dm_bound},
+                                 f"同屏抖币{_coin}与粉丝团{_dm_bound}钻两种金额, 扣款路径不明确, 不点不付：{txt2[:150]}")
         if _coin is not None and "任务已完成" not in txt2:
             _coin_gate = payment_decision(None, _coin, paid_diamond=paid_total, paid_coin=paid_coin)
             if _coin_gate == "stop":
@@ -3247,17 +3273,24 @@ def _join_panel_inner(room, d, secs, prize):
                 d = room_frame(room, ocr_safe()); txt2, _ = panel(d)
                 _alert("payment_made", room=room, coin=_coin, prize=prize, payment_status="submitted")
                 alog(room, "参加", f"支付{_coin}抖币已提交(额度已先落盘), 本轮累计{paid_coin}抖币")
-        elif _pbtn and "任务已完成" not in txt2:
+        elif _pbtn and _dm_bound is None and _fan_cbtn is None and "任务已完成" not in txt2:
             # 支付按钮明确存在但币种/金额OCR没有读清：绝不点击。
+            # 粉丝团确认弹窗(正文或确认并不再提醒已读到)不走这里, 交钻石确认。
             return _stop_payment("payment_amount_unknown", {"action": "coin_payment"},
                                  f"识别到抖币支付按钮但金额看不清，不点不付已截图告警：{txt2[:150]}")
 
         # 钻石支付确认：无金额、金额>1、币种重复或按钮不唯一均冻结；
         # 粉丝团底部CTA已预留的同一笔1钻，可继续完成它弹出的唯一确认按钮。
-        dm = diamond_fee(txt2)
-        cbtn = [l for l in panel(d)[1]
+        dm = _dm_bound if _dm_bound is not None else diamond_fee(txt2)
+        if (_dm_bound is None) != (_fan_cbtn is None) and "任务已完成" not in txt2:
+            # 正文金额与确认按钮只读到一半: 金额/按钮不明确, 不点标题不付。
+            return _stop_payment("payment_amount_unknown",
+                                 {"diamond": _dm_bound, "action": "fan_team_join"},
+                                 f"粉丝团确认弹窗只读到一半(金额{_dm_bound}, 确认按钮{'有' if _fan_cbtn else '无'}), 不点不付已截图告警：{txt2[:150]}")
+        cbtn = [_fan_cbtn] if _fan_cbtn else [l for l in panel(d)[1]
                 if join_button_kind(btn[0]) != "comment"
-                and l["text"].strip() in ("确认", "支付", "确认支付", "确认点亮", "点亮")]
+                and l["text"].strip() in ("确认", "支付", "确认点亮", "点亮",
+                                          "确认并不再提醒")]
         if cbtn and "任务已完成" not in txt2:
             if dm is None:
                 return _stop_payment("payment_amount_unknown", {"action": "diamond_payment"},
