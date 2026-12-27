@@ -310,6 +310,7 @@ ui_unresolved_streak = [0]  # 2026-12-24用户定: 连续3次读不到就关闭�
 _last_business_progress = [time.time()]  # 最近一次真进房读清/参加
 _entry_fail_streak = [0]  # 连续点4次仍在列表没进房
 _last_probe_restart = [0.0]  # 探活重开10分钟内不重复
+_last_probe_check = [0.0]  # 合法等待探活只检查的时间, 5分钟内不重复读屏检查
 nobag_count = {}
 nobag_until = {}
 # --- 2026-12-15四家审查汇总落地 ---
@@ -3679,7 +3680,14 @@ _READ_OK_RESULTS = {"nobag", "joined", "joined_unknown", "skip", "retry_queue",
 def note_room_read_result(room, result, expected=None):
     """2026-12-24用户改定: 不等20分钟, 连续3次所有直播间读不到
     (ui_unresolved)就关闭抖音进程再开, 不清缓存不注销。任一读清/
-    参加清零; 守房中绝不强停; 队列近轮先返房不拖过, 本次不清零。"""
+    参加清零; 守房中绝不强停; 队列近轮先返房不拖过, 本次不清零。
+    2026-12-27用户定: 进错房/标题卡(wrong_room)页面读得清, 不计
+    连续读不到, 并打断原连续计数。"""
+    if result == "wrong_room":
+        ui_unresolved_streak[0] = 0
+        _entry_fail_streak[0] = 0
+        alog(room, "探活", "进错房/标题卡页面读得清, 不计连续读不到")
+        return False
     if result == "ui_unresolved_list":
         # 点4次12秒仍在列表没进房: 列表读得清但进不去, 可能是无响应
         # 弹窗挡点按。连续3间进不去就探活: 先认弹窗关, 没有就强停重开。
@@ -3901,7 +3909,9 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
         diag_shot(room, "entry-wrong-page")
         alog(room, "进房", f"进房点按后页面状态={_estate}, 不计无图标, 回列表", t0)
         navigate_to_list()
-        return "ui_unresolved"
+        # wrong=已读清但进错房/标题卡/抽屉等, 不是页面读不到;
+        # unknown=真没读清, 仍计连续读不到。
+        return "wrong_room" if _estate == "wrong" else "ui_unresolved"
     if not hit and wm.get("reason") == "list_page":
         diag_shot(room, "entry-list")
         # 列表没有主播名片，无需退房。仅巡房退避，返房交 return_to 按剩余时间重试。
@@ -4128,15 +4138,15 @@ def return_to(q):
             if remaining > 120 and not q.get("_return_retries"): return "retain"
             alog(room, "返房", "身份不明不再重试，参加情况待查")
             return
-        if r not in ("nobag", "ui_unresolved", "ui_unresolved_list", "retry_queue"):
+        if r not in ("nobag", "ui_unresolved", "ui_unresolved_list", "wrong_room", "retry_queue"):
             # 读到别的批次被跳过/面板失败但队列目标轮还远: 保留条目重返一次, 不许吃掉
             if r in ("skip", "fail", "panelfail") and remaining > 120:
                 alog(room, "返房", f"本趟结果{r}但队列目标轮还剩{int(remaining)}秒, 保留队列重返一次")
                 return "retain"
             return
         # 页面稳定没图标不盲目重进; 页面异常/等更早批次后没读到面板/剩余很足才重进一次
-        if attempt == 0 and (r in ("ui_unresolved", "ui_unresolved_list", "retry_queue") and remaining > 60 or remaining > CFG["join_at_s"] + 60):
-            alog(room, "返房", f"{'页面异常' if r.startswith('ui_unresolved') else '等更早批次后重读' if r=='retry_queue' else '剩余时间很足'}，退房重进一次（剩余{int(remaining)}秒）")
+        if attempt == 0 and (r in ("ui_unresolved", "ui_unresolved_list", "wrong_room", "retry_queue") and remaining > 60 or remaining > CFG["join_at_s"] + 60):
+            alog(room, "返房", f"{'页面异常' if r.startswith('ui_unresolved') else '进错房重新读列表定位' if r=='wrong_room' else '等更早批次后重读' if r=='retry_queue' else '剩余时间很足'}，退房重进一次（剩余{int(remaining)}秒）")
             c2 = find_in_list(room, deadline=q["draw"] - 40)
             if c2: coords = c2
             continue
@@ -4365,12 +4375,14 @@ def recover_possibly_joined(status_snapshot=None):
         _ENTRY_FROM_FOLLOWED_LIST[0] = False
         _ROUND.reset(token)
 
-def probe_no_progress(rooms, now=None):
-    """5分钟探活(2026-12-26用户定): 列表里有关注房、没守房、队列无近轮,
-    但5分钟没真进房读清/参加, 就查无响应弹窗, 没有也强停重开一次。
-    空列表/全冷却无候选不触发(供给问题不是卡死); 10分钟内不重复。"""
+def probe_no_progress(rooms, now=None, legit_wait=False):
+    """5分钟探活(2026-12-26用户定, 2026-12-27改定): 先查抖音
+    无响应弹窗, 认出真弹窗才点关闭重开。合法扫列表/全冷却/排队
+    等待(legit_wait)只检查不强停, 检查后5分钟内不重复读屏;
+    不是合法等待且5分钟没真进房读清/参加才强停重开一次。
+    守房/队列近轮不触发; 10分钟内不重复强停。"""
     now = now or time.time()
-    if now - _last_business_progress[0] < 300:
+    if now - max(_last_business_progress[0], _last_probe_check[0]) < 300:
         return False
     if guarding_future() or load_possibly_joined():
         return False
@@ -4378,21 +4390,33 @@ def probe_no_progress(rooms, now=None):
         return False
     if not any(is_followed(n) for n, _x, _y in rooms):
         return False
-    if now - _last_probe_restart[0] < 600:
+    d = ocr_safe()
+    if d is not None and popup_kind(" ".join(texts(d))) == "应用无响应":
+        if now - _last_probe_restart[0] < 600:
+            _last_probe_check[0] = now
+            alog("列表页", "探活", "认出抖音无响应弹窗但10分钟内已探活重开过, 不连环强停")
+            return False
+        _last_probe_restart[0] = now
         _last_business_progress[0] = now
+        _entry_fail_streak[0] = 0
+        alog("列表页", "探活", "5分钟无业务进展, 认出抖音无响应弹窗, 点关闭应用重开")
+        _alert("UNRESPONSIVE_POPUP_RESTART", room="列表页")
+        close_popup("列表页", d, allow_back=True)
+        navigate_to_list()
+        return True
+    if legit_wait:
+        _last_probe_check[0] = now
+        alog("列表页", "探活", "5分钟无新参加但在合法扫列表/冷却/排队, 只检查无响应弹窗, 不强停")
+        return False
+    if now - _last_probe_restart[0] < 600:
+        _last_probe_check[0] = now
         return False
     _last_probe_restart[0] = now
     _last_business_progress[0] = now
     _entry_fail_streak[0] = 0
-    d = ocr_safe()
-    if d is not None and popup_kind(" ".join(texts(d))) == "应用无响应":
-        alog("列表页", "探活", "5分钟无业务进展, 认出抖音无响应弹窗, 点关闭应用重开")
-        _alert("UNRESPONSIVE_POPUP_RESTART", room="列表页")
-        close_popup("列表页", d, allow_back=True)
-    else:
-        alog("列表页", "探活", "5分钟无业务进展且列表有关注房, 关闭抖音进程再开(不清缓存不注销)")
-        _alert("NO_PROGRESS_5MIN_RESTART", room="列表页")
-        recover_app("列表页")
+    alog("列表页", "探活", "5分钟无业务进展且不是合法等待, 关闭抖音进程再开(不清缓存不注销)")
+    _alert("NO_PROGRESS_5MIN_RESTART", room="列表页")
+    recover_app("列表页")
     navigate_to_list()
     return True
 
@@ -4788,8 +4812,6 @@ def main():
                     except Exception: pass
                 continue
             # 巡房按列表顺序与队列(2026-12-21用户取消名单分档, 不再优先任何人)
-            if probe_no_progress(rooms):
-                continue
             cand = None
             biz_alert_check()
             for name, ax, ay in rooms:
@@ -4814,6 +4836,11 @@ def main():
                     continue  # 底行点不到, 等列表滚动后下一轮再看
                 cand = (name, ax, ay); break
             if not cand:
+                # 本屏有关注房但无可进候选=冷却/排队/对方已查/已访问等
+                # 合法等待: 探活只查无响应弹窗, 不强停(2026-12-27用户定)。
+                # 真弹窗处理后回列表重扫; 只检查则继续下面翻屏/等待。
+                if probe_no_progress(rooms, legit_wait=True):
+                    swipes = 0; last_list_sig = None; continue
                 # 列表底部(2026-12-15 01:26-01:38实测空转12分钟): 读到暂时没有更多了,
                 # 或上滑后房间一模一样=已到底, 立刻回顶部下拉刷新重新查房,
                 # 不再反复上滑同一屏6次+等30秒

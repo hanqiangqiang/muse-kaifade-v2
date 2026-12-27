@@ -28,7 +28,7 @@ def make_ns(guarding=False, popup=False):
     calls=[]
     ns={"time":time,"CFG":{"return_lead_s":180},"queue":[],
         "ui_unresolved_streak":[0],"_entry_fail_streak":[0],
-        "_last_business_progress":[time.time()],"_last_probe_restart":[0.0],
+        "_last_business_progress":[time.time()],"_last_probe_restart":[0.0],"_last_probe_check":[0.0],
         "alog":lambda *a,**k:None,"_alert":lambda *a,**k:calls.append(("alert",a)),
         "recover_app":lambda r:calls.append(("recover",r)),
         "navigate_to_list":lambda:calls.append(("list",)),
@@ -59,6 +59,22 @@ class TestEntryFail(unittest.TestCase):
         self.assertEqual(ns["_entry_fail_streak"][0],0)
         f("a","ui_unresolved_list"); f("b","ui_unresolved_list")
         self.assertEqual(calls,[])
+    def test_wrong_room_not_counted_and_breaks_streak(self):
+        ns,calls=make_ns(); f=ns["note_room_read_result"]
+        self.assertFalse(f("a","ui_unresolved"))
+        self.assertFalse(f("小小伞叶黄素专场","wrong_room"))
+        self.assertEqual(ns["ui_unresolved_streak"][0],0)
+        self.assertFalse(f("b","ui_unresolved"))
+        self.assertFalse(f("c","wrong_room"))
+        self.assertFalse(f("d","ui_unresolved"))
+        self.assertFalse(f("e","ui_unresolved"))
+        self.assertEqual(calls,[])
+    def test_three_true_unresolved_still_restart(self):
+        ns,calls=make_ns(); f=ns["note_room_read_result"]
+        self.assertFalse(f("a","ui_unresolved"))
+        self.assertFalse(f("b","ui_unresolved"))
+        self.assertTrue(f("c","ui_unresolved"))
+        self.assertIn(("recover","c"),calls)
     def test_guarding_no_restart(self):
         ns,calls=make_ns(guarding=True); f=ns["note_room_read_result"]
         for r in ("a","b","c"): self.assertFalse(f(r,"ui_unresolved_list"))
@@ -75,6 +91,19 @@ class TestProbe5Min(unittest.TestCase):
     def test_empty_rooms_no_restart(self):
         ns,calls=make_ns(); ns["_last_business_progress"][0]=time.time()-301
         self.assertFalse(ns["probe_no_progress"]([])); self.assertEqual(calls,[])
+    def test_legit_wait_check_only_no_restart(self):
+        ns,calls=make_ns(); ns["_last_business_progress"][0]=time.time()-301
+        self.assertFalse(ns["probe_no_progress"]([("王一楠",65,500)], legit_wait=True))
+        self.assertEqual(calls,[])
+        self.assertGreater(ns["_last_probe_check"][0],0)
+        # 5分钟内不重复检查/强停
+        self.assertFalse(ns["probe_no_progress"]([("王一楠",65,500)], legit_wait=True))
+        self.assertEqual(calls,[])
+    def test_legit_wait_popup_still_restart(self):
+        ns,calls=make_ns(popup=True); ns["_last_business_progress"][0]=time.time()-301
+        self.assertTrue(ns["probe_no_progress"]([("王一楠",65,500)], legit_wait=True))
+        self.assertIn(("close_popup","列表页"),calls)
+        self.assertNotIn(("recover","列表页"),calls)
     def test_near_queue_no_restart(self):
         ns,calls=make_ns(); ns["_last_business_progress"][0]=time.time()-301
         ns["queue"][:]=[{"room":"王一楠","draw":time.time()+200}]
