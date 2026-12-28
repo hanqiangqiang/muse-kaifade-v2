@@ -257,7 +257,7 @@ assert "bottom_focus" not in src and "_last_focus_scroll" not in src
 print("no bottom-row special scroll ok")
 
 # 参加确认门回归(2026-12-15 10:47/11:06原始识图样本: 任务已完成等待开奖+加入购物粉丝团已达成)
-_jc_fns = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("btn_kind", "panel_pending_tasks", "choose_join_btn", "join_confirmed")]
+_jc_fns = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("btn_kind", "join_button_kind", "panel_pending_tasks", "choose_join_btn", "join_confirmed")]
 _jc_ns = {"re": re, "FAN_KEYS": ["加入粉丝团", "点亮粉丝团", "点亮粉丝灯牌", "点亮灯牌", "加入购物粉丝团"], "COMMENT_KEYS": ["一键发表评论", "去发表评论", "发送评论", "发表评论"]}
 exec(compile(ast.Module(_jc_fns, []), "runner.py", "exec"), _jc_ns)
 _jc = _jc_ns["join_confirmed"]
@@ -513,11 +513,11 @@ assert _pay_ns["coin_fee"]("需支付 6抖币") == 6
 assert _pay_ns["coin_fee"]("1抖币 另需10抖币") == 10  # 取最大防掩盖
 assert _pay_ns["coin_fee"]("总10000钻石") is None
 _pd = _pay_ns["payment_decision"]
-assert _pd(1, None) == "pay" and _pd(None, 1) == "pay" and _pd(1, 1) == "pay"
+assert _pd(1, None) == "pay" and _pd(None, 1) == "pay" and _pd(1, 1) == "stop"
 assert _pd(2, None) == "stop" and _pd(None, 2) == "stop" and _pd(None, 1, paid_coin=1) == "stop"
-assert _pd(5, None, trio=True) == "pay" and _pd(5, 2, trio=True) == "stop"  # 三人钻石例外, 抖币仍守1
+assert _pd(5, None, trio=True) == "stop" and _pd(5, 2, trio=True) == "stop"  # trio不再豁免, 全房统一单次≤1
 assert _pd(None, None) is None
-assert "payment_over_limit" in src and 'diag_shot(room, "payment-over-limit")' in src
+assert "payment_over_limit" in src and '"payment-over-limit"' in src
 print("stay+10s + prize skip 1h + payment boundary ok (2026-12-21 user)")
 
 # --- 自己主页标志/刷视频误入返回(2026-12-21 17:18剑灵主页样本) ---

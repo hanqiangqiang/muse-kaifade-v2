@@ -304,6 +304,13 @@ COUPON_SLOTS = set()  # 误开优惠券的槽位x, 核验重开避开(D批)
 stats = {"discovered": 0, "joined": 0, "join_remaining": [], "stay_secs": [], "missed": [], "rounds": []}
 visited_at = {}
 panelfail_streak = [0]
+ui_unresolved_streak = [0]  # 2026-12-24用户定: 连续3次读不到就关闭抖音进程重开
+# 2026-12-26用户定: 5分钟探活。华为抖音无响应弹窗挡54分钟, 列表标题
+# 还在程序以为在列表页空转, 进房失败(ui_unresolved_list)又清零计数。
+_last_business_progress = [time.time()]  # 最近一次真进房读清/参加
+_entry_fail_streak = [0]  # 连续点4次仍在列表没进房
+_last_probe_restart = [0.0]  # 探活重开10分钟内不重复
+_last_probe_check = [0.0]  # 合法等待探活只检查的时间, 5分钟内不重复读屏检查
 nobag_count = {}
 nobag_until = {}
 # --- 2026-12-15四家审查汇总落地 ---
@@ -345,6 +352,9 @@ DOUBLE_ROOMS = {"贾乃亮"}  # 用户2026-12-18: 剩余100秒内双账号同轮
 YIELD_SUPPRESS = {}  # (room_key,draw)->until 让位后抑制重选同轮
 YIELD_EVENTS = []  # {ts,room,draw,target} 60秒无接管自愈检查
 _BIZ_ALERTED = {}
+_PATROL_LOG_AT = {}
+_PATROL_PEER_REFRESH_AT = [0.0]
+_USER_QUEUE_IMPORT_LOCK = threading.Lock()
 _coord_pub_at = [0]
 _state_alerts = set()
 
@@ -993,10 +1003,17 @@ def room_key(name):
     k = re.sub(r"^(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])[^0-9A-Za-z\u4e00-\u9fff]+(?=[\u4e00-\u9fff])", "", k)  # 1218·潮爸老刘
     k = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", k)     # 去标点/省略号/括号
     k = k.lower()                                          # 拉丁大小写变体同键
-    k = re.sub(r"\d+(?:\.\d+)?万$", "", k)              # 观看人数尾巴 ..2万/4万/1万
-    k = re.sub(r"\d{1,2}号$", "", k)                      # 孙铱15号 -> 孙铱
-    k = re.sub(r"(?<=[\u4e00-\u9fff])\d+$", "", k)      # 宜婴红山茶花1512/高矮胖瘦1 数字尾巴
-    k = re.sub(r"(?<=[\u4e00-\u9fff])[a-z]{1,2}$", "", k)  # 佰澳朗德儿童D/DH 截断拉丁尾巴
+    # 尾巴规则迭代到稳定(2026-12-25朱瓜瓜同轮双条目: 朱瓜瓜25号
+    # 与朱瓜瓜25号8...旧顺序先剥号再剥数字, 后者剥完8露出25号
+    # 不再回头, 两键不同同轮进队列两次)。
+    for _ in range(4):
+        _prev = k
+        k = re.sub(r"\d+(?:\.\d+)?万$", "", k)          # 观看人数尾巴 ..2万/4万/1万
+        k = re.sub(r"\d{1,2}号$", "", k)                  # 孙铱15号 -> 孙铱
+        k = re.sub(r"(?<=[\u4e00-\u9fff])\d+$", "", k)  # 宜婴红山茶花1512/高矮胖瘦1 数字尾巴
+        k = re.sub(r"(?<=[\u4e00-\u9fff])[a-z]{1,2}$", "", k)  # 佰澳朗德儿童D/DH 截断拉丁尾巴
+        if k == _prev:
+            break
     if k in ROOM_ALIAS:
         return ROOM_ALIAS[k]
     for prefix, canon in ROOM_PREFIX_ALIAS:
@@ -1042,55 +1059,125 @@ def is_pseudo_room(name):
                 or re.fullmatch(r"(?:早|晚|明早|今晚)?\d{1,2}点(?:开播)?", n)
                 or re.search(r"双1[12]|年终大促|年终收官", n))
 
+def dedupe_queue_entries(entries):
+    """同房同轮去重(纯函数): 房名变体归一同键且开奖差<90秒是同一轮
+    (用户2026-12-23定: 同主播同奖品只差几十秒不可能是两轮)。
+    保留用户提醒条目优先, 其次先发现的; 不同房/差>=90秒不合并。"""
+    out = []
+    for q in entries or []:
+        dup = None
+        for kept in out:
+            if room_key(kept.get("room", "")) == room_key(q.get("room", "")) and \
+                    abs((kept.get("draw") or 0) - (q.get("draw") or 0)) < 90:
+                dup = kept
+                break
+        if dup is None:
+            out.append(q)
+        elif q.get("shared_from") == "user" and dup.get("shared_from") != "user":
+            out[out.index(dup)] = q
+    return out
+
 def save_queue():
     # 与room_state/browse_state共用_atomic_json(重试+直写兜底+不抛异常),
     # 不再自带一份无保护replace(2026-12-15 15:29崩溃根因)
-    _atomic_json(os.path.join(STATE_DIR, "queue.json"), queue)
+    # 落盘前同轮去重, 清掉房名变体双条目(2026-12-25朱瓜瓜)。
+    queue[:] = dedupe_queue_entries(queue)
+    return _atomic_json(os.path.join(STATE_DIR, "queue.json"), queue)
+
 def import_user_queue():
-    """用户提醒轮次入口(2026-12-19补小米: 此前只有华为有, 小米写user_queue永远看不见,
-    13:09用户点名小米先去陈三废同轮漏掉)。外部写 state/user_queue.json
-    [{room,prize,draw,found_at}], 主循环顶部+巡房每屏导入合并(同房同开奖值去重),
-    导入后清空。来源shared_from=user=用户点名双台可同抽, 不被peer认领拦。
-    本账号未关注的房followed_known=False不返房(只抽已关注, 待关注办完再抽)。
-    返回True=队列已有到返房时间的急轮, 巡房应中断回主循环顶部返房。"""
-    path=os.path.join(STATE_DIR,"user_queue.json")
+    """原子接管用户提醒快照并合并进本机队列。
+    外部格式保持 [{room,prize,draw,found_at}]。先把user_queue.json原子改名为
+    独立processing文件，再读取/合并/落盘；接管后外部新写入会留在原路径，绝不整体
+    清空新文件。任何解析或队列落盘失败都保留processing文件供下次重试。
+    返回新增条目数，不承担急轮判断；急轮/巡房截止统一由patrol_deadline判断。"""
+    path = os.path.join(STATE_DIR, "user_queue.json")
+    imported = 0
+    if not _USER_QUEUE_IMPORT_LOCK.acquire(blocking=False):
+        return 0
     try:
-        with open(path, encoding="utf-8") as fh: items = json.load(fh)
-    except Exception:
-        items=[]
-    if isinstance(items,list) and items:
-        now=time.time(); changed=False
-        for it in items:
+        pending = sorted(str(p) for p in Path(STATE_DIR).glob("user_queue.json.processing-*"))
+        if os.path.exists(path):
+            claimed = path + ".processing-" + uuid.uuid4().hex
             try:
-                room=str(it["room"]); draw=float(it["draw"])
-            except Exception:
+                os.replace(path, claimed)
+                pending.append(claimed)
+            except FileNotFoundError:
+                pass  # 外部写入/另一轮接管已先移动, 下次再读
+            except OSError as exc:
+                _k = ("user_queue_claim", type(exc).__name__)
+                if time.time() - _BIZ_ALERTED.get(_k, 0) > 60:
+                    _BIZ_ALERTED[_k] = time.time()
+                    alog("用户提醒", "导入失败", f"原子接管失败 {type(exc).__name__}, 保留原文件")
+        for claimed in pending:
+            if not os.path.exists(claimed):
                 continue
-            if draw<=now+20:
-                alog(room,"用户提醒",f"提醒轮次已过期({iso(draw)}开奖), 不导入")
+            try:
+                with open(claimed, encoding="utf-8") as fh:
+                    items = json.load(fh)
+            except Exception as exc:
+                _k = ("user_queue_parse", os.path.basename(claimed))
+                if time.time() - _BIZ_ALERTED.get(_k, 0) > 60:
+                    _BIZ_ALERTED[_k] = time.time()
+                    alog("用户提醒", "导入失败", f"接管文件暂不可解析({type(exc).__name__}), 保留待重试")
                 continue
-            hit=None
-            for q in queue:
-                if canon_room(q.get("room",""))==canon_room(room) and q.get("draw")==draw:
-                    hit=q; break
-            if hit is not None:
-                if hit.get("shared_from")!="user":
-                    hit["shared_from"]="user"; hit["source"]="user"; changed=True
-                    alog(room,"用户提醒",f"已有队列条目补来源标用户提醒 {iso(draw)}开奖")
+            if not isinstance(items, list):
+                _k = ("user_queue_shape", os.path.basename(claimed))
+                if time.time() - _BIZ_ALERTED.get(_k, 0) > 60:
+                    _BIZ_ALERTED[_k] = time.time()
+                    alog("用户提醒", "导入失败", "接管文件不是列表, 保留待修复")
                 continue
-            _fol=is_followed(room)
-            queue.append({"room":room,"prize":it.get("prize") or "iPhone","draw":draw,
-                          "found_at":it.get("found_at"),"shared_from":"user","source":"user",
-                          "page_kind":"target","followed_known":bool(_fol)})
-            changed=True
-            alog(room,"用户提醒",f"用户提醒轮次导入队列 {it.get('prize') or 'iPhone'} {iso(draw)}开奖 本账号已关注={_fol}" + ("" if _fol else " 未关注不返房待关注办完"))
-        try:
-            _atomic_json(path,[])
-        except Exception:
-            pass
-        if changed:
-            queue.sort(key=lambda x:x["draw"]); save_queue()
-    lead=CFG.get("return_lead_s",120)
-    return any(q.get("draw",0)-time.time()<=lead and q.get("followed_known") is not False for q in queue)
+            now = time.time()
+            all_valid = True
+            for it in items:
+                if not isinstance(it, dict):
+                    all_valid = False
+                    continue
+                try:
+                    room = str(it["room"])
+                    draw = float(it["draw"])
+                except (KeyError, TypeError, ValueError):
+                    all_valid = False
+                    continue
+                if draw <= now + 20:
+                    alog(room, "用户提醒", f"提醒轮次已过期({iso(draw)}开奖), 不导入")
+                    continue
+                hit = None
+                for q in queue:
+                    if canon_room(q.get("room", "")) == canon_room(room) and q.get("draw") == draw:
+                        hit = q
+                        break
+                if hit is not None:
+                    if hit.get("shared_from") != "user":
+                        hit["shared_from"] = "user"
+                        hit["source"] = "user"
+                        alog(room, "用户提醒", f"已有队列条目补来源标用户提醒 {iso(draw)}开奖")
+                    continue
+                followed = is_followed(room)
+                queue.append({"room": room, "prize": it.get("prize") or "iPhone", "draw": draw,
+                              "found_at": it.get("found_at"), "shared_from": "user", "source": "user",
+                              "page_kind": "target", "followed_known": bool(followed)})
+                imported += 1
+                alog(room, "用户提醒", f"用户提醒轮次导入队列 {it.get('prize') or 'iPhone'} {iso(draw)}开奖 本账号已关注={followed}" + ("" if followed else " 未关注不返房待关注办完"))
+            queue.sort(key=lambda x: x["draw"])
+            # 每个processing快照先确保队列持久化成功, 再删除快照。
+            # 即使这次已并入内存、落盘失败, 下次重读也会按房间+开奖值去重。
+            saved = save_queue()
+            if all_valid and saved:
+                try:
+                    os.remove(claimed)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    # 已落盘但删除失败, 下次重复读会去重, 不影响新写入文件。
+                    pass
+            elif not all_valid:
+                _k = ("user_queue_invalid_items", os.path.basename(claimed))
+                if time.time() - _BIZ_ALERTED.get(_k, 0) > 60:
+                    _BIZ_ALERTED[_k] = time.time()
+                    alog("用户提醒", "导入失败", "接管文件含无效条目, 保留原快照待修复")
+        return imported
+    finally:
+        _USER_QUEUE_IMPORT_LOCK.release()
 def load_queue():
     global queue
     try:
@@ -1185,6 +1272,86 @@ def first_action_prize_gate(room, prize, draw_epoch):
     ok, why, _ = xiaomi_low_value_gate(prize, remaining, known, now, room)
     return None if ok else why
 
+def effective_return_lead(q, configured_lead):
+    """每轮实际返房提前量: 低价值手机最多120秒; 点名/续守保留原设备提前量。"""
+    try:
+        lead = max(0.0, float(configured_lead))
+    except (TypeError, ValueError):
+        lead = 120.0
+    if q.get("shared_from") == "user" or q.get("_recover_guard"):
+        return lead
+    if is_low_value_phone(q.get("prize")):
+        return min(lead, 120.0)
+    return lead
+
+def refresh_patrol_peer(now=None, force=False):
+    """巡房路径刷新对方认领快照; 失败保留最近成功值, 不把读故障当作对方未认领。"""
+    if COORD is None:
+        return COORD_PEER[0] if "COORD_PEER" in globals() else None
+    now = time.time() if now is None else now
+    if not force and now - _PATROL_PEER_REFRESH_AT[0] < 1.0:
+        return COORD_PEER[0]
+    _PATROL_PEER_REFRESH_AT[0] = now
+    try:
+        _peer_id, peer = COORD.peer_of(COORD.read_state(), COORD_ID)
+        COORD_PEER[0] = peer
+    except Exception:
+        # 状态读取失败不能清空最近已知认领, 避免双台同时执行同一轮。
+        pass
+    return COORD_PEER[0]
+
+
+def _peer_has_claimed_round(q, now, peer=None, peer_claimed_fn=None):
+    if peer is None:
+        peer = COORD_PEER[0] if "COORD_PEER" in globals() else None
+    if peer_claimed_fn is None and COORD is not None:
+        peer_claimed_fn = getattr(COORD, "peer_claimed", None)
+    if peer is None or not callable(peer_claimed_fn):
+        return False
+    try:
+        return bool(peer_claimed_fn(room_key, q.get("room"), q.get("draw"), peer, now))
+    except Exception:
+        return False
+
+def queue_patrol_eligibility(q, now, return_lead_s, queue_items=None, current_room=None,
+                             peer=None, peer_claimed_fn=None):
+    """巡房/等待/返房截止统一使用的队列资格。
+    返回(eligible, reason, 本轮有效提前量)。对方认领只让本机暂不接管, 不删除条目。
+    点名/续守/双守房不被对方认领拦; 点名/续守的低价值门禁豁免保持原样。"""
+    try:
+        draw = float(q.get("draw", 0))
+    except (TypeError, ValueError):
+        return False, "invalid_draw", 0
+    if draw <= now + 20:
+        return False, "expired", 0
+    if q.get("followed_known") is False:
+        return False, "not_followed", 0
+    if current_room and room_key(q.get("room", "")) == room_key(current_room):
+        return False, "current_room", 0
+    if float(q.get("_claim_retry_at", 0) or 0) > now:
+        return False, "claim_retry", 0
+
+    named = q.get("shared_from") == "user"
+    recovery = bool(q.get("_recover_guard"))
+    double_round = is_double_room(q.get("room", "")) and draw - now <= 100
+    if not (named or recovery or double_round) and _peer_has_claimed_round(q, now, peer, peer_claimed_fn):
+        return False, "peer_claimed", 0
+
+    if CFG.get("low_value_gate") and is_low_value_phone(q.get("prize")) and not (named or recovery):
+        known = list(queue_items or [])
+        known.extend(list(COORD_SHADOW) if "COORD_SHADOW" in globals() else [])
+        # 已由對方認领的顶级轮不能继续挡本机低价值轮(与参加前门禁口径一致)。
+        known = [item for item in known if not (
+            prize_priority(item.get("prize"), item.get("room")) <= 1
+            and _peer_has_claimed_round(item, now, peer, peer_claimed_fn))]
+        ok, _reason, _nearest = xiaomi_low_value_gate(
+            q.get("prize"), int(draw - now), known, now, q.get("room"))
+        if not ok:
+            # 仍保留该轮的有效返房时刻供等待循环计算下一次唤醒；但它不构成巡房中断。
+            return False, "low_value_gate", effective_return_lead(q, return_lead_s)
+
+    return True, "eligible", effective_return_lead(q, return_lead_s)
+
 def queue_return_done(q, now, ok):
     """返房条目何时可删(纯函数可单测): 正常结束(参加/错过已记录)删;
     异常中断且开奖还远(>120秒)且没重试过则保留, 下一轮/重启重返一次,
@@ -1247,7 +1414,8 @@ def is_target_prize(seg, room=None, txt=""):
     return False
 def pick_queue(qs, now, lead=300):
     """队列取舍纯函数: 到返房时间的轮次里, 与最早轮开奖差<180秒时按iPhone>MacBook>其他手机取舍"""
-    due = [q for q in qs if q["draw"] - now <= lead and q.get("_claim_retry_at", 0) <= now and q.get("followed_known") is not False]
+    due = [q for q in qs if q["draw"] - now <= effective_return_lead(q, lead)
+           and q.get("_claim_retry_at", 0) <= now and q.get("followed_known") is not False]
     if not due: return None
     rec = [q for q in due if q.get("_recover_guard")]
     if rec: return min(rec, key=lambda q: q["draw"])  # 重启续守优先(Codex三轮)
@@ -1276,11 +1444,10 @@ def conflict_top(qs, draw_epoch, prize, room=None, peer=None):
             return q
     return None
 def known_far_round(name, now):
-    """已知同房远期轮(本机队列或对方在线共享影子队列)普通巡房跳过(Codex五轮:
-    华为17:00记陈三废17:13:54, 小米17:01又进同房读17:13:53)。与本机队列
-    同规则: draw-now>return_lead才跳, 到180秒仍正常竞争接管, 不设整房长冷却。"""
-    lead = CFG.get("return_lead_s", 180)
-    return any(room_key(q.get("room", "")) == room_key(name) and q.get("draw", 0) - now > lead
+    """已知同房未到该轮有效返房窗口时不重复进房; 各轮按自身提前量判断。"""
+    configured = CFG.get("return_lead_s", 180)
+    return any(room_key(q.get("room", "")) == room_key(name)
+               and q.get("draw", 0) - now > effective_return_lead(q, configured)
                for q in list(queue) + list(COORD_SHADOW))
 def patrol_plan(queue_draws, now, return_lead_s):
     """远期队列巡房计划纯函数(2026-12-18 16:42用户: 小米应巡房却久等):
@@ -1295,36 +1462,56 @@ def patrol_plan(queue_draws, now, return_lead_s):
     if remain>return_lead_s+60:
         return 2, 15
     return 1, max(0, min(60, remain-return_lead_s))
-def patrol_deadline(queue_items, now, return_lead_s, current_room=None):
-    """巡房返房截止(纯函数, 2026-12-19合批): 队列下一可执行轮进入
-    返房提前量+90秒内不再新开巡房; 已到返房时刻巡房立刻收尾。
-    低价值门禁会拦的远期红米轮不挡巡房找iPhone; 同房轮不挡进本房。
-    返回(是否禁止新巡房, 截止轮, 距返房时刻秒)。"""
+def patrol_deadline(queue_items, now, return_lead_s, current_room=None, peer=None, peer_claimed_fn=None):
+    """统一资格后的巡房返房截止。
+    各轮用自己的有效提前量(低价值手机最多120秒); 优先最早到达返房截止的轮。
+    纯函数可测, peer/peer_claimed_fn可注入; 未传时兼容读取COORD_PEER/COORD.peer_claimed。
+    返回(是否进入截止前90秒, 截止轮, 距其返房时刻秒)。"""
     cands = []
+    pending = []
     for q in (queue_items or []):
-        draw = q.get("draw", 0)
-        if draw <= now + 20 or q.get("followed_known") is False:
-            continue
-        if current_room and room_key(q.get("room", "")) == room_key(current_room):
-            continue
-        if CFG.get("low_value_gate") and is_low_value_phone(q.get("prize")) \
-                and not q.get("_recover_guard") and q.get("shared_from") != "user":
-            _ok, _r, _n = xiaomi_low_value_gate(q.get("prize"), int(draw - now),
-                                                list(queue_items), now, q.get("room"))
-            if not _ok:
-                continue  # 门禁拦下的红米轮只记队列, 巡房继续找iPhone
-        cands.append(q)
-    if not cands:
-        return False, None, None
-    nxt = min(cands, key=lambda q: q["draw"])
-    to_return = nxt["draw"] - return_lead_s - now
-    return to_return <= 90, nxt, to_return
+        eligible, reason, lead = queue_patrol_eligibility(
+            q, now, return_lead_s, queue_items, current_room, peer, peer_claimed_fn)
+        if lead:
+            to_return = float(q["draw"]) - lead - now
+            if eligible:
+                cands.append((to_return, q))
+            elif reason == "low_value_gate":
+                pending.append((to_return, q))
+    # 已具备返房资格的轮次先决定是否中断巡房。若仅剩被低价值门禁挡住的轮次，
+    # 返回其预计120秒门槛时刻供等待循环≤2秒复查，但不得因此中断/停止巡房。
+    if cands:
+        to_return, nxt = min(cands, key=lambda item: (item[0], item[1].get("draw", 0)))
+        return to_return <= 90, nxt, to_return
+    if pending:
+        to_return, nxt = min(pending, key=lambda item: (item[0], item[1].get("draw", 0)))
+        return False, nxt, to_return
+    return False, None, None
 
-def patrol_must_stop(current_room=None):
-    """巡房中是否已跨过队列返房时刻(立刻收尾返房)。"""
-    blocked, nxt, to_return = patrol_deadline(queue, time.time(),
-                                              CFG.get("return_lead_s", 180), current_room)
-    return (to_return is not None and to_return <= 0), nxt
+def patrol_must_stop(current_room=None, peer=None, peer_claimed_fn=None):
+    """巡房中是否已跨过统一资格判断后的队列返房时刻(立刻收尾返房)。"""
+    if peer is None and peer_claimed_fn is None:
+        peer = refresh_patrol_peer()
+    blocked, nxt, to_return = patrol_deadline(
+        queue, time.time(), CFG.get("return_lead_s", 180), current_room, peer, peer_claimed_fn)
+    return (blocked and to_return is not None and to_return <= 0), nxt
+
+def wait_for_patrol_queue(max_wait_s):
+    """等待巡房返房窗口时，每≤2秒导入新提醒并复核同一资格判断。
+    返回True表示应回主循环处理到期返房；无合格候选(如对方已认领)则提前返回巡房。"""
+    start = time.time()
+    while time.time() - start < max(0.0, max_wait_s):
+        import_user_queue()
+        peer = refresh_patrol_peer()
+        blocked, nxt, to_return = patrol_deadline(
+            queue, time.time(), CFG.get("return_lead_s", 180), peer=peer)
+        if nxt is None or (blocked and to_return is not None and to_return <= 0):
+            return True
+        remaining = max_wait_s - (time.time() - start)
+        if remaining <= 0:
+            break
+        time.sleep(min(2.0, remaining))
+    return False
 
 def queue_str():
     if not queue: return "队列无已知真实开奖"
@@ -1334,11 +1521,13 @@ def write_status(room, doing, last):
     if DEVICE_LOCK is not None and DEVICE_LOCK.held:
         _check_ownership()
     coord_publish(doing)
+    status = {"ts": iso(), "room": room, "doing": doing, "last": last, "guard": GUARD,
+              "queue_next": queue_str(), "queue": queue, "shadow_queue": COORD_SHADOW, "stats": stats,
+              "mode": CFG.get("mode"), "code_ver": CODE_VER}
+    # _commit使用同目录唯一临时文件、读回校验、单次os.replace, 不走_atomic_json的
+    # 最长数秒重试/备份移动/直写兜底, 避免心跳状态写入拖慢主循环或暴露半截JSON。
     try:
-        with open(os.path.join(STATE_DIR, "status-now.json"), "w", encoding="utf-8") as f:
-            json.dump({"ts": iso(), "room": room, "doing": doing, "last": last, "guard": GUARD,
-                       "queue_next": queue_str(), "queue": queue, "shadow_queue": COORD_SHADOW, "stats": stats,
-                       "mode": CFG.get("mode"), "code_ver": CODE_VER}, f, ensure_ascii=False, indent=1)
+        _commit(os.path.join(STATE_DIR, "status-now.json"), status)
     except Exception:
         pass
 
@@ -1368,8 +1557,14 @@ def _patrol_sleep(seconds):
     _patrol_remaining()
 
 def _patrol_cutoff(queue_items, now, room=None):
-    _, _, delta = patrol_deadline(queue_items, now, CFG["return_lead_s"], room)
-    return now + delta if delta is not None else None
+    peer = refresh_patrol_peer(now)
+    blocked, nxt, delta = patrol_deadline(
+        queue_items, now, CFG["return_lead_s"], room, peer=peer)
+    if nxt is None or delta is None:
+        return None
+    eligible, _reason, _lead = queue_patrol_eligibility(
+        nxt, now, CFG["return_lead_s"], queue_items, room)
+    return now + delta if eligible else None
 
 def _return_list_proven(deadline):
     """巡房中断后下次点头像前先正向证实已回直播列表, 未证实不点旧坐标。"""
@@ -1487,11 +1682,16 @@ POPUPS = [
     ("智慧助手位置", ("智慧助手", "访问位置信息"), None),
 ]
 def popup_kind(txt):
+    # 2026-12-26华为卡死54分钟: 弹窗OCR拆行只读到"关闭应用/等待",
+    # 原精确句"无响应。是否将其关闭"没读全, 弹窗没被认出。放宽:
+    # 关闭应用+(无响应或等待)同屏即系统无响应弹窗(聊天文字不会同屏
+    # 出现关闭应用按钮)。绝不点等待, close_popup点关闭应用重开。
+    if "关闭应用" in txt and ("无响应" in txt or "等待" in txt):
+        return "应用无响应"
     if "智慧助手" in txt and "访问位置信息" in txt:
         return "智慧助手位置"
     for kind, keys, _ in POPUPS:
-        if kind == "智慧助手位置": continue
-        if kind == "应用无响应" and "关闭应用" not in txt: continue  # 防聊天文字误判
+        if kind in ("智慧助手位置", "应用无响应"): continue
         if any(k in txt for k in keys): return kind
     return None
 
@@ -1946,6 +2146,13 @@ def refresh_empty_list(d):
 
 def list_rooms():
     d = ocr()
+    if popup_kind(" ".join(texts(d))):
+        # 弹窗盖在列表上时标题"正在直播"仍可读, is_live_list会误判正常
+        # 列表空转(2026-12-26卡死54分钟)。先关弹窗再读列表。
+        d = close_popup("列表页", d, allow_back=True) or ocr()
+        if not is_live_list(d):
+            d = navigate_to_list()
+            if d is None: return [], ocr()
     if any("你关注的人暂未开播" in t for t in texts(d)):
         d = refresh_empty_list(d)
         if any("你关注的人暂未开播" in t for t in texts(d)):
@@ -2385,13 +2592,19 @@ def coin_fee(txt):
     return max(ms) if ms else None
 
 def payment_decision(diamond, coin, paid_diamond=0, paid_coin=0, trio=False):
-    """支付分界纯函数: 返回pay/stop/None。1钻石/1抖币内直接付;
-    超过停下找用户; 三人房钻石要多少付多少老规矩保留, 抖币仍守1。"""
+    """支付分界纯函数: 每轮只允许一次、且金额明确不超过1钻/1抖币。
+    trio 参数仅为兼容旧调用保留；三人房不再豁免金额上限。"""
     if diamond is None and coin is None:
         return None
-    if diamond is not None and not trio and diamond + paid_diamond > 1:
+    # 两种币不能各付一次；已经预落盘/支付过任一种，本轮不再触发第二笔。
+    if (paid_diamond or 0) > 0 or (paid_coin or 0) > 0:
         return "stop"
-    if coin is not None and coin + paid_coin > 1:
+    # 同一屏同时识别出两种金额，无法确认实际扣款路径，按不明确处理。
+    if diamond is not None and coin is not None:
+        return "stop"
+    if diamond is not None and diamond > 1:
+        return "stop"
+    if coin is not None and coin > 1:
         return "stop"
     return "pay"
 
@@ -2515,6 +2728,11 @@ def btn_kind(text):
     if any(k in text for k in FAN_KEYS): return "fan"
     if any(k in text for k in COMMENT_KEYS): return "comment"
     return "other"
+
+def join_button_kind(btn):
+    """区分常规粉丝团任务行与底部独立付费CTA；二者都属于fan任务。"""
+    return btn.get("_join_kind") or btn_kind(btn.get("text", ""))
+
 def panel_pending_tasks(panel_txt, line_texts):
     """核验面板待办(纯函数): 粉丝团/评论按钮还在且未见已达成才算待办。
     2026-12-15样本"加入购物粉丝团 已达成/发送评论:.. 已达成"不是待办;
@@ -2537,10 +2755,12 @@ def panel_pending_tasks(panel_txt, line_texts):
         tasks.append("other")
     return tasks
 def task_buttons(d):
-    """按行匹配拆列 OCR。冲突或未知状态不点，评论文案不能当按钮。"""
+    """按行匹配拆列 OCR。粉丝团未达成时，识别任务行下方独立的底部CTA。
+    CTA金额不在此处放行；调用方必须再次确认它明确为1钻并先落盘额度。"""
     txt, rows = panel(d)
     states = {"fan": set(), "comment": set(), "other": set()}
     buttons = []
+    fan_pending_y = []
     for row in rows:
         label = row["text"].strip()
         kind = btn_kind(label)
@@ -2551,15 +2771,75 @@ def task_buttons(d):
                      if s["text"].strip() in ("已达成", "未达成")
                      and s["x"] > row["x"] and abs(s["y"] - row["y"]) <= 15)
         states[kind].update(marks)
+        if kind == "fan" and "未达成" in marks and "已达成" not in marks:
+            fan_pending_y.append(row["y"])
         if label in JOIN_KEYS + ["发送评论", "发表评论", "加入购物粉丝团"]:
             buttons.append(row)
     if any(k in txt for k in ("已加入粉丝团", "已点亮", "粉丝团任务已完成")):
         states["fan"].add("已达成")
     if "任务已完成" in txt or "等待开奖" in txt:
         return []
-    return [b for b in buttons if states[btn_kind(b["text"])] == {"未达成"}
-            or (btn_kind(b["text"]) == "other" and "待参与" in txt
-                and not any(states.values()) and "达成" not in txt)]
+
+    # 12-23实测：任务行“点亮粉丝团 未达成”与底部“加入粉丝团（1钻石）”
+    # 是两个不同动作。底部CTA在任务行下方且没有同y状态标记；不能让前者的
+    # clicked_kinds=fan 把后者一并去重。CTA金额无论可读与否都先纳入候选，
+    # 由参加流程的严格金额门决定是否允许点按。
+    fan_cta_rows = []
+    shop_cta_rows = []
+    if states["fan"] == {"未达成"} and fan_pending_y:
+        min_cta_y = max(fan_pending_y) + 15
+        for row in rows:
+            label = row["text"].strip()
+            if btn_kind(label) != "fan" or row["y"] <= min_cta_y:
+                continue
+            row_marks = set(re.findall("已达成|未达成", label))
+            row_marks.update(s["text"].strip() for s in rows
+                             if s["text"].strip() in ("已达成", "未达成")
+                             and s["x"] > row["x"] and abs(s["y"] - row["y"]) <= 15)
+            if row_marks:
+                continue
+            # 2026-12-25小米实测(高芋芋/遥发服装0/2): 底部大按钮
+            # “加入购物粉丝团并关注主播”才是执行入口, 上面任务行
+            # “加入购物粉丝团 未达成”只是说明文字, 点它两项都不达成。
+            # 旧代码只认任务行、底部长标签不在精确名单里被丢弃。
+            if "加入购物粉丝团" in label and ("并关注" in label or "并点亮" in label):
+                shop_cta_rows.append(row)
+            elif any(k in label for k in ("加入粉丝团", "点亮粉丝团",
+                                           "点亮粉丝灯牌", "点亮灯牌")):
+                # 点亮粉丝团（1钻石）与加入粉丝团（1钻石）是同一付费动作
+                # (2026-12-26 Codex回放: 点亮未走付费分支会漏付), 同走严格1钻门。
+                # 2026-12-26 00:26旭旭宝宝实测: 底部按钮被OCR拆成同排两段
+                # “加入粉丝团”(x=295,y=1363)+“(1钻石)”(x=428,y=1363),
+                # 只拿标签段判金额会误判金额不明、拦截不付。合并同排右侧
+                # 金额碎片再交严格金额门; 无碎片仍不明, >1仍停, 门不变。
+                _amt = [s["text"].strip() for s in rows
+                        if s is not row and s["x"] > row["x"]
+                        and abs(s["y"] - row["y"]) <= 15
+                        and re.search(r"\d+\s*钻", s["text"])]
+                fan_cta_rows.append(
+                    dict(row, text=label + "".join(_amt)) if _amt else row)
+
+    out = [b for b in buttons if states[btn_kind(b["text"])] == {"未达成"}
+           or (btn_kind(b["text"]) == "other" and "待参与" in txt
+               and not any(states.values()) and "达成" not in txt)]
+    if shop_cta_rows:
+        # 有底部购物粉丝团按钮时, 任务行不是按钮, 不许再点任务行
+        # 冒充已点粉丝团(点完clicked_kinds=fan会把底部按钮一并去重)。
+        _shop_y = min(r["y"] for r in shop_cta_rows)
+        out = [b for b in out if not (btn_kind(b["text"]) == "fan" and b["y"] < _shop_y)]
+    for row, _kind in [(r, "fan_paid") for r in fan_cta_rows] + \
+                      [(r, "fan_shop") for r in shop_cta_rows]:
+        # 避免同一行既以旧的精确JOIN_KEYS加入，又以CTA候选重复出现。
+        replaced = False
+        for i, existing in enumerate(out):
+            if existing is row or (existing.get("x"), existing.get("y"), existing.get("text")) == \
+                    (row.get("x"), row.get("y"), row.get("text")):
+                out[i] = dict(row, _join_kind=_kind)
+                replaced = True
+                break
+        if not replaced:
+            out.append(dict(row, _join_kind=_kind))
+    return out
 
 
 def choose_join_btn(btn, clicked_kinds, secs=None):
@@ -2567,14 +2847,53 @@ def choose_join_btn(btn, clicked_kinds, secs=None):
     只剩已点过的粉丝团/评论按钮时返回None, 禁止重复点充当参加
     (2026-12-16陈伯23:04/旭旭宝宝23:32只点粉丝团、评论未完成)。"""
     if not btn: return None
-    groups = {k: [l for l in btn if btn_kind(l["text"]) == k] for k in ("fan", "comment", "other")}
-    # 剩余<70秒先发评论(实际参加入口), 粉丝团后补: 陈伯23:04剩余35秒先点粉丝团,
-    # 核验完已过开奖, 评论没发上。时间够仍粉丝团优先(用户定)。
-    order = ("comment", "fan", "other") if (clicked_kinds or (secs and secs < 70)) else ("fan", "comment", "other")
+    groups = {k: [l for l in btn if join_button_kind(l) == k]
+              for k in ("fan", "fan_paid", "fan_shop", "comment", "other")}
+    # 底部购物粉丝团按钮是评论的前置动作(0/2时无一键评论入口),
+    # 没点过就先点它, 不受剩余<70秒先评论影响; 点过后下轮选评论。
+    if groups["fan_shop"] and "fan_shop" not in clicked_kinds:
+        return max(groups["fan_shop"], key=lambda l: l["y"])
+    # 已点任务行fan但未点底部独立付费CTA时，必须先补这个不同动作；
+    # CTA一旦点过，同时标记fan，防止核验后再点同一笔1钻。
+    if "fan" in clicked_kinds and "fan_paid" not in clicked_kinds:
+        order = ("fan_paid", "comment", "other")
+    # 剩余<70秒先发评论(实际参加入口), 粉丝团后补。核验补点时底部
+    # "加入粉丝团"CTA优先于任务行(2026-12-24用户定: 让加入粉丝团就加入),
+    # 任务行点过不等于已加入, 不多绕一轮。
+    elif clicked_kinds or (secs and secs < 70):
+        order = ("comment", "fan_paid", "fan", "other")
+    else:
+        order = ("fan", "fan_paid", "comment", "other")
     for k in order:
         if groups[k] and k not in clicked_kinds:
             return max(groups[k], key=lambda l: l["y"])
     return None
+
+def fan_paid_cta_decision(btn, paid_diamond=0, paid_coin=0):
+    """底部粉丝团CTA专用门：只有明确1钻且本轮没有任何支付记录才可点。"""
+    if join_button_kind(btn) != "fan_paid":
+        return "not_applicable", None
+    amount = diamond_fee(btn.get("text", ""))
+    if amount is None:
+        return "unknown", None
+    if amount != 1 or payment_decision(amount, None, paid_diamond=paid_diamond,
+                                      paid_coin=paid_coin) != "pay":
+        return "stop", amount
+    return "pay", amount
+
+def fan_diamond_confirm(lines, txt):
+    """粉丝团一键支付确认弹窗(2026-12-26 23:44陈伯/12-27 00:11旭旭宝宝实测):
+    标题"确认支付", 正文"确认一键支付1钻石加入粉丝团吗"(陈伯/旭旭宝宝)
+    或"确认一键支付1钻石点亮粉丝团吗"(2026-12-27 21:46陈泽实测), 按钮"确认并不再提醒/取消"。
+    标题不是按钮; 金额只认绑在"一键支付N钻...(加入|点亮)粉丝团"句里的数,
+    同屏余额/奖池等其他钻数不冒充应付。返回(金额, 唯一按钮或None);
+    正文/按钮只读到一半返回(金额或None, None或按钮), 调用方停下不点标题。"""
+    m = re.search(r"一键支付\s*(\d+)\s*钻\s*(?:石)?\s*(?:加入|点亮)\s*粉丝\s*团", txt or "")
+    btns = [l for l in (lines or []) if l["text"].strip() == "确认并不再提醒"]
+    if not m and not btns:
+        return None, None
+    return (int(m.group(1)) if m else None), (btns[0] if len(btns) == 1 else None)
+
 def verify_icon_hits(hits, prefer_slot, coupon_slots):
     """核验重开图标候选(纯函数): 本轮成功槽位优先保留, 误开过券的槽位剔除。"""
     out = []
@@ -2614,7 +2933,8 @@ def reopen_panel_verify(room, d):
     """参加后核验正向证明链(dot移植+Astra身份检查): 先证实当前是原主播
     目标面板, 关后正向证实回到直播界面, 只在原槽位重开, 重开倒计时与
     原轮差<45秒才算同一轮; 错页/读不清/缺原槽位不换槽碰运气、不拿旧
-    读屏确认, 返回None交状态不明守房。join_confirmed保留现行确认门。"""
+    读屏确认, 返回None交状态不明守房。中间帧OCR不明时只复读、不追加点击；
+    最终仍必须正向证实目标面板且倒计时同轮。join_confirmed保留现行确认门。"""
     t0 = time.time()
     room_frame(room, d)
     slot = LAST_PANEL_SLOT
@@ -2631,6 +2951,18 @@ def reopen_panel_verify(room, d):
     if not slot or _entry not in ("target_panel", "room_visible"):
         alog(room, "确认", f"核验未重开：入口未证实目标面板/直播界面 view={_entry}或缺原槽位，状态不明守房不记成功", t0)
         return None
+
+    def _read_until_classified(current, delays=(1.2, 1.8)):
+        """动画/OCR过渡帧只复读；绝不把unknown升级成room_visible/target_panel。"""
+        view = verification_view(current, room)
+        for delay in delays:
+            if view not in ("unknown", "unreadable"):
+                break
+            time.sleep(delay)
+            current = room_frame(room, ocr_safe())
+            view = verification_view(current, room)
+        return current, view
+
     if _entry == "room_visible":
         # 点参加已关面板回到直播界面: 不用关, 直接原槽位重开
         d2 = d; view = "room_visible"
@@ -2641,7 +2973,7 @@ def reopen_panel_verify(room, d):
         tap(x["x"], x["y"]) if x else tap(*slot)
         time.sleep(1.2 if _close_try == 0 else 2)
         d2 = room_frame(room, ocr_safe())
-        view = verification_view(d2, room)
+        d2, view = _read_until_classified(d2)
         if view == "target_panel":
             d = d2
             continue
@@ -2650,7 +2982,7 @@ def reopen_panel_verify(room, d):
         # 关面板后优惠券弹窗拦截(Astra保留): 关券后仍须正向证实回直播界面
         _kind = popup_kind(" ".join(texts(d2)))
         d2 = room_frame(room, close_popup(room, d2))
-        view = verification_view(d2, room)
+        d2, view = _read_until_classified(d2)
         alog(room, "确认", f"再点开核验: 关面板后{_kind}弹窗已处理, view={view}", t0)
     if view != "room_visible":
         alog(room, "确认", f"核验未重开：关闭未正向证实回直播界面 view={view}，状态不明守房", t0)
@@ -2661,10 +2993,10 @@ def reopen_panel_verify(room, d):
         time.sleep(1.2)
         opened = room_frame(room, ocr_safe())
         view = verification_view(opened, room)
-        if view != "target_panel":
-            time.sleep(3)  # 面板晚开复读, 同open_panel防点关刚打开的面板
-            opened = room_frame(room, ocr_safe())
-            view = verification_view(opened, room)
+        # 先等待同一次点击的页面状态落稳。unknown/unreadable只复读，
+        # 不能因瞬时OCR漏读而立刻判失败，也不能趁unknown换槽点按。
+        if view in ("unknown", "unreadable", "room_visible"):
+            opened, view = _read_until_classified(opened, delays=(1.5, 2.0, 2.5))
         if view == "target_panel" or view != "room_visible":
             break
         # 原槽位点按被吞: 按刚读到的图标位置复点(图标会移位/倒计时文本
@@ -2685,17 +3017,30 @@ def reopen_panel_verify(room, d):
     alog(room, "确认", f"再点开核验：已证实同一目标面板 cd={cd} {panel(opened)[0][:200]}", t0)
     return opened
 
-def join_confirmed(panel_txt, full_txt, line_texts):
+def join_confirmed(panel_txt, full_txt, line_texts, room=None):
     """参加确认门(纯函数可单测): 只看任务已完成/等待开奖/任务完成且无参与抽奖/去发表评论等待办。
     粉丝团按钮存在本身不再否决已完成状态: 2026-12-15 10:47彩虹夫妇/11:06潮爸老刘两轮
     页面已读到"任务已完成等待开奖"+"加入购物粉丝团 已达成", 旧门把FAN_KEYS当未完成标志误记未确认。
-    参加流程里该点的加入粉丝团照常先点(上方attempt逻辑不变), 这里只改确认判定。"""
+    参加流程里该点的加入粉丝团照常先点(上方attempt逻辑不变), 这里只改确认判定。
+    陈泽/陈伯/旭旭宝宝(2026-12-24用户定): 必须参与粉丝团, 点完福袋再点开确认,
+    让加入粉丝团就加入; 确认须评论与粉丝团两项都完整"已达成"且无"未达成",
+    只读到评论已达成、粉丝团行没读到, 不算确认(旧门已达成>=1会误确认)。"""
+    trio = bool(room) and any(x in str(room) for x in ("陈泽", "陈伯", "旭旭宝宝"))
+    if trio:
+        if "未达成" in panel_txt or panel_pending_tasks(panel_txt, line_texts):
+            return False
+        fan_done = bool(re.search(
+            r"(?:点亮粉丝团|加入粉丝团|点亮粉丝灯牌|点亮灯牌|加入购物粉丝团)\s*已达成",
+            panel_txt)) or any(k in panel_txt for k in
+                               ("已加入粉丝团", "粉丝团任务已完成"))
+        comment_done = bool(re.search(r"(?:发送评论|发表评论)[^未]{0,16}已达成", panel_txt))
+        return fan_done and comment_done
     if ("已参与" in full_txt or "参与成功" in full_txt) and not panel_pending_tasks(panel_txt, line_texts):
         return True
     done = any(k in panel_txt for k in ("任务已完成", "等待开奖", "任务完成"))
     if done and not panel_pending_tasks(panel_txt, line_texts):
         return True
-    # 三人会员面板形态: 参与条件 发送评论:点点关注 未达成/已达成 点亮粉丝团 未达成/已达成,
+    # 会员面板形态: 参与条件 发送评论:点点关注 未达成/已达成 点亮粉丝团 未达成/已达成,
     # 没有任务已完成/等待开奖字样; 全部已达成且无未达成、无待办即参加成功
     if ("未达成" not in panel_txt and panel_txt.count("已达成") >= 1
             and ("参与条件" in panel_txt or "人已参加" in panel_txt)
@@ -2742,11 +3087,23 @@ def anchored_secs(secs2, anchor_draw, now, tol=45):
 def _join_panel_inner(room, d, secs, prize):
     clicked_draw = None
     clicked_kinds = set()
+    fan_payment_reserved = 0
     _pj = load_possibly_joined() or {}
     if _pj and _pj.get("round_id") != _ROUND.get()["round_id"]:
         raise RuntimeError("已有其他轮守房记录，停止新轮")
     paid_total = _pj.get("paid_total", 0)
     paid_coin = _pj.get("coin_paid_total", 0)
+
+    def _stop_payment(alert_kind, detail, message):
+        diag_shot(room, "payment-amount-unknown" if alert_kind == "payment_amount_unknown" else "payment-over-limit")
+        _alert(alert_kind, room=room, prize=prize, **detail)
+        alog(room, "参加", message)
+        if clicked_draw:
+            res = stay(room, clicked_draw, prize)
+            stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
+                                     "join_remaining": None, "result": res, "confirmed": False})
+        return False
+
     for attempt in range(3):  # 点参加->再点开核验->有待办补点->再核验; 状态不明冻结不盲重
         room_frame(room, d)
         alog(room, "参加决策", f"第{attempt+1}次 剩余{secs}秒 决策={join_decision(secs, CFG['join_at_s'], CFG['return_lead_s'])} join_at={CFG['join_at_s']} return_lead={CFG['return_lead_s']}", countdown_s=secs, prize=prize)
@@ -2763,6 +3120,17 @@ def _join_panel_inner(room, d, secs, prize):
                                          "join_remaining": None, "result": res, "confirmed": False})
             return False
         btn = task_buttons(d)
+        # 若同屏已识别到底部独立粉丝团付费CTA，先于任何任务行点击检查金额。
+        # 否则金额看不清时可能先点免费条件行，再落入不可判断的付费入口。
+        # 明确1钻允许继续；>1或不明一律零点击并告警。
+        fan_paid_candidates = [b for b in btn if join_button_kind(b) == "fan_paid"]
+        for _cta in fan_paid_candidates:
+            _cta_decision, _cta_amount = fan_paid_cta_decision(_cta, paid_total, paid_coin)
+            if _cta_decision in ("unknown", "stop"):
+                _alert_kind = "payment_amount_unknown" if _cta_decision == "unknown" else "payment_over_limit"
+                return _stop_payment(_alert_kind,
+                                     {"diamond": _cta_amount, "action": "fan_team_join"},
+                                     f"底部粉丝团付费按钮金额{_cta_amount if _cta_amount is not None else '不明'}，点击任何任务行前已拦截，不点不付：{_cta['text'][:100]}")
         if attempt > 0 and clicked_draw and not btn:
             alog(room, "参加", "首次已点状态不明, 冻结不盲重, 留房守到开奖")
             res = stay(room, clicked_draw, prize)
@@ -2770,7 +3138,7 @@ def _join_panel_inner(room, d, secs, prize):
                                      "join_remaining": None, "result": res, "confirmed": False})
             return False
         _txt0, _ = panel(d)
-        if attempt == 0 and not clicked_kinds and secs and join_confirmed(_txt0, " ".join(texts(d)), texts(d)):
+        if attempt == 0 and not clicked_kinds and secs and join_confirmed(_txt0, " ".join(texts(d)), texts(d), room):
             # 进房面板已全部达成(此前已参加): 不再点任何任务, 直接确认守房截图
             draw_epoch = time.time() + secs
             save_possibly_joined(room, prize, draw_epoch, state="joined", paid_total=paid_total)
@@ -2803,25 +3171,27 @@ def _join_panel_inner(room, d, secs, prize):
         # payment guard: 1钻石/1抖币内直接付, 超过停下找用户(2026-12-21用户定)
         txt, _ = panel(d)
         _coin = coin_fee(" ".join(texts(d)))
-        if payment_decision(None, _coin, paid_coin=paid_coin) == "stop" and "任务已完成" not in txt:
-            diag_shot(room, "payment-over-limit")
-            _alert("payment_over_limit", room=room, coin=_coin, prize=prize)
-            alog(room, "参加", f"支付页{_coin}抖币超过1抖币，停下不付已截图告警找用户：{txt[:150]}")
-            if clicked_draw:
-                res = stay(room, clicked_draw, prize)
-                stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
-                                         "join_remaining": None, "result": res, "confirmed": False})
-            return False
         dm = diamond_fee(txt)
-        if dm is not None and dm + paid_total > 1 and "任务已完成" not in txt and not is_redpacket(room):
-            diag_shot(room, "payment-over-limit")
-            _alert("payment_over_limit", room=room, diamond=dm, prize=prize)
-            alog(room, "参加", f"付费{dm}钻石超过1钻石，停下不付已截图告警找用户：{txt[:150]}")
-            if clicked_draw:  # 已点参加补任务超1钻绝不退房(Codex P0)
-                res = stay(room, clicked_draw, prize)
-                stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
-                                         "join_remaining": None, "result": res, "confirmed": False})
-            return False
+        chosen_kind = join_button_kind(chosen)
+        cta_decision, cta_dm = fan_paid_cta_decision(chosen, paid_total, paid_coin)
+        if chosen_kind == "fan_paid" and cta_decision == "unknown":
+            return _stop_payment("payment_amount_unknown", {"action": "fan_team_join"},
+                                 f"底部粉丝团付费按钮金额看不清，不点不付，已截图告警找用户：{chosen['text'][:100]}")
+        if "任务已完成" not in txt:
+            _gate = payment_decision(dm, _coin, paid_diamond=paid_total, paid_coin=paid_coin)
+            if _gate == "stop":
+                _over = ((dm is not None and dm > 1) or (_coin is not None and _coin > 1)
+                         or paid_total > 0 or paid_coin > 0)
+                _kind = "payment_over_limit" if _over else "payment_amount_unknown"
+                return _stop_payment(_kind, {"diamond": dm, "coin": _coin},
+                                     f"支付金额超过本轮一次≤1钻/1抖币门槛或币种不明确，停下不付已截图告警找用户：{txt[:150]}")
+        if chosen_kind == "fan_paid":
+            # 底部“加入粉丝团（N钻）”本身就是一次付费动作；只允许明确1钻，
+            # 并在任何点击前把本轮额度持久化，崩溃/重启也不能再次扣款。
+            if cta_decision != "pay":
+                _kind = "payment_over_limit" if cta_decision == "stop" else "payment_amount_unknown"
+                return _stop_payment(_kind, {"diamond": cta_dm, "action": "fan_team_join"},
+                                     f"底部粉丝团按钮金额{cta_dm if cta_dm is not None else '不明'}，不满足单轮一次1钻门槛，不点不付：{chosen['text'][:100]}")
         t0 = time.time(); delay = random.uniform(2, 4); _patrol_sleep(delay)
         _sample_draw = clicked_draw or (_ROUND.get().get("claim") or {}).get("claim_draw") or (t0 + secs)
         if not clicked_kinds:
@@ -2846,10 +3216,22 @@ def _join_panel_inner(room, d, secs, prize):
             if not save_possibly_joined(room, prize, clicked_draw):
                 stay(room, clicked_draw, prize)
                 return False
+        if chosen_kind == "fan_paid":
+            if not save_possibly_joined(room, prize, clicked_draw, paid_total=paid_total + cta_dm,
+                                        coin_paid_total=paid_coin):
+                alog(room, "参加", "粉丝团1钻额度预落盘失败，不点底部付费按钮；已点参加则继续守房")
+                if clicked_draw:
+                    stay(room, clicked_draw, prize)
+                return False
+            paid_total += cta_dm
+            fan_payment_reserved = cta_dm
         click_secs = secs
         if not clicked_kinds:
             _PATROL_CUTOFF[0] = None  # 首次点击前清巡房截止, 已可能参加不被预算打断
-        tap(btn[0]["x"], btn[0]["y"]); clicked_kinds.add(btn_kind(btn[0]["text"]))
+        tap(btn[0]["x"], btn[0]["y"])
+        clicked_kinds.add(chosen_kind)
+        if chosen_kind in ("fan_paid", "fan_shop"):
+            clicked_kinds.add("fan")
         alog(room, "参加", f"第{attempt+1}次延迟{delay:.1f}秒点{btn[0]['text']}({btn[0]['x']},{btn[0]['y']})参加时剩余约{secs}秒",
              t0, tap={"x": btn[0]["x"], "y": btn[0]["y"]}, countdown_s=secs, prize=prize)
         time.sleep(1.5); d = room_frame_after_comment_tap(room, ocr_safe()) if btn_kind(btn[0]["text"]) == "comment" else room_frame(room, ocr_safe())
@@ -2859,60 +3241,100 @@ def _join_panel_inner(room, d, secs, prize):
         if snd and btn_kind(btn[0]["text"]) == "comment":
             tap(snd[0]["x"], snd[0]["y"]); time.sleep(3); d = room_frame_after_comment_tap(room, ocr_safe()); txt2, _ = panel(d)
             alog(room, "参加", f"去发表评论后点发送({snd[0]['x']},{snd[0]['y']})")
-        # 支付页抖币: 1抖币内直接付继续抽, 超过停下截图告警找用户
+        # 粉丝团一键支付弹窗先认: 标题"确认支付"不是抖币按钮, 正文已读清
+        # N钻加入粉丝团时走下面钻石确认, 不被抖币分支判金额看不清拦截
+        # (2026-12-26 23:44陈伯/12-27 00:11旭旭宝宝两轮因此漏付)。
+        _dm_bound, _fan_cbtn = fan_diamond_confirm(panel(d)[1], txt2)
+        # 支付页抖币：金额必须明确、币种本轮只付一次；先落盘再点支付。
         _coin = coin_fee(" ".join(texts(d)))
+        _pbtn_all = [l for l in d.get("lines", [])
+                     if l["text"].strip() in ("立即支付", "确认支付", "继续支付")]
+        # 同屏有立即/继续支付真按钮时, "确认支付"只当标题不点。
+        _pbtn = [l for l in _pbtn_all if l["text"].strip() != "确认支付"] or _pbtn_all
+        if _coin is not None and _dm_bound is not None and "任务已完成" not in txt2:
+            return _stop_payment("payment_amount_unknown",
+                                 {"coin": _coin, "diamond": _dm_bound},
+                                 f"同屏抖币{_coin}与粉丝团{_dm_bound}钻两种金额, 扣款路径不明确, 不点不付：{txt2[:150]}")
         if _coin is not None and "任务已完成" not in txt2:
-            if payment_decision(None, _coin, paid_coin=paid_coin) == "stop":
-                diag_shot(room, "payment-over-limit")
-                _alert("payment_over_limit", room=room, coin=_coin, prize=prize)
-                alog(room, "参加", f"支付页{_coin}抖币超过1抖币，停下不付已截图告警找用户；已点参加留房守到开奖")
-                res = stay(room, clicked_draw, prize)
-                stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
-                                         "join_remaining": None, "result": res, "confirmed": False})
-                return False
-            _pbtn = [l for l in d.get("lines", []) if l["text"].strip() in ("立即支付", "确认支付", "继续支付")]
+            _coin_gate = payment_decision(None, _coin, paid_diamond=paid_total, paid_coin=paid_coin)
+            if _coin_gate == "stop":
+                _kind = "payment_over_limit" if _coin > 1 or paid_total > 0 or paid_coin > 0 else "payment_amount_unknown"
+                return _stop_payment(_kind, {"coin": _coin},
+                                     f"支付页{_coin}抖币超过本轮一次≤1钻/1抖币门槛，停下不付已截图告警；已点参加留房守到开奖")
+            if fan_payment_reserved:
+                return _stop_payment("payment_over_limit", {"coin": _coin, "diamond_reserved": fan_payment_reserved},
+                                     f"粉丝团1钻已预留，本轮不再触发第二笔抖币支付：{txt2[:150]}")
             if len(_pbtn) == 1:
                 if not save_possibly_joined(room, prize, clicked_draw, paid_total=paid_total,
                                             coin_paid_total=paid_coin + _coin):
-                    alog(room, "参加", "抖币额度落盘失败, 不点支付; 已点参加留房守到开奖")
-                    res = stay(room, clicked_draw, prize)
-                    stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
-                                             "join_remaining": None, "result": res, "confirmed": False})
+                    alog(room, "参加", "抖币额度落盘失败，不点支付；已点参加留房守到开奖")
+                    stay(room, clicked_draw, prize)
                     return False
                 paid_coin += _coin
                 tap(_pbtn[0]["x"], _pbtn[0]["y"]); time.sleep(3)
                 d = room_frame(room, ocr_safe()); txt2, _ = panel(d)
-                alog(room, "参加", f"支付{_coin}抖币已确认(额度已先落盘), 本轮累计{paid_coin}抖币, 继续抽")
-        # diamond confirm dialog: <=1 pay, >1 stop
-        dm = diamond_fee(txt2)
-        if dm is not None and "任务已完成" not in txt2:
-            if is_redpacket(room) and any(k in txt2 for k in ("余额不足", "钻石不足", "去充值", "充值抖币")):
-                alog(room, "参加", f"三人房付费{dm}钻石但余额不足需充抖币, 停下报用户; 已点参加留房守到开奖: {txt2[:150]}")
-                res = stay(room, clicked_draw, prize)
-                stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
-                                         "join_remaining": None, "result": res, "confirmed": False})
-                return False
-            if dm + paid_total > 1 and not is_redpacket(room):
-                diag_shot(room, "payment-over-limit")
-                _alert("payment_over_limit", room=room, diamond=dm, prize=prize)
-                alog(room, "参加", f"付费确认{dm}钻石累计{dm + paid_total}超过1，停下不付已截图告警找用户；已点参加可能已参加，留房守到开奖")
-                res = stay(room, clicked_draw, prize)
-                stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
-                                         "join_remaining": None, "result": res, "confirmed": False})
-                return False
-            cbtn = [l for l in panel(d)[1] if btn_kind(btn[0]["text"]) != "comment" and l["text"].strip() in ("确认", "支付", "确认支付", "确认点亮", "点亮")]
-            if len(cbtn) == 1:
-                # 额度先落盘再点确认(Codex四轮: 原点完才存, 确认后立即中断
-                # 重启再见1钻弹窗会再付); 保存失败不付, 已点参加继续守房
-                if not save_possibly_joined(room, prize, clicked_draw, paid_total=paid_total + dm):
-                    alog(room, "参加", f"付费额度落盘失败, 不点确认不付; 已点参加可能已参加, 留房守到开奖")
-                    res = stay(room, clicked_draw, prize)
-                    stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
-                                             "join_remaining": None, "result": res, "confirmed": False})
+                _alert("payment_made", room=room, coin=_coin, prize=prize, payment_status="submitted")
+                alog(room, "参加", f"支付{_coin}抖币已提交(额度已先落盘), 本轮累计{paid_coin}抖币")
+        elif _pbtn and _dm_bound is None and _fan_cbtn is None and "任务已完成" not in txt2:
+            # 支付按钮明确存在但币种/金额OCR没有读清：绝不点击。
+            # 粉丝团确认弹窗(正文或确认并不再提醒已读到)不走这里, 交钻石确认。
+            return _stop_payment("payment_amount_unknown", {"action": "coin_payment"},
+                                 f"识别到抖币支付按钮但金额看不清，不点不付已截图告警：{txt2[:150]}")
+
+        # 钻石支付确认：无金额、金额>1、币种重复或按钮不唯一均冻结；
+        # 粉丝团底部CTA已预留的同一笔1钻，可继续完成它弹出的唯一确认按钮。
+        dm = _dm_bound if _dm_bound is not None else diamond_fee(txt2)
+        if (_dm_bound is None) != (_fan_cbtn is None) and "任务已完成" not in txt2:
+            # 正文金额与确认按钮只读到一半: 金额/按钮不明确, 不点标题不付。
+            return _stop_payment("payment_amount_unknown",
+                                 {"diamond": _dm_bound, "action": "fan_team_join"},
+                                 f"粉丝团确认弹窗只读到一半(金额{_dm_bound}, 确认按钮{'有' if _fan_cbtn else '无'}), 不点不付已截图告警：{txt2[:150]}")
+        cbtn = [_fan_cbtn] if _fan_cbtn else [l for l in panel(d)[1]
+                if join_button_kind(btn[0]) != "comment"
+                and l["text"].strip() in ("确认", "支付", "确认点亮", "点亮",
+                                          "确认并不再提醒")]
+        if cbtn and "任务已完成" not in txt2:
+            if dm is None:
+                return _stop_payment("payment_amount_unknown", {"action": "diamond_payment"},
+                                     f"钻石确认按钮存在但金额看不清，不点不付已截图告警：{txt2[:150]}")
+            if len(cbtn) != 1:
+                return _stop_payment("payment_amount_unknown", {"diamond": dm, "confirm_buttons": len(cbtn)},
+                                     f"钻石金额可读但确认按钮不唯一，不点不付已截图告警：{txt2[:150]}")
+            if fan_payment_reserved:
+                if dm != fan_payment_reserved:
+                    return _stop_payment("payment_over_limit" if dm > 1 else "payment_amount_unknown",
+                                         {"diamond": dm, "diamond_reserved": fan_payment_reserved},
+                                         f"底部粉丝团按钮已预留{fan_payment_reserved}钻，但确认页金额为{dm}，不继续点：{txt2[:150]}")
+                # 同一底部CTA弹出的确认，不重复占额度；此前已预落盘1钻。
+                tap(cbtn[0]["x"], cbtn[0]["y"]); time.sleep(3)
+                d = room_frame(room, ocr_safe()); txt2, _ = panel(d)
+                _alert("payment_made", room=room, diamond=dm, prize=prize, payment_status="confirmed")
+                alog(room, "参加", f"粉丝团支付{dm}钻石已确认(额度在CTA点击前已落盘), 房间={room}，本轮累计{paid_total}钻")
+                fan_payment_reserved = 0
+            else:
+                _diamond_gate = payment_decision(dm, None, paid_diamond=paid_total, paid_coin=paid_coin)
+                if _diamond_gate != "pay":
+                    _kind = "payment_over_limit" if dm > 1 or paid_total > 0 or paid_coin > 0 else "payment_amount_unknown"
+                    return _stop_payment(_kind, {"diamond": dm},
+                                         f"付费确认{dm}钻石超过本轮一次≤1钻/1抖币门槛，停下不付已截图告警：{txt2[:150]}")
+                # 额度先落盘再点确认，保存失败不付。三人房与普通房同一门槛。
+                if not save_possibly_joined(room, prize, clicked_draw, paid_total=paid_total + dm,
+                                            coin_paid_total=paid_coin):
+                    alog(room, "参加", "付费额度落盘失败，不点确认不付；已点参加可能已参加，留房守到开奖")
+                    stay(room, clicked_draw, prize)
                     return False
                 paid_total += dm
-                tap(cbtn[0]["x"], cbtn[0]["y"]); time.sleep(3); d = room_frame(room, ocr_safe()); txt2, _ = panel(d)
-                alog(room, "参加", f"付费{dm}钻石已确认(额度已先落盘), 本轮累计{paid_total}钻" + ("(三人房超1钻按用户规矩支付)" if is_redpacket(room) and paid_total > 1 else ""))
+                tap(cbtn[0]["x"], cbtn[0]["y"]); time.sleep(3)
+                d = room_frame(room, ocr_safe()); txt2, _ = panel(d)
+                _alert("payment_made", room=room, diamond=dm, prize=prize, payment_status="confirmed")
+                alog(room, "参加", f"支付{dm}钻石已确认(额度已先落盘), 房间={room}，本轮累计{paid_total}钻")
+        elif fan_payment_reserved:
+            # 没有二次确认按钮：底部CTA点击就是提交动作。额度已先落盘，
+            # 报告房间和金额，随后仍必须完成原槽位重开核验。
+            _alert("payment_made", room=room, diamond=fan_payment_reserved, prize=prize,
+                   payment_status="submitted_by_fan_cta")
+            alog(room, "参加", f"底部粉丝团支付{fan_payment_reserved}钻石已提交，额度已在点击前落盘；房间={room}")
+            fan_payment_reserved = 0
         # 每次点参加后必须再点开福袋核验(2026-12-17用户重申), 面板开着也要关掉重开
         d = reopen_panel_verify(room, d)
         if d is None and secs and secs > 40:
@@ -2934,7 +3356,7 @@ def _join_panel_inner(room, d, secs, prize):
         if cd_bad:
             alog(room, "确认", f"确认重读倒计时{secs2}秒与参加时开奖时间{iso(clicked_draw)}差超过45秒, 判定误读, 按参加时倒计时剩余{secs}秒守房不提前退房", countdown_s=secs, prize=prize)
         full2 = " ".join(texts(d))  # 确认看全屏: 图标区(y150-350)可能显示已参与/等待开奖, panel只取y>350会漏
-        if join_confirmed(txt2, full2, texts(d)):
+        if join_confirmed(txt2, full2, texts(d), room):
             draw_epoch = max(clicked_draw, time.time() + secs)
             save_possibly_joined(room, prize, draw_epoch, state="joined", paid_total=paid_total)
             stats["joined"] += 1; stats["join_remaining"].append(click_secs)  # 参加时剩余非核验时(Codex统计失真)
@@ -3245,15 +3667,102 @@ def icon_wait_for(room):
     # 2026-12-21用户定: 所有直播间等图标统一30秒, 取消30/32/42分档, 延长0。
     return int(CFG.get("icon_wait_s", 30))
 
+# 读清清零名单(2026-12-25华为12:14误触发教训): 记队列(queued)、
+# 参加但核验没确认(fail)、已参加(already)、只读记队列(readonly)、
+# 图标已见但福袋页打不开(panelfail)、列表能读清但房名对不上
+# (ui_unresolved_list)都证明页面读得清, 必须清零。旧名单漏了
+# queued/fail, 中间两次读清没清零, 加上房名对不上算读不到两次,
+# 凑满3次误关抖音重开。skip_claimed/patrol_deadline/gap_pause
+# 没进房没读屏, 中性不清零也不计数。
+_READ_OK_RESULTS = {"nobag", "joined", "joined_unknown", "skip", "retry_queue",
+                    "low_gate_deferred", "room_blocked", "queued", "fail",
+                    "already", "readonly", "panelfail", "ui_unresolved_list"}
+
+def note_room_read_result(room, result, expected=None):
+    """2026-12-24用户改定: 不等20分钟, 连续3次所有直播间读不到
+    (ui_unresolved)就关闭抖音进程再开, 不清缓存不注销。任一读清/
+    参加清零; 守房中绝不强停; 队列近轮先返房不拖过, 本次不清零。
+    2026-12-27用户定: 进错房/标题卡(wrong_room)页面读得清, 不计
+    连续读不到, 并打断原连续计数。"""
+    if result == "wrong_room":
+        ui_unresolved_streak[0] = 0
+        _entry_fail_streak[0] = 0
+        alog(room, "探活", "进错房/标题卡页面读得清, 不计连续读不到")
+        return False
+    if result == "ui_unresolved_list":
+        # 点4次12秒仍在列表没进房: 列表读得清但进不去, 可能是无响应
+        # 弹窗挡点按。连续3间进不去就探活: 先认弹窗关, 没有就强停重开。
+        # 不再清零装没事(2026-12-26连错12次空转54分钟)。
+        ui_unresolved_streak[0] = 0  # 列表读得清, 不算读不到(12-25口径保留)
+        _entry_fail_streak[0] += 1
+        alog(room, "探活", f"连续进房失败{_entry_fail_streak[0]}/3次(点4次仍在列表)")
+        if _entry_fail_streak[0] < 3 or guarding_future():
+            return False
+        _now = time.time()
+        if expected is not None and expected.get("draw", 0) - _now < 60:
+            return False
+        if expected is None and any(q.get("draw", 0) - _now < CFG.get("return_lead_s", 180) + 60
+                                    for q in queue):
+            alog(room, "探活", "连续进房失败但队列有近轮先返房, 探活重开延后")
+            return False
+        if _now - _last_probe_restart[0] < 600:
+            alog(room, "探活", "10分钟内已探活重开过, 不连环强停")
+            _entry_fail_streak[0] = 0
+            return False
+        _entry_fail_streak[0] = 0
+        _last_probe_restart[0] = _now
+        _last_business_progress[0] = _now
+        d = ocr_safe()
+        if d is not None and popup_kind(" ".join(texts(d))) == "应用无响应":
+            alog(room, "探活", "认出抖音无响应弹窗, 点关闭应用重开")
+            _alert("UNRESPONSIVE_POPUP_RESTART", room=room)
+            close_popup(room, d, allow_back=True)
+        else:
+            alog(room, "探活", "连续3间进不去且没认出弹窗, 关闭抖音进程再开(不清缓存不注销)")
+            _alert("ENTRY_FAIL_3_RESTART", room=room)
+            recover_app(room)
+        navigate_to_list()
+        return True
+    if result in _READ_OK_RESULTS:
+        ui_unresolved_streak[0] = 0
+        _entry_fail_streak[0] = 0
+        _last_business_progress[0] = time.time()
+        return False
+    if result != "ui_unresolved":
+        return False
+    ui_unresolved_streak[0] += 1
+    alog(room, "读不到计数", f"连续读不到{ui_unresolved_streak[0]}/3次")
+    if ui_unresolved_streak[0] < 3:
+        return False
+    if guarding_future():
+        alog(room, "通道断恢复", "连续3次读不到但正在守房, 不强停抖音")
+        return False
+    _now = time.time()
+    if expected is not None and expected.get("draw", 0) - _now < 60:
+        alog(room, "通道断恢复", "连续3次读不到但本轮剩余不足60秒, 不强停拖过开奖")
+        return False
+    if expected is None and any(q.get("draw", 0) - _now < CFG.get("return_lead_s", 180) + 60
+                                for q in queue):
+        alog(room, "通道断恢复", "连续3次读不到但队列有近轮先返房, 强停延后")
+        return False
+    ui_unresolved_streak[0] = 0
+    alog(room, "通道断恢复", "连续3次读不到, 关闭抖音进程再开(不清缓存不注销)")
+    _alert("UI_UNRESOLVED_3_RESTART", room=room)
+    recover_app(room)
+    navigate_to_list()
+    return True
+
 def check_room(room, ax, ay, claimed=False, expected=None):
     # 全部调用方都从关注->直播中列表点入(巡房/翻屏找人/返房find_in_list),
     # 刷视频不走这里。标记来源供host_state: 名字看不清不拦(用户2026-12-21)。
     _prev_entry = _ENTRY_FROM_FOLLOWED_LIST[0]
     _ENTRY_FROM_FOLLOWED_LIST[0] = True
     try:
-        return _check_room_entry(room, ax, ay, claimed, expected)
+        result = _check_room_entry(room, ax, ay, claimed, expected)
     finally:
         _ENTRY_FROM_FOLLOWED_LIST[0] = _prev_entry
+    note_room_read_result(room, result, expected=expected)
+    return result
 
 def _check_room_entry(room, ax, ay, claimed=False, expected=None):
     if expected is not None:
@@ -3369,7 +3878,9 @@ def try_enter_room(room, ax, ay):
 
 def _check_room(room, ax, ay, claimed=False, expected=None):
     if expected is None and not claimed:
-        _blocked, _nxt, _to = patrol_deadline(queue, time.time(), CFG.get("return_lead_s", 180), room)
+        _peer = refresh_patrol_peer()
+        _blocked, _nxt, _to = patrol_deadline(
+            queue, time.time(), CFG.get("return_lead_s", 180), room, peer=_peer)
         if _blocked:
             alog(room, "查房", f"队列{_nxt.get('room')}距返房时刻{_to:.0f}秒(<=90), 不再新开巡房, 回主循环返房")
             return "patrol_deadline"
@@ -3399,7 +3910,9 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
         diag_shot(room, "entry-wrong-page")
         alog(room, "进房", f"进房点按后页面状态={_estate}, 不计无图标, 回列表", t0)
         navigate_to_list()
-        return "ui_unresolved"
+        # wrong=已读清但进错房/标题卡/抽屉等, 不是页面读不到;
+        # unknown=真没读清, 仍计连续读不到。
+        return "wrong_room" if _estate == "wrong" else "ui_unresolved"
     if not hit and wm.get("reason") == "list_page":
         diag_shot(room, "entry-list")
         # 列表没有主播名片，无需退房。仅巡房退避，返房交 return_to 按剩余时间重试。
@@ -3408,7 +3921,9 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
             alog(room, "跳过", f"等图标原因=list_page, 不计无图标次数, 巡房{wait_s}秒后复查")
         else:
             alog(room, "返房", "等图标原因=list_page, 不计无图标次数, 按返房余量决定重试")
-        return "ui_unresolved"
+        # 列表页面能读清、只是房名对不上/没进房, 不是读不到:
+        # 单独结果清零连续计数, 返房重试逻辑与ui_unresolved相同。
+        return "ui_unresolved_list"
     if not hit and not same_host(room, d):
         return "room_blocked"
     if not hit and wm.get("reason") == "patrol_deadline":
@@ -3624,15 +4139,15 @@ def return_to(q):
             if remaining > 120 and not q.get("_return_retries"): return "retain"
             alog(room, "返房", "身份不明不再重试，参加情况待查")
             return
-        if r not in ("nobag", "ui_unresolved", "retry_queue"):
+        if r not in ("nobag", "ui_unresolved", "ui_unresolved_list", "wrong_room", "retry_queue"):
             # 读到别的批次被跳过/面板失败但队列目标轮还远: 保留条目重返一次, 不许吃掉
             if r in ("skip", "fail", "panelfail") and remaining > 120:
                 alog(room, "返房", f"本趟结果{r}但队列目标轮还剩{int(remaining)}秒, 保留队列重返一次")
                 return "retain"
             return
         # 页面稳定没图标不盲目重进; 页面异常/等更早批次后没读到面板/剩余很足才重进一次
-        if attempt == 0 and (r in ("ui_unresolved", "retry_queue") and remaining > 60 or remaining > CFG["join_at_s"] + 60):
-            alog(room, "返房", f"{'页面异常' if r=='ui_unresolved' else '等更早批次后重读' if r=='retry_queue' else '剩余时间很足'}，退房重进一次（剩余{int(remaining)}秒）")
+        if attempt == 0 and (r in ("ui_unresolved", "ui_unresolved_list", "wrong_room", "retry_queue") and remaining > 60 or remaining > CFG["join_at_s"] + 60):
+            alog(room, "返房", f"{'页面异常' if r.startswith('ui_unresolved') else '进错房重新读列表定位' if r=='wrong_room' else '等更早批次后重读' if r=='retry_queue' else '剩余时间很足'}，退房重进一次（剩余{int(remaining)}秒）")
             c2 = find_in_list(room, deadline=q["draw"] - 40)
             if c2: coords = c2
             continue
@@ -3860,6 +4375,51 @@ def recover_possibly_joined(status_snapshot=None):
     finally:
         _ENTRY_FROM_FOLLOWED_LIST[0] = False
         _ROUND.reset(token)
+
+def probe_no_progress(rooms, now=None, legit_wait=False):
+    """5分钟探活(2026-12-26用户定, 2026-12-27改定): 先查抖音
+    无响应弹窗, 认出真弹窗才点关闭重开。合法扫列表/全冷却/排队
+    等待(legit_wait)只检查不强停, 检查后5分钟内不重复读屏;
+    不是合法等待且5分钟没真进房读清/参加才强停重开一次。
+    守房/队列近轮不触发; 10分钟内不重复强停。"""
+    now = now or time.time()
+    if now - max(_last_business_progress[0], _last_probe_check[0]) < 300:
+        return False
+    if guarding_future() or load_possibly_joined():
+        return False
+    if any(q.get("draw", 0) - now < CFG.get("return_lead_s", 180) + 60 for q in queue):
+        return False
+    if not any(is_followed(n) for n, _x, _y in rooms):
+        return False
+    d = ocr_safe()
+    if d is not None and popup_kind(" ".join(texts(d))) == "应用无响应":
+        if now - _last_probe_restart[0] < 600:
+            _last_probe_check[0] = now
+            alog("列表页", "探活", "认出抖音无响应弹窗但10分钟内已探活重开过, 不连环强停")
+            return False
+        _last_probe_restart[0] = now
+        _last_business_progress[0] = now
+        _entry_fail_streak[0] = 0
+        alog("列表页", "探活", "5分钟无业务进展, 认出抖音无响应弹窗, 点关闭应用重开")
+        _alert("UNRESPONSIVE_POPUP_RESTART", room="列表页")
+        close_popup("列表页", d, allow_back=True)
+        navigate_to_list()
+        return True
+    if legit_wait:
+        _last_probe_check[0] = now
+        alog("列表页", "探活", "5分钟无新参加但在合法扫列表/冷却/排队, 只检查无响应弹窗, 不强停")
+        return False
+    if now - _last_probe_restart[0] < 600:
+        _last_probe_check[0] = now
+        return False
+    _last_probe_restart[0] = now
+    _last_business_progress[0] = now
+    _entry_fail_streak[0] = 0
+    alog("列表页", "探活", "5分钟无业务进展且不是合法等待, 关闭抖音进程再开(不清缓存不注销)")
+    _alert("NO_PROGRESS_5MIN_RESTART", room="列表页")
+    recover_app("列表页")
+    navigate_to_list()
+    return True
 
 def biz_alert_check(now=None):
     """业务自愈(2026-12-18): 让位60秒无接管自动建。"""
@@ -4115,7 +4675,10 @@ def main():
             save_queue()
             COORD_BROWSE_DUE[0] = next_browse_at
             coord_sync(); coord_publish()
-            q = (COORD.pick_divided(room_key, queue, COORD_PEER[0], time.time(), CFG["return_lead_s"], prio=lambda x: prize_priority(x.get("prize"), x.get("room")), double_rooms=DOUBLE_ROOMS) if COORD is not None and hasattr(COORD, "pick_divided") else pick_queue(queue, time.time(), CFG["return_lead_s"]))
+            _pick_now = time.time()
+            _pick_queue = [x for x in queue
+                           if x.get("draw", 0) - _pick_now <= effective_return_lead(x, CFG["return_lead_s"])]
+            q = (COORD.pick_divided(room_key, _pick_queue, COORD_PEER[0], _pick_now, CFG["return_lead_s"], prio=lambda x: prize_priority(x.get("prize"), x.get("room")), double_rooms=DOUBLE_ROOMS) if COORD is not None and hasattr(COORD, "pick_divided") else pick_queue(_pick_queue, _pick_now, CFG["return_lead_s"]))
             if q and CFG.get("low_value_gate") and not q.get("_recover_guard"):
                 _low_block = xiaomi_low_gate_block(q.get("room"), q.get("prize"), int(q["draw"] - time.time()))
                 if _low_block:
@@ -4184,15 +4747,19 @@ def main():
                     time.sleep(2)
                     continue
                 _PATROL_NEEDS_LIST[0] = False
-            _pblocked, _pnxt, _pto = patrol_deadline(queue, time.time(), CFG["return_lead_s"])
+            _patrol_peer = refresh_patrol_peer()
+            _pblocked, _pnxt, _pto = patrol_deadline(
+                queue, time.time(), CFG["return_lead_s"], peer=_patrol_peer)
             if _pblocked:
-                # 队列轮进入返房提前量+90秒: 不新开巡房, 等到返房时刻主循环取轮
+                # 队列轮进入返房提前量+90秒: 不新开巡房, 等到返房时刻主循环取轮。
+                # alog按result去重, 倒计时变化会产生新result, 所以按同轮+同原因限频。
                 _wait = max(1, min(30, _pto)) if _pto and _pto > 0 else 2
-                alog("列表页", "查房", f"队列{_pnxt.get('room')}距返房时刻{_pto:.0f}秒, 不新开巡房等{_wait:.0f}秒返房")
-                _w0 = time.time()
-                while time.time() - _w0 < _wait:
-                    if import_user_queue(): break
-                    time.sleep(min(2, _wait - (time.time() - _w0)))
+                _plog_key = (room_key(_pnxt.get("room", "")), int(_pnxt.get("draw", 0)), "patrol_wait")
+                _plog_now = time.time()
+                if _plog_now - _PATROL_LOG_AT.get(_plog_key, 0) >= 60:
+                    _PATROL_LOG_AT[_plog_key] = _plog_now
+                    alog("列表页", "查房", f"队列{_pnxt.get('room')}距返房时刻{_pto:.0f}秒, 不新开巡房等{_wait:.0f}秒返房")
+                wait_for_patrol_queue(_wait)
                 continue
             try:
                 rooms, d = list_rooms()
@@ -4224,9 +4791,12 @@ def main():
                 if navigate_to_list() is None:
                     time.sleep(10)
                 continue
-            if import_user_queue():
-                alog("列表页","用户提醒","巡房中导入到返房时间的急轮, 中断巡房回主循环返房")
-                continue
+            import_user_queue()
+            _patrol_peer = refresh_patrol_peer()
+            _iblocked, _inxt, _ito = patrol_deadline(
+                queue, time.time(), CFG["return_lead_s"], peer=_patrol_peer)
+            if _iblocked:
+                continue  # 新导入轮次只按统一有效提前量/低价值门禁/对方认领判断
             A = CFG["a_rooms"]
             rooms = [r for r in rooms if not is_pseudo_room(r[0]) and len(r[0]) >= 2 and "没有更多" not in r[0]]
             if trio_all_present([r[0] for r in rooms]):
@@ -4267,6 +4837,11 @@ def main():
                     continue  # 底行点不到, 等列表滚动后下一轮再看
                 cand = (name, ax, ay); break
             if not cand:
+                # 本屏有关注房但无可进候选=冷却/排队/对方已查/已访问等
+                # 合法等待: 探活只查无响应弹窗, 不强停(2026-12-27用户定)。
+                # 真弹窗处理后回列表重扫; 只检查则继续下面翻屏/等待。
+                if probe_no_progress(rooms, legit_wait=True):
+                    swipes = 0; last_list_sig = None; continue
                 # 列表底部(2026-12-15 01:26-01:38实测空转12分钟): 读到暂时没有更多了,
                 # 或上滑后房间一模一样=已到底, 立刻回顶部下拉刷新重新查房,
                 # 不再反复上滑同一屏6次+等30秒
@@ -4277,7 +4852,10 @@ def main():
                     alog("列表页", "查房", "列表已到底，回顶部刷新重新查房")
                     scroll_to_top(); swipe(360, 500, 360, 1300); time.sleep(5)
                     swipes = 0; last_list_sig = None; continue
-                _max_swipes, _patrol_wait = patrol_plan([q["draw"] for q in queue], time.time(), CFG["return_lead_s"])
+                _plan_now = time.time()
+                _plan_draws = [q["draw"] + CFG["return_lead_s"] - effective_return_lead(q, CFG["return_lead_s"])
+                               for q in queue]
+                _max_swipes, _patrol_wait = patrol_plan(_plan_draws, _plan_now, CFG["return_lead_s"])
                 # 2026-12-19全巡实录: 关注主播在列表顶部直播中区, 本屏已无关注房说明已翻进推荐区,
                 # 再上滑只读服装店(小米106屏进房4次)。只在本屏仍有关注房(直播区未翻完)时才上滑找更多。
                 if swipes < _max_swipes and any(is_followed(n) for n, _x, _y in rooms):
@@ -4292,21 +4870,27 @@ def main():
                     # 等队列前先回顶部再清swipes(2026-12-16小米实测: 只清计数不回顶,
                     # 每等60秒再上滑一屏, 越翻越深进服装店区, 返房前还要花约40秒爬回顶部)
                     scroll_to_top()
-                    wait_s = patrol_plan([q["draw"] for q in queue], time.time(), CFG["return_lead_s"])[1]
-                    _waited = 0
-                    while _waited < wait_s + 1:
-                        if import_user_queue(): break
-                        time.sleep(min(2, wait_s + 1 - _waited)); _waited += 2
+                    _plan_now = time.time()
+                    _plan_draws = [q["draw"] + CFG["return_lead_s"] - effective_return_lead(q, CFG["return_lead_s"])
+                                   for q in queue]
+                    wait_s = patrol_plan(_plan_draws, _plan_now, CFG["return_lead_s"])[1]
+                    wait_for_patrol_queue(wait_s + 1)
                     swipes = 0
-                    if import_user_queue(): continue
+                    import_user_queue()
+                    _patrol_peer = refresh_patrol_peer()
+                    _wb, _wq, _wd = patrol_deadline(
+                        queue, time.time(), CFG["return_lead_s"], peer=_patrol_peer)
+                    if _wb and _wd is not None and _wd <= 0:
+                        continue
                     navigate_to_list(); continue
                 alog("列表页", "查房", "无新房间，回顶部等15秒刷新巡房")
                 scroll_to_top()
-                _waited = 0
-                while _waited < 12:
-                    if import_user_queue(): break
-                    time.sleep(2); _waited += 2
-                if import_user_queue():
+                wait_for_patrol_queue(12)
+                import_user_queue()
+                _patrol_peer = refresh_patrol_peer()
+                _wb, _wq, _wd = patrol_deadline(
+                    queue, time.time(), CFG["return_lead_s"], peer=_patrol_peer)
+                if _wb and _wd is not None and _wd <= 0:
                     swipes = 0; continue
                 navigate_to_list(); swipes = 0; continue
             name, ax, ay = cand
