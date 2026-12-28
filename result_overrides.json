@@ -411,5 +411,775 @@
   "draw_minute": "2026-12-21T10:05",
   "action": "lost",
   "reason": "超级福袋助手遗憾未中奖卡+成功参与卡确认实际参加未中（直播通知两筛选读完本时段）2026-12-21 15:10白天核查"
+ },
+ {
+  "device": "xiaomi",
+  "room_contains": "陈三废",
+  "draw_minute": "2026-12-16T13:19",
+  "action": "lost",
+  "reason": "超级福袋助手遗憾未中奖卡+成功参与卡确认实际参加未中（两筛选读完覆盖时段）2026-12-23 03:00查结果"
+ },
+ {
+  "device": "xiaomi",
+  "room_contains": "琦儿",
+  "draw_minute": "2026-12-16T13:37",
+  "action": "lost",
+  "reason": "超级福袋助手遗憾未中奖卡+成功参与卡确认实际参加未中（两筛选读完覆盖时段）2026-12-23 03:00查结果"
+ },
+ {
+  "device": "xiaomi",
+  "room_contains": "琦儿",
+  "draw_minute": "2026-12-16T13:52",
+  "action": "lost",
+  "reason": "超级福袋助手遗憾未中奖卡+成功参与卡确认实际参加未中（两筛选读完覆盖时段）2026-12-23 03:00查结果"
+ },
+ {
+  "device": "xiaomi",
+  "room_contains": "四火姐姐",
+  "draw_minute": "2026-12-16T14:26",
+  "action": "lost",
+  "reason": "超级福袋助手遗憾未中奖卡+成功参与卡确认实际参加未中（两筛选读完覆盖时段）2026-12-23 03:00查结果"
+ },
+ {
+  "device": "xiaomi",
+  "room_contains": "国岳",
+  "draw_minute": "2026-12-17T10:11",
+  "action": "lost",
+  "reason": "超级福袋助手遗憾未中奖卡10:10确认实际参加未中（卡面分钟比开奖10:11:02早1分钟）2026-12-23 03:00查结果"
+ },
+ {
+  "device": "xiaomi",
+  "room_contains": "陈伯",
+  "draw_minute": "2026-12-22T23:11",
+  "action": "lost",
+  "reason": "直播通知福袋抽奖结果通知很遗憾您未中奖卡确认实际参加未中（超级福袋助手无此段卡）2026-12-23 03:00查结果"
+ },
+ {
+  "device": "xiaomi",
+  "room_contains": "陈伯",
+  "draw_minute": "2026-12-22T23:22",
+  "action": "lost",
+  "reason": "直播通知福袋抽奖结果通知很遗憾您未中奖卡确认实际参加未中（超级福袋助手无此段卡）2026-12-23 03:00查结果"
+ },
+ {
+  "device": "xiaomi",
+  "room_contains": "陈伯",
+  "draw_minute": "2026-12-22T23:32",
+  "action": "lost",
+  "reason": "直播通知福袋抽奖结果通知很遗憾您未中奖卡确认实际参加未中（超级福袋助手无此段卡）2026-12-23 03:00查结果"
+ },
+ {
+  "device": "xiaomi",
+  "room_contains": "陈伯",
+  "draw_minute": "2026-12-22T23:42",
+  "action": "lost",
+  "reason": "直播通知福袋抽奖结果通知很遗憾您未中奖卡确认实际参加未中（超级福袋助手无此段卡）2026-12-23 03:00查结果"
+ },
+ {
+  "device": "xiaomi",
+  "room_contains": "陈伯",
+  "draw_minute": "2026-12-22T23:53",
+  "action": "lost",
+  "reason": "直播通知福袋抽奖结果通知很遗憾您未中奖卡确认实际参加未中（超级福袋助手无此段卡）2026-12-23 03:00查结果"
+ },
+ {
+  "device": "xiaomi",
+  "room_contains": "彩虹夫妇",
+  "draw_minute": "2026-12-18T09:15",
+  "action": "exclude",
+  "reason": "超级福袋助手+直播通知两筛选读完覆盖时段查无卡，原始日志核验待办未达成/参加未确认，定性没参加成功不计入 2026-12-23 03:00查结果"
+ },
+ {
+  "device": "xiaomi",
+  "room_contains": "彩虹夫妇",
+  "draw_minute": "2026-12-18T09:46",
+  "action": "exclude",
+  "reason": "超级福袋助手+直播通知两筛选读完覆盖时段查无卡，原始日志核验待办未达成/参加未确认，定性没参加成功不计入 2026-12-23 03:00查结果"
+ },
+ {
+  "device": "xiaomi",
+  "room_contains": "彩虹夫妇",
+  "draw_minute": "2026-12-18T10:16",
+  "action": "exclude",
+  "reason": "超级福袋助手+直播通知两筛选读完覆盖时段查无卡，原始日志核验待办未达成/参加未确认，定性没参加成功不计入 2026-12-23 03:00查结果"
+ },
+ {
+  "device": "xiaomi",
+  "room_contains": "彩虹夫妇",
+  "draw_minute": "2026-12-18T10:46",
+  "action": "exclude",
+  "reason": "超级福袋助手+直播通知两筛选读完覆盖时段查无卡，原始日志核验待办未达成/参加未确认，定性没参加成功不计入 2026-12-23 03:00查结果"
+ },
+ {
+  "device": "xiaomi",
+  "room_contains": "彩虹夫妇",
+  "draw_minute": "2026-12-18T11:31",
+  "action": "exclude",
+  "reason": "超级福袋助手+直播通知两筛选读完覆盖时段查无卡，原始日志核验待办未达成/参加未确认，定性没参加成功不计入 2026-12-23 03:00查结果"
+ },
+ {
+  "device": "xiaomi",
+  "room_contains": "彩虹夫妇",
+  "draw_minute": "2026-12-18T11:46",
+  "action": "exclude",
+  "reason": "超级福袋助手+直播通知两筛选读完覆盖时段查无卡，原始日志核验待办未达成/参加未确认，定性没参加成功不计入 2026-12-23 03:00查结果"
+ },
+ {
+  "device": "xiaomi",
+  "room_contains": "彩虹夫妇",
+  "draw_minute": "2026-12-18T18:03",
+  "action": "exclude",
+  "reason": "超级福袋助手+直播通知两筛选读完覆盖时段查无卡，原始日志核验待办未达成/参加未确认，定性没参加成功不计入 2026-12-23 03:00查结果"
+ },
+ {
+  "device": "xiaomi",
+  "room_contains": "彩虹夫妇",
+  "draw_minute": "2026-12-19T13:15",
+  "action": "exclude",
+  "reason": "超级福袋助手+直播通知两筛选读完覆盖时段查无卡，原始日志核验待办未达成/参加未确认，定性没参加成功不计入 2026-12-23 03:00查结果"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "琦儿",
+  "draw_minute": "2026-12-21T20:35",
+  "action": "lost",
+  "reason": "超级福袋助手遗憾未中奖卡+成功参与卡确认实际参加未中（两筛选读完覆盖时段）2026-12-23 03:00查结果"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "董先生",
+  "draw_minute": "2026-12-23T20:41",
+  "action": "lost",
+  "reason": "2026-12-24 03:00查通知两筛选未中奖卡确认实际参加未中"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "董先生",
+  "draw_minute": "2026-12-23T20:56",
+  "action": "lost",
+  "reason": "2026-12-24 03:00查通知两筛选未中奖卡确认实际参加未中"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈伯",
+  "draw_minute": "2026-12-23T22:31",
+  "action": "lost",
+  "reason": "2026-12-24 03:00查通知两筛选未中奖卡确认实际参加未中"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈伯",
+  "draw_minute": "2026-12-23T23:03",
+  "action": "lost",
+  "reason": "2026-12-24 03:00查通知两筛选未中奖卡确认实际参加未中"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈伯",
+  "draw_minute": "2026-12-23T23:34",
+  "action": "lost",
+  "reason": "2026-12-24 03:00查通知两筛选未中奖卡确认实际参加未中"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈伯",
+  "draw_minute": "2026-12-23T23:45",
+  "action": "lost",
+  "reason": "2026-12-24 03:00查通知两筛选未中奖卡确认实际参加未中"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈伯",
+  "draw_minute": "2026-12-24T00:49",
+  "action": "lost",
+  "reason": "2026-12-24 03:00查通知两筛选未中奖卡确认实际参加未中"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈伯",
+  "draw_minute": "2026-12-24T01:22",
+  "action": "lost",
+  "reason": "2026-12-24 03:00查通知两筛选未中奖卡确认实际参加未中"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈泽",
+  "draw_minute": "2026-12-23T23:23",
+  "action": "lost",
+  "reason": "2026-12-24 03:00查通知两筛选未中奖卡确认实际参加未中"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈泽",
+  "draw_minute": "2026-12-24T00:46",
+  "action": "lost",
+  "reason": "2026-12-24 03:00查通知两筛选未中奖卡确认实际参加未中"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈泽",
+  "draw_minute": "2026-12-24T01:18",
+  "action": "lost",
+  "reason": "2026-12-24 03:00查通知两筛选未中奖卡确认实际参加未中"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "旭旭宝宝",
+  "draw_minute": "2026-12-23T21:25",
+  "action": "exclude",
+  "reason": "2026-12-24 03:00查通知两筛选无卡且核验未确认,没参加成功不计入"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "旭旭宝宝",
+  "draw_minute": "2026-12-23T21:36",
+  "action": "exclude",
+  "reason": "2026-12-24 03:00查通知两筛选无卡且核验未确认,没参加成功不计入"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "旭旭宝宝",
+  "draw_minute": "2026-12-23T21:46",
+  "action": "exclude",
+  "reason": "2026-12-24 03:00查通知两筛选无卡且核验未确认,没参加成功不计入"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "旭旭宝宝",
+  "draw_minute": "2026-12-23T21:56",
+  "action": "exclude",
+  "reason": "2026-12-24 03:00查通知两筛选无卡且核验未确认,没参加成功不计入"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "旭旭宝宝",
+  "draw_minute": "2026-12-23T22:27",
+  "action": "exclude",
+  "reason": "2026-12-24 03:00查通知两筛选无卡且核验未确认,没参加成功不计入"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "旭旭宝宝",
+  "draw_minute": "2026-12-23T22:37",
+  "action": "exclude",
+  "reason": "2026-12-24 03:00查通知两筛选无卡且核验未确认,没参加成功不计入"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "旭旭宝宝",
+  "draw_minute": "2026-12-23T22:52",
+  "action": "exclude",
+  "reason": "2026-12-24 03:00查通知两筛选无卡且核验未确认,没参加成功不计入"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈伯",
+  "draw_minute": "2026-12-23T22:21",
+  "action": "exclude",
+  "reason": "2026-12-24 03:00查通知两筛选无卡且核验未确认,没参加成功不计入"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈伯",
+  "draw_minute": "2026-12-23T23:56",
+  "action": "exclude",
+  "reason": "2026-12-24 03:00查通知两筛选无卡且核验未确认,没参加成功不计入"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈伯",
+  "draw_minute": "2026-12-24T00:06",
+  "action": "exclude",
+  "reason": "2026-12-24 03:00查通知两筛选无卡且核验未确认,没参加成功不计入"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈伯",
+  "draw_minute": "2026-12-24T00:37",
+  "action": "exclude",
+  "reason": "2026-12-24 03:00查通知两筛选无卡且核验未确认,没参加成功不计入"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈伯",
+  "draw_minute": "2026-12-24T01:10",
+  "action": "exclude",
+  "reason": "2026-12-24 03:00查通知两筛选无卡且核验未确认,没参加成功不计入"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈泽",
+  "draw_minute": "2026-12-23T23:13",
+  "action": "exclude",
+  "reason": "2026-12-24 03:00查通知两筛选无卡且核验未确认,没参加成功不计入"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈泽",
+  "draw_minute": "2026-12-24T00:15",
+  "action": "exclude",
+  "reason": "2026-12-24 03:00查通知两筛选无卡且核验未确认,没参加成功不计入"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈泽",
+  "draw_minute": "2026-12-24T00:56",
+  "action": "exclude",
+  "reason": "2026-12-24 03:00查通知两筛选无卡且核验未确认,没参加成功不计入"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈泽",
+  "draw_minute": "2026-12-24T01:08",
+  "action": "exclude",
+  "reason": "2026-12-24 03:00查通知两筛选无卡且核验未确认,没参加成功不计入"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈伯",
+  "draw_minute": "2026-12-24T01:00",
+  "action": "exclude",
+  "reason": "2026-12-24 07:30收尾补销:03:00超级福袋助手+直播通知两筛选已读无此轮卡,原始日志核验重开失败状态不明,查无通知参加状态不明不计入参加数关闭(03:00按status rounds36销27漏此轮,原始守房37轮)"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "刘南希",
+  "draw_minute": "2026-12-24T09:26",
+  "action": "exclude",
+  "reason": "2026-12-24 16:47用户要求确认待查:超级福袋助手+直播通知两筛选逐屏读无此轮卡,原始日志核验评论未达成状态不明,没参加成功不计入"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈三废",
+  "draw_minute": "2026-12-24T09:37",
+  "action": "lost",
+  "reason": "2026-12-24 16:47用户要求确认待查:超级福袋助手成功参与+遗憾未中奖卡(09:37陈三废iPhone17),实际参加未中"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "国岳",
+  "draw_minute": "2026-12-24T10:57",
+  "action": "lost",
+  "reason": "2026-12-24 16:47用户要求确认待查:超级福袋助手成功参与+遗憾未中奖卡(卡面10:56国岳iPhone17,开奖10:57:03),实际参加未中"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "陈三废",
+  "draw_minute": "2026-12-24T11:52",
+  "action": "lost",
+  "reason": "2026-12-24 16:47用户要求确认待查:超级福袋助手成功参与+遗憾未中奖卡(11:52陈三废iPhone17),实际参加未中"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-24T21:29",
+  "action": "lost",
+  "reason": "2026-12-25 03:00 live-notify card 21:30:57 Xuxubaobao lost"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-24T21:38",
+  "action": "lost",
+  "reason": "2026-12-25 03:00 super-bag joined+lost card Guoyue 21:38"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-24T22:14",
+  "action": "exclude",
+  "reason": "2026-12-25 03:00 both filters no card, unverified, not joined Xuxubaobao"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-24T22:20",
+  "action": "exclude",
+  "reason": "2026-12-25 03:00 both filters no card, unverified, not joined Chenbo"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-24T22:31",
+  "action": "exclude",
+  "reason": "2026-12-25 03:00 both filters no card, unverified, not joined Chenbo"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-24T22:52",
+  "action": "exclude",
+  "reason": "2026-12-25 03:00 both filters no card, unverified, not joined Chenbo"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-24T23:03",
+  "action": "lost",
+  "reason": "2026-12-25 03:00 live-notify card 23:03:06 Chenbo lost"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-24T23:49",
+  "action": "exclude",
+  "reason": "2026-12-25 03:00 both filters no card, unverified, not joined Chenze"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-25T00:13",
+  "action": "lost",
+  "reason": "2026-12-25 03:00 live-notify card 00:13:18 Chenze lost"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-25T00:25",
+  "action": "lost",
+  "reason": "2026-12-25 03:00 live-notify card 00:25:16 Chenze lost"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-25T00:29",
+  "action": "lost",
+  "reason": "2026-12-25 03:00 live-notify card 00:29:26 Chenbo lost"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-25T00:39",
+  "action": "exclude",
+  "reason": "2026-12-25 03:00 both filters no card, unverified, not joined Chenbo"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-25T08:28",
+  "action": "lost",
+  "reason": "2026-12-26 03:00 super-bag joined+lost card Liuyuanyuan 08:28"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-25T08:43",
+  "action": "lost",
+  "reason": "2026-12-26 03:00 super-bag joined+lost card Liuyuanyuan 08:43"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-25T22:03",
+  "action": "exclude",
+  "reason": "2026-12-26 03:00 both filters no card, unverified, not joined Chenze"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-25T22:15",
+  "action": "lost",
+  "reason": "2026-12-26 03:00 live-notify card 22:15:45 Chenze lost"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-25T22:26",
+  "action": "exclude",
+  "reason": "2026-12-26 03:00 both filters no card, unverified, not joined Chenze"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-25T22:36",
+  "action": "lost",
+  "reason": "2026-12-26 03:00 live-notify card 22:36:32 Chenze lost"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-25T22:46",
+  "action": "exclude",
+  "reason": "2026-12-26 03:00 both filters no card, unverified, not joined Chenze"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-25T22:57",
+  "action": "exclude",
+  "reason": "2026-12-26 03:00 both filters no card, unverified, not joined Chenze"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-25T23:54",
+  "action": "exclude",
+  "reason": "2026-12-26 03:00 both filters no card, unverified, not joined Xuxubaobao"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-26T00:05",
+  "action": "lost",
+  "reason": "2026-12-26 03:00 live-notify card 00:05:01 Xuxubaobao lost"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-26T00:16",
+  "action": "exclude",
+  "reason": "2026-12-26 03:00 both filters no card, unverified, not joined Xuxubaobao"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-26T00:27",
+  "action": "exclude",
+  "reason": "2026-12-26 03:00 both filters no card, unverified, not joined Xuxubaobao"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-26T00:37",
+  "action": "exclude",
+  "reason": "2026-12-26 03:00 both filters no card, unverified, not joined Xuxubaobao"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-26T00:48",
+  "action": "exclude",
+  "reason": "2026-12-26 03:00 both filters no card, unverified, not joined Xuxubaobao"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-26T00:58",
+  "action": "exclude",
+  "reason": "2026-12-26 03:00 both filters no card, unverified, not joined Xuxubaobao"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-26T12:02",
+  "action": "lost",
+  "reason": "2026-12-27 03:00 super-bag joined+lost card Shenye 12:02"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-26T12:09",
+  "action": "exclude",
+  "reason": "2026-12-27 03:00 both filters no card, unverified, not joined Xuxubaobao"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-26T13:01",
+  "action": "exclude",
+  "reason": "2026-12-27 03:00 both filters no card, unverified, not joined Xuxubaobao"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-26T21:31",
+  "action": "exclude",
+  "reason": "2026-12-27 03:00 both filters no card, unverified, not joined Chenze"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-26T21:41",
+  "action": "exclude",
+  "reason": "2026-12-27 03:00 both filters no card, unverified, not joined Chenze"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-26T22:02",
+  "action": "exclude",
+  "reason": "2026-12-27 03:00 both filters no card, unverified, not joined Chenze"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-26T22:13",
+  "action": "exclude",
+  "reason": "2026-12-27 03:00 both filters no card, unverified, not joined Chenze"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-26T22:35",
+  "action": "exclude",
+  "reason": "2026-12-27 03:00 both filters no card, unverified, not joined Chenze"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-26T22:40",
+  "action": "exclude",
+  "reason": "2026-12-27 03:00 both filters no card, unverified, not joined Chenbo"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-26T22:45",
+  "action": "exclude",
+  "reason": "2026-12-27 03:00 both filters no card, unverified, not joined Chenze"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-26T23:13",
+  "action": "exclude",
+  "reason": "2026-12-27 03:00 both filters no card, unverified, not joined Chenbo"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-26T23:35",
+  "action": "exclude",
+  "reason": "2026-12-27 03:00 both filters no card, unverified, not joined Chenbo"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-26T23:45",
+  "action": "exclude",
+  "reason": "2026-12-27 03:00 both filters no card, unverified, not joined Chenbo"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-26T23:55",
+  "action": "exclude",
+  "reason": "2026-12-27 03:00 both filters no card, unverified, not joined Chenbo"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-27T00:06",
+  "action": "lost",
+  "reason": "2026-12-27 03:00 live-notify card 00:05:55 Chenbo lost"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-27T00:12",
+  "action": "exclude",
+  "reason": "2026-12-27 03:00 both filters no card, unverified, not joined Xuxubaobao"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-27T00:16",
+  "action": "lost",
+  "reason": "2026-12-27 03:00 live-notify card 00:16:04 Chenbo lost"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-27T00:26",
+  "action": "lost",
+  "reason": "2026-12-27 03:00 live-notify card 00:26:11 Chenbo lost"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-27T00:36",
+  "action": "lost",
+  "reason": "2026-12-27 03:00 live-notify card 00:36:32 Chenbo lost"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-27T12:44",
+  "action": "lost",
+  "reason": "2026-12-28 03:00 super-bag joined+lost card Liunanxi 12:44"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-27T21:10",
+  "action": "exclude",
+  "reason": "2026-12-28 03:00 both filters no card, unverified, not joined Chenze"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-27T21:20",
+  "action": "exclude",
+  "reason": "2026-12-28 03:00 both filters no card, unverified, not joined Chenze"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-27T21:36",
+  "action": "exclude",
+  "reason": "2026-12-28 03:00 both filters no card, unverified, not joined Chenze"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-27T21:46",
+  "action": "exclude",
+  "reason": "2026-12-28 03:00 both filters no card, unverified, not joined Chenze (fan diamond unpaid)"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-27T21:57",
+  "action": "exclude",
+  "reason": "2026-12-28 03:00 both filters no card, unverified, not joined Chenze"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-27T22:08",
+  "action": "exclude",
+  "reason": "2026-12-28 03:00 both filters no card, unverified, not joined Chenze"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-27T22:29",
+  "action": "lost",
+  "reason": "2026-12-28 03:00 live-notify card 22:28:55 Chenze lost (1 diamond paid round, joined)"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-28T00:44",
+  "action": "lost",
+  "reason": "2026-12-28 03:00 live-notify card 00:44:52 Chenbo lost"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-28T00:55",
+  "action": "lost",
+  "reason": "2026-12-28 03:00 live-notify card 00:55:11 Chenbo lost"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-28T01:05",
+  "action": "lost",
+  "reason": "2026-12-28 03:00 live-notify card 01:05:18 Chenbo lost"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-28T01:15",
+  "action": "lost",
+  "reason": "2026-12-28 03:00 live-notify card 01:15:50 Chenbo lost"
+ },
+ {
+  "device": "huawei",
+  "room_contains": "",
+  "draw_minute": "2026-12-28T01:23",
+  "action": "lost",
+  "reason": "2026-12-28 03:00 live-notify card 01:23:03 Chenbo lost"
  }
 ]
