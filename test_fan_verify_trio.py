@@ -76,3 +76,19 @@ for label, want in (("点亮粉丝团（1钻石）", "pay"), ("点亮粉丝团�
     assert chosen2 is not None and NS["join_button_kind"](chosen2) == "fan_paid", (label, btn2)
     assert NS["fan_paid_cta_decision"](chosen2)[0] == want, (label, chosen2)
 print("test_fan_pay_confirm OK")
+
+# 2026-12-27 21:46陈泽弹窗形态: 正文是"点亮粉丝团"不是"加入粉丝团",
+# OCR还把"粉丝 团"拆开; 金额必须认出, 超1钻同样交门拦截
+pop2 = [row("确认支付", x=180, y=680), row("仅点亮粉丝团成员可参与本次福", y=760),
+        row("袋，确认一键支付1钻石点亮粉丝", y=820), row("团吗", x=120, y=880),
+        row("确认并不再提醒", x=380, y=940), row("取消", x=560, y=940),
+        row("点亮粉丝团（1钻石）", y=1363)]
+amt, cbtn = fdc(pop2, " ".join(r["text"] for r in pop2))
+assert amt == 1 and cbtn is not None and cbtn["text"] == "确认并不再提醒", (amt, cbtn)
+amt, cbtn = fdc(pop2, "确认支付 仅点亮粉丝团成员可参与本次福 袋，确认一键支付1钻石点亮粉丝 团吗 确认并不再提醒 取消")
+assert amt == 1 and cbtn is not None, (amt, cbtn)
+amt, cbtn = fdc(pop2, "确认一键支付5钻石点亮粉丝团吗 确认并不再提醒")
+assert amt == 5 and NS["payment_decision"](amt, None) == "stop", (amt, cbtn)
+amt, cbtn = fdc(pop2, "确认一键支付1钻石吗 确认并不再提醒")
+assert amt is None and cbtn is not None, (amt, cbtn)
+print("test_fan_dianliang_confirm OK")
