@@ -692,12 +692,17 @@ def try_join_claim(device_id, room_key, room, draw, now=None, prefer_peer=False,
                  if v.get("protected") or v.get("draw", 0) > now - 600}
         key = f"{room_key(room or '')}|{int(draw)}|{account}"
         old = joins.get(key)
+        # 2026-12-29漏轮修: 返房认领与参加认领同台同轮, 页面倒计时重算
+        # 开奖差几秒(<=90)是同一轮, 复用自己认领不算撞车; 自己protected
+        # 同样复用。旧逻辑要求开奖浮点逐字相等, 小小101 20:31被自己挡下。
         if old and (old.get("claim_key") != key or old.get("owner") != device_id or old.get("account") != account
-                    or old.get("draw") != draw or not old.get("claim_token")
-                    or strict_room_key(old.get("room")) != strict_room_key(room)
-                    or old.get("protected")):
+                    or not old.get("claim_token")
+                    or abs(float(old.get("draw") or 0) - float(draw)) > 90
+                    or strict_room_key(old.get("room")) != strict_room_key(room)):
             return False, {"reason": "claim_collision_or_protected"}
-        for other in joins.values():
+        for _k, other in joins.items():
+            if old and _k == key:
+                continue  # 自己本轮认领不挡自己参加
             if strict_room_key(other.get("room")) != strict_room_key(room):
                 continue
             if other.get("protected") and (other.get("owner") == device_id or other.get("unknown")):
@@ -717,7 +722,8 @@ def try_join_claim(device_id, room_key, room, draw, now=None, prefer_peer=False,
             if peer_claimed(room_key, room, draw, peer, now):
                 return False, {"reason": "peer_join_claim_or_guard", "owner": peer_id, "peer_age": peer_age}
         token = old["claim_token"] if old else uuid.uuid4().hex
-        detail = {"claim_key": key, "claim_draw": draw, "claim_token": token,
+        # 复用保留原始开奖值, 释放/保护时与存档逐字对得上
+        detail = {"claim_key": key, "claim_draw": old.get("draw", draw) if old else draw, "claim_token": token,
                   "account": account, "owner": device_id, "peer_age": peer_age}
         if old:
             return True, dict(detail, reason="reuse")

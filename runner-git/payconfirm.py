@@ -499,6 +499,15 @@ def bag_tap_reserve(store, account, room, draw_epoch=None, now=None):
                "room": room, "account": account}
     if draw_epoch and not rec.get("draw_epoch"):
         rec["draw_epoch"] = draw_epoch
+    # 2026-12-29漏轮修: 发现阶段点满6次后记队列离开, 返房参加是新一轮
+    # 尝试, 不能被发现阶段计数永久拒绝(旭旭宝宝20:34返房拒第7下丢轮)。
+    # 距上次点按>=90秒且本轮未开奖=新尝试, 预算清零; 同一尝试内点按
+    # 间隔远小于90秒, 仍受合计6次上限。
+    if (int(rec.get("count", 0)) >= MAX_BAG_TAPS and now is not None
+            and _upd and now - float(_upd) >= 90
+            and (not rec.get("draw_epoch") or float(rec["draw_epoch"]) > now)):
+        rec = {"count": 0, "draw_epoch": draw_epoch or rec.get("draw_epoch"),
+               "room": room, "account": account}
     if int(rec.get("count", 0)) >= MAX_BAG_TAPS:
         store[key] = rec
         return store, rec, False
