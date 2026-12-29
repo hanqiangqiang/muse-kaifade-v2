@@ -294,6 +294,10 @@ def identity_decision(ctx, followed_status, phase="patrol",
             "new_round_required": False, "queue_target": ctx.queue_target}
     actual = (ctx.actual_host or "").strip() if ctx.actual_host else None
     base["actual_host"] = actual
+    if actual in ("优质主播", "主播", "会员", "已关注", "关注", "粉丝团",
+                  "小时榜", "人气第", "本场点赞"):
+        actual = None  # 通用标签不是名片, 算读不清不拦
+        base["actual_host"] = None
     if not actual:
         # 用户2026-12-29定: 从关注直播中进房默认正确, 读不清不拦,
         # 继续看福袋; 只有明确未关注/仿冒才拦。
