@@ -6556,17 +6556,24 @@ def reopen_panel_verify(room, d):
         else:
             _cx, _cy = int(slot[0]) + 12, int(slot[1]) - 32
         _dx,_dy=((0,0),(0,-10),(-15,0))[_open_try]
-        alog(room, "确认", f"核验重开第{_open_try+1}次点图标中心({_cx+_dx},{_cy+_dy}) 独立预算", t0)
+        alog(room, "确认", f"核验重开第{_open_try+1}次点图标中心({_cx+_dx},{_cy+_dy}) 独立预算")
         if _open_try>=1:
             _action_req("/swipe", {"x1": _cx+_dx, "y1": _cy+_dy, "x2": _cx+_dx, "y2": _cy+_dy, "ms": 120})
         else:
             tap(_cx+_dx, _cy+_dy)
-        time.sleep(1.2)
+        # 2026-12-29小小101 23:18: 面板晚打开, 1.2秒读到直播界面就连点,
+        # 后一 tap 可能把刚打开的面板关掉(toggle), 3次全判被吞, diag截图
+        # 23:19:06面板其实已开任务已完成。等页面反应: 先等2.2秒再读,
+        # 仍是直播界面再等2秒复读一次, 还没开才算被吞进下一次。
+        time.sleep(2.2)
         opened = room_frame(room, ocr_safe())
         view = verification_view(opened, room)
-        # 先等待同一次点击的页面状态落稳。unknown/unreadable只复读，
-        # 不能因瞬时OCR漏读而立刻判失败，也不能趁unknown换槽点按。
-        if view in ("unknown", "unreadable", "room_visible"):
+        if view == "room_visible":
+            time.sleep(2.0)
+            opened = room_frame(room, ocr_safe())
+            view = verification_view(opened, room)
+        # unknown/unreadable只复读, 不能因瞬时OCR漏读立刻判失败/换槽点按。
+        if view in ("unknown", "unreadable"):
             opened, view = _read_until_classified(opened, delays=(1.5, 2.0, 2.5))
         if view == "target_panel" or view != "room_visible":
             break
