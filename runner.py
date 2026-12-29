@@ -4148,7 +4148,18 @@ def classify_panel(txt, seg="", room=None):
         if explicit_non_target_product(sg) or re.search(r"洗衣|平板|iPad|MacBook|iPhone|苹果|红米|Redmi", sg, re.I):
             return "nontarget"
         return "uncertain"
+    # 2026-12-30陈伯00:40/00:43: 简化页"福袋 人已参与 总1000钻石 参与条件"
+    # 奖品明确是钻石(不在手机/iPad/MacBook范围), 旧分类uncertain致巡房fail
+    # 反复重进、还挡住同房其他图标。明确钻石=非目标, 不参加不冷却。
+    if has_bag and re.search(r"总\s*\d+\s*钻", t):
+        return "nontarget"
     return "uncertain"
+def is_diamond_bag(txt):
+    """明确钻石奖品福袋(总N钻石且无目标型号): 非目标, 跳过不冷却。"""
+    t = normalize_prize_text(txt or "")
+    return bool(re.search(r"总\s*\d+\s*钻", t)
+                and any(k in t for k in ("人已参加", "参与条件", "去发表评论"))
+                and not re.search(r"iPhone|iPad|MacBook|苹果\s*(?:1[678]|Duo)|红米|Redmi|平板", t, re.I))
 def is_target_prize(seg, room=None, txt=""):
     """奖品段是否手机/iPad/MacBook(Codex四轮): 配件段先剥掉再判
     (iPhone17手机壳/华为耳机曾进参加); 陈泽/旭旭宝宝会员红包=iPhone
@@ -5948,11 +5959,11 @@ def open_panel(room, hit, prefer_slot=None):
                     merged.append(c)
             cands = merged
             continue
-        if ok and classify_panel(txt) == "discount" and cands:
+        if ok and (classify_panel(txt) == "discount" or is_diamond_bag(txt)) and cands:
             # 满减/折扣页不是福袋页(2026-12-29旭旭宝宝19:16点左槽开满减页整房跳过,
             # 07:26/07:19图标没试): 关掉换下一个槽位, 不整房放弃
             _bad_slots.add(cx); COUPON_SLOTS.add(round(cx / 40)); _taps[0] = max(0, _taps[0]-1); _bag_tap_refund(room)
-            alog(room, "点图标", f"({cx},{cy})打开的是满减页, 关掉换下一个图标", t0)
+            alog(room, "点图标", f"({cx},{cy})打开的是满减/钻石页, 关掉换下一个图标", t0)
             if _is_guarding(): return d
             key(4); _patrol_sleep(3); d2 = ocr_safe(); room_frame(room, d2)
             if d2 is None or is_live_list(d2):
@@ -7675,6 +7686,9 @@ def handle_panel(room, d, _retry=0, expected=None):
     _kind = classify_panel(txt, seg, room)
     if _kind == "discount":
         alog(room, "跳过", "页面分类=折扣会员/满减页, 不参加不入队不点送礼/粉丝团, 不冷却")
+        return "skip"
+    if _kind == "nontarget" and is_diamond_bag(txt):
+        alog(room, "跳过", "钻石福袋(总钻石奖品)不在抽奖范围, 不参加不入队不冷却")
         return "skip"
     if expected and secs and (canon_room(expected["room"]) != canon_room(room)
                               or abs(t0 + secs - expected["draw"]) > 5
