@@ -5743,6 +5743,13 @@ def wait_icon(room, wait=30, selected_return=False):
                 no_new = 0
                 while len(seen) < 3 and time.time() < collect_until and no_new < 2:
                     _patrol_sleep(2); d2 = ocr_safe()
+                    if d2 is None:
+                        # 读屏502/通道断不是身份不明(2026-12-30 01:00陈伯:
+                        # 名牌已确认、图标已发现,收集复读502被room_frame(None)
+                        # 判身份不明停操作)。停止收集,用已发现图标继续点面板,
+                        # 通道真断时open_panel首点后读屏失败再走保留队列。
+                        alog(room, "等图标", "收集图标复读失败(通道/502),不判身份不明,用已发现图标继续", t0)
+                        break
                     room_frame(room, d2)
                     d = d2; before = len(seen)
                     for h in icon_hits(d):
@@ -9841,11 +9848,12 @@ def main():
                 # 2026-12-15 13:23/13:25实测: 先remove落盘再返房, 进程死在返房途中
                 # 陈三废13:24:52与植然iPad13:27:01两轮从队列消失再也回不来。
                 # 返房完成前保留队列条目(崩溃重启load_queue能读回重返), 完成后才删。
-                _return_ok = True; _ret = None
+                _return_ok = True; _ret = None; _chan_err = False
                 try:
                     _ret = return_to(q); _return_ok = _ret not in ("retain", "defer_prize")
                 except Exception as e:
                     _return_ok = False
+                    _chan_err = any(k in str(e) for k in ("502", "Bad Gateway", "URLError", "urlopen error", "Connection refused", "timed out"))
                     alog(q["room"], "执行异常", f"{e}\n{traceback.format_exc()[-500:]}")
                     # return_to 的 finally 已按原认领处理，禁止再用 q.draw 猜键。
                 finally:
@@ -9858,6 +9866,12 @@ def main():
                         # 20秒后重试, 对方释放/失败后可合法接管; 期间先巡别的房
                         q["_claim_retry_at"] = time.time() + 20
                         alog(q["room"], "协同", "认领被拒保留队列条目, 20秒后重试接管, 先巡别的房")
+                    elif _chan_err and q["draw"] - time.time() > 45:
+                        # 通道502/断连不吃返房重试次数、不删队列(2026-12-30
+                        # 01:00陈伯:身份保留已用1次重试,随后502异常把队列删掉,
+                        # 通道恢复时轮次已没)。10秒后再返,直到临开奖才放弃。
+                        q["_claim_retry_at"] = time.time() + 10
+                        alog(q["room"], "返房", "通道异常保留队列条目,10秒后重返,不记错过")
                     elif queue_return_done(q, time.time(), _return_ok):
                         if q in queue:
                             queue.remove(q)
