@@ -51,6 +51,7 @@ class PatrolEntry:
     draw: float = 0.0             # 看清轮次开奖epoch(平板门有效期)
     host: str = ""                # 经证明主播身份(平板门去重)
     prize_seen_at: float = 0.0
+    attempts: int = 0
 
     def to_dict(self):
         return dict(self.__dict__)
@@ -153,7 +154,13 @@ class PatrolChecklist:
         if not str(reason or "").strip():
             raise ValueError("6.1: 漏点必须记原因")
         e = self._entry(room)
+        e.attempts = int(getattr(e, "attempts", 0) or 0) + 1
         e.state, e.reason, e.updated_at = MISSED, reason, now
+        if e.attempts > 2:
+            e.reason = reason + "|missed_final"
+            e.next_retry_at = 0.0
+            e.cooldown_until = 0.0
+            return e
         e.next_retry_at = now + float(retry_after_s)
         e.cooldown_until = e.next_retry_at
         return e
@@ -311,6 +318,9 @@ class PatrolChecklist:
         # 继续, complete必须False(应看1已看0漏点1不得报完成)。
         c["all_seen"] = c["should"] > 0 and c["seen"] == c["should"]
         c["complete"] = c["all_seen"]
+        _retryable = [e for e in self.entries if e.state == MISSED and "missed_final" not in (e.reason or "")]
+        c["missed_final"] = c["missed"] - len(_retryable)
+        c["round_done"] = (c["should"] == 0) or (c["pending"] == 0 and not _retryable)
         c["temporarily_unable"] = not c["complete"]
         c["missed_reasons"] = {e.room: {"reason": e.reason,
                                         "next_retry_at": e.next_retry_at}
