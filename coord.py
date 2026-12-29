@@ -11,24 +11,77 @@
 6 查房去重: 对方120秒内刚查过的房我跳过(重点三人除外由调用方决定)。
 7 刷视频错开: 对方10分钟内到期/正在刷, 我延后15分钟(逾期>20分钟不延)。
 """
-import json, os, re, time
+import json, os, re, sys, time
 import uuid
 
 SHARED_DIR = r"C:\fudai-shared"
 STATE_PATH = os.path.join(SHARED_DIR, "state.json")
 LOCK_PATH = os.path.join(SHARED_DIR, "state.lock")
 PEER_OFFLINE_S = 180
+HERE = os.path.dirname(os.path.abspath(__file__))
 
-def _lock():
+# --- batch开关: 与runner同名同读法 ---
+# runner load_config: 默认batchN_enabled=False, 同目录config.json覆盖, CFG.get现读。
+# coord被runner import, 每次调用现读同一config.json, 热切换即回滚; 读失败=关=旧行为。
+# batch4=身份三态/精确匹配, batch5=调度排序/共享eligible+peer_claimed,
+# batch6=巡房认领看清共享字段+去重120秒。
+_MODS = {}
+def _raw_config():
+    try:
+        with open(os.path.join(HERE, "config.json"), encoding="utf-8-sig") as f:
+            cfg = json.load(f)
+        return cfg if isinstance(cfg, dict) else {}
+    except Exception:
+        return {}
+
+def _batch_enabled(n):
+    # Strict boolean only; "false" string is never truthy-on.
+    return _raw_config().get("batch%d_enabled" % n, False) is True
+
+def process_status(state_dir=None):
+    """Batch0进程回报(coord被runner import, 无独立启动点): 实际路径/
+    摘要/启动时间/有效开关; 给state_dir则原子写process-status-coord.json。"""
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    from config_check import process_status as _ps, write_process_status
+    files = [os.path.abspath(__file__), "config_check.py"]
+    if state_dir:
+        return write_process_status(state_dir, "coord", files,
+                                    raw_config=_raw_config())
+    return _ps("coord", files, raw_config=_raw_config())
+
+def _module(name, batch):
+    """开关开且模块在同目录才返回; 关/缺失/导入失败=None, 调用方走旧行为。"""
+    if not _batch_enabled(batch):
+        return None
+    if name not in _MODS:
+        try:
+            if HERE not in sys.path:
+                sys.path.insert(0, HERE)
+            _MODS[name] = __import__(name)
+        except Exception as exc:
+            raise RuntimeError("enabled module unavailable: " + name) from exc
+    return _MODS[name]
+
+def _dedup_within(within):
+    """6.3: batch6开去重固定120秒(patrol.DEDUP_WITHIN_S), runner传300也压回120;
+    关尊重调用方within(旧行为)。"""
+    patrol = _module("patrol", 6)
+    if patrol is not None:
+        return patrol.DEDUP_WITHIN_S
+    return within
+
+def _lock(wait=True):
     os.makedirs(SHARED_DIR, exist_ok=True)
     f = open(LOCK_PATH, "a+")
     try:
         import msvcrt
-        for _ in range(50):
+        for _ in range(50 if wait else 1):
             try:
                 msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1); return f
             except OSError:
-                time.sleep(0.1)
+                if wait:
+                    time.sleep(0.1)
         f.close(); return None  # 锁超时明确失败, 不许无锁继续写(2026-12-17四家P0-2)
     except ImportError:
         return f  # 非Windows单测环境无msvcrt, 单进程测试可用
@@ -64,25 +117,165 @@ def _write_state(st):
         json.dump(st, fh, ensure_ascii=False)
     os.replace(tmp, STATE_PATH)
 
-def publish(device_id, queue, guard, recent_checks, browse_due_at, doing="", nobag=None, prize_skips=None):
-    f = _lock()
+def _merge_patrol_checks(existing, recent_checks, patrol_checks, device_id, now):
+    """6.1共享字段: patrol_checks={房名:{claimed_at,seen_clear_at,deferred_at,
+    expired,expired_at,result,device}}认领/看清/暂缓/失效分开记时。
+    recent_checks(旧字段, 查房认领时刻)只映射为claimed_at, 不冒充看清;
+    已有看清/暂缓记录不被后续普通publish冲掉; 1小时外旧记录清理。"""
+    out = {}
+    for room, rec in (existing or {}).items():
+        if isinstance(rec, dict) and max(
+                rec.get("claimed_at") or 0, rec.get("seen_clear_at") or 0,
+                rec.get("deferred_at") or 0) > now - 3600:
+            out[room] = dict(rec)
+    for room, ts in (recent_checks or {}).items():
+        rec = out.setdefault(room, {"device": device_id})
+        if ts and ts > (rec.get("claimed_at") or 0) and \
+                ts > (rec.get("seen_clear_at") or 0):
+            rec["claimed_at"] = ts
+            rec["expired"] = False
+    for room, rec in (patrol_checks or {}).items():
+        if not isinstance(rec, dict):
+            continue
+        cur = out.setdefault(room, {"device": device_id})
+        for k in ("claimed_at", "seen_clear_at", "deferred_at",
+                  "expired", "expired_at", "result", "device"):
+            if rec.get(k) is not None:
+                cur[k] = rec[k]
+        cur.setdefault("device", device_id)
+    return out
+
+def publish(device_id, queue, guard, recent_checks, browse_due_at, doing="", nobag=None, prize_skips=None, patrol_checks=None, now=None):
+    now = time.time() if now is None else now
+    # Entry status is advisory. Never spend a tap slot waiting to publish it.
+    f = _lock(wait=False) if doing == "进房" and _batch_enabled(4) else _lock()
     if f is None:
         return False
     try:
         st = read_state()
-        claims = [c for c in (st.get(device_id) or {}).get("claims", [])
-                  if c.get("protected") or c.get("draw", 0) > time.time() - 600]
-        st[device_id] = {"ts": time.time(), "queue": list(queue or []),
-                         "guard": guard, "recent_checks": dict(recent_checks or {}),
-                         "browse_due_at": browse_due_at, "doing": doing,
-                         "claims": claims,
-                         "nobag": {k: v for k, v in (nobag or {}).items() if v > time.time()},
-                         "prize_skips": {k: v for k, v in (prize_skips or {}).items() if v > time.time()}}
+        mine = st.get(device_id) or {}
+        claims = [c for c in mine.get("claims", [])
+                  if c.get("protected") or c.get("draw", 0) > now - 600]
+        queue_out = list(queue or [])
+        if _module("schedule", 5) is not None:
+            # 5批共享字段: 队列条目带eligible三态(未知=None不当未关注)+peer_claimed,
+            # 供对方known_rounds组装; peer_claimed按当前共享状态对方认领/守房算。
+            _pid, peer = peer_of(st, device_id)
+            annotated = []
+            for q in queue_out:
+                q = dict(q)
+                if "eligible" not in q:
+                    q["eligible"] = q.get("followed_known")
+                q["peer_claimed"] = bool(peer and peer_claimed(
+                    lambda r: r, q.get("room"), q.get("draw"), peer, now))
+                annotated.append(q)
+            queue_out = annotated
+        entry = {"ts": now, "queue": queue_out,
+                 "guard": guard, "recent_checks": dict(recent_checks or {}),
+                 "browse_due_at": browse_due_at, "doing": doing,
+                 "claims": claims,
+                 "nobag": {k: v for k, v in (nobag or {}).items() if v > now},
+                 "prize_skips": {k: v for k, v in (prize_skips or {}).items() if v > now}}
+        if _module("patrol", 6) is not None:
+            entry["patrol_checks"] = _merge_patrol_checks(
+                mine.get("patrol_checks"), recent_checks, patrol_checks,
+                device_id, now)
+        elif mine.get("patrol_checks"):
+            entry["patrol_checks"] = mine["patrol_checks"]
+        st[device_id] = entry
         _write_state(st); return True
     except Exception:
         return False
     finally:
         _unlock(f)
+
+def _update_patrol_check(device_id, room_key, room, fields, now=None):
+    """batch6开: 原子更新本台patrol_checks一间房(认领/看清/暂缓/失效分开)。
+    关: 不写新字段返回False(旧行为只靠publish recent_checks)。"""
+    if _module("patrol", 6) is None:
+        return False
+    now = time.time() if now is None else now
+    f = _lock()
+    if f is None:
+        return False
+    try:
+        st = read_state()
+        me = st.setdefault(device_id, {})
+        checks = me.setdefault("patrol_checks", {})
+        rec = checks.setdefault(room, {"device": device_id})
+        rec.update(fields)
+        rec["device"] = device_id
+        if fields.get("seen_clear_at"):
+            recent = me.setdefault("recent_checks", {})
+            recent[room] = fields["seen_clear_at"]
+        me["ts"] = now
+        _write_state(st)
+        return True
+    except Exception:
+        return False
+    finally:
+        _unlock(f)
+
+def mark_patrol_claimed(device_id, room_key, room, now=None):
+    now = time.time() if now is None else now
+    return _update_patrol_check(device_id, room_key, room,
+                                {"claimed_at": now, "expired": False}, now)
+
+def mark_patrol_seen_clear(device_id, room_key, room, result="", now=None):
+    """对方看清并共享才算本台已看(6.1): seen_clear_at与认领时间分开。"""
+    now = time.time() if now is None else now
+    return _update_patrol_check(
+        device_id, room_key, room,
+        {"seen_clear_at": now, "result": result, "expired": False}, now)
+
+def mark_patrol_deferred(device_id, room_key, room, result="", now=None):
+    """暂缓不算已看、不挡对方(6.1/6.3)。"""
+    now = time.time() if now is None else now
+    return _update_patrol_check(
+        device_id, room_key, room,
+        {"deferred_at": now, "result": result}, now)
+
+def expire_patrol_claim(device_id, room_key, room, now=None):
+    """认领失效: 对方回待看, 不算已看。"""
+    now = time.time() if now is None else now
+    return _update_patrol_check(
+        device_id, room_key, room,
+        {"expired": True, "expired_at": now}, now)
+
+def peer_patrol_state(room_key, room, peer, now):
+    """对方一间房的巡房共享状态, 供runner PatrolChecklist.apply_peer:
+    {kind: claimed/seen_clear/deferred/expired/None, claimed_at, seen_clear_at,
+     deferred_at, result, claim_expires_at}。无patrol_checks时recent_checks按认领。"""
+    base = {"kind": None, "claimed_at": 0, "seen_clear_at": 0,
+            "deferred_at": 0, "result": "", "claim_expires_at": 0}
+    if not peer:
+        return base
+    rec = None
+    for name, r in (peer.get("patrol_checks") or {}).items():
+        if room_key(name) == room_key(room) and isinstance(r, dict):
+            rec = r; break
+    if rec is None:
+        for name, ts in (peer.get("recent_checks") or {}).items():
+            if room_key(name) == room_key(room):
+                rec = {"claimed_at": ts}; break
+    if not rec:
+        return base
+    claimed = rec.get("claimed_at") or 0
+    seen = rec.get("seen_clear_at") or 0
+    deferred = rec.get("deferred_at") or 0
+    out = dict(base, claimed_at=claimed, seen_clear_at=seen,
+               deferred_at=deferred, result=rec.get("result") or "",
+               claim_expires_at=claimed + 120 if claimed else 0)
+    if seen and seen >= claimed and seen >= deferred:
+        # 120秒有效期按看清时刻: 过期看清不算已看, 重回待看
+        out["kind"] = "seen_clear" if now - seen < 120 else "stale_seen_clear"
+    elif rec.get("expired"):
+        out["kind"] = "expired"
+    elif deferred and deferred > claimed:
+        out["kind"] = "deferred"
+    elif claimed:
+        out["kind"] = "expired" if now >= claimed + 120 else "claimed"
+    return out
 
 def peer_of(state, device_id):
     for k in ("huawei", "xiaomi"):
@@ -125,7 +318,14 @@ def decide(room_key, room, prize, draw, my_queue, peer, now, can_join=None, doub
     if not peer_alive(peer, now):
         return "join", "对方离线/无状态, 独立参加", None
     guard = peer.get("guard") or {}
-    peer_queue = [q for q in peer.get("queue", []) if q.get("draw", 0) > now + 20]
+    _sched = _module("schedule", 5)
+    if _sched is not None:
+        # 统一取有效队列+认领+守房轮(对方只剩认领/守房不漏),
+        # 按本账号资格过滤在调用方can_join/eligible三态完成。
+        peer_queue = _sched.unified_known_rounds(
+            peer.get("queue", []), peer.get("claims", []), guard, now)
+    else:
+        peer_queue = [q for q in peer.get("queue", []) if q.get("draw", 0) > now + 20]
     # 接手对方未认领轮按本机门槛: 不到门槛不让位/不改道去赶(用户2026-12-21)
     _takeable = [q for q in peer_queue if q.get("draw", 0) - now >= takeover_min_s(my_device)]
     # 3 跨台撞时间让位(Codex四轮: 对方已守/已认领的不同轮是对方在处理,
@@ -134,6 +334,11 @@ def decide(room_key, room, prize, draw, my_queue, peer, now, can_join=None, doub
     # 轮同样不挡。只剩对方队列里未认领且本机能接的iPhone轮才让位去接)
     if not user_round and _prio(prize) >= 1:
         for q in _takeable:
+            _both = (_sched is not None and _sched.both_feasible(
+                {"draw": min(draw, q.get("draw", 0))},
+                {"draw": max(draw, q.get("draw", 0))}))
+            if _both:
+                continue  # 都赶得上先早轮, 不按奖品排序让位
             if _prio(q.get("prize")) < _prio(prize) and abs(q.get("draw", 0) - draw) < 180 \
                and not _same_batch(room_key, room, draw, q.get("room"), q.get("draw")) \
                and not peer_claimed(room_key, q.get("room"), q.get("draw"), peer, now) \
@@ -165,11 +370,31 @@ def decide(room_key, room, prize, draw, my_queue, peer, now, can_join=None, doub
             return "redirect_near", f"对方发现更近iPhone/MacBook轮{q.get('room')}早{int(draw-q['draw'])}秒, 两台都去近的, 本轮记队列", q
     return "join", "无协同冲突", None
 
-def shadow_peer_queue(peer, now):
-    """对方队列只读影子(2026-12-17四家P0-1): 看得见不进可执行队列。"""
+def shadow_peer_queue(peer, now, followed_rooms=None, room_key=None):
+    """对方队列只读影子(2026-12-17四家P0-1): 看得见不进可执行队列。
+    batch5开: 条目带eligible三态(传followed_rooms按本账号算, 否则沿用条目
+    eligible/followed_known, 都没有=None未知不当未关注)+peer_claimed(对方已认领
+    仍挡红米让位, 不剔除)。"""
     if not peer:
         return []
-    return [dict(q, shadow=True) for q in peer.get("queue", []) if q.get("draw", 0) > now + 20]
+    _sched = _module("schedule", 5)
+    if _sched is not None:
+        # 有效队列+认领+守房统一供给, 不再过滤剩余20秒内/只剩认领
+        out = [dict(q, shadow=True) for q in _sched.unified_known_rounds(
+            peer.get("queue", []), peer.get("claims", []),
+            peer.get("guard"), now, room_key_fn=room_key)]
+    else:
+        out = [dict(q, shadow=True) for q in peer.get("queue", []) if q.get("draw", 0) > now + 20]
+    if _sched is not None:
+        rk = room_key or (lambda r: r)
+        for q in out:
+            if followed_rooms is not None:
+                q["eligible"] = followed_known(rk, q.get("room"), followed_rooms)
+            elif "eligible" not in q:
+                q["eligible"] = q.get("followed_known")
+            q["peer_claimed"] = bool(q.get("peer_claimed") or peer_claimed(
+                rk, q.get("room"), q.get("draw"), peer, now))
+    return out
 
 def import_peer_queue(room_key, my_queue, peer, now, takeover=False, seen=None, followed_rooms=None, device_id=None):
     """仅离线接管才把对方队列变可执行; 在线共享只进影子, 不复制执行权。"""
@@ -185,9 +410,15 @@ def import_peer_queue(room_key, my_queue, peer, now, takeover=False, seen=None, 
         if any(room_key(m.get("room", "")) == room_key(q.get("room", ""))
                and abs(m.get("draw", 0) - q["draw"]) < 90 for m in my_queue):
             continue
-        out.append({"room": q.get("room"), "prize": q.get("prize"), "draw": q["draw"],
-                    "found_at": q.get("found_at"), "shared_from": "peer_takeover" if takeover else "peer",
-                    "followed_known": followed_known(room_key, q.get("room"), followed_rooms)})
+        fk = followed_known(room_key, q.get("room"), followed_rooms)
+        entry = {"room": q.get("room"), "prize": q.get("prize"), "draw": q["draw"],
+                 "found_at": q.get("found_at"), "shared_from": "peer_takeover" if takeover else "peer",
+                 "followed_known": fk}
+        if _module("schedule", 5) is not None:
+            entry["eligible"] = fk
+            entry["peer_claimed"] = bool(peer_claimed(
+                room_key, q.get("room"), q["draw"], peer, now))
+        out.append(entry)
         if seen is not None:
             seen.add(batch)
     return out
@@ -195,6 +426,39 @@ def import_peer_queue(room_key, my_queue, peer, now, takeover=False, seen=None, 
 def peer_recently_checked(room_key, room, peer, now, within=120):
     # 对方离线/归还后仍用查房时间戳去重(2026-12-19双台共享审计), 时间戳有within过期
     if not peer:
+        return False
+    patrol = _module("patrol", 6)
+    if patrol is not None:
+        # 6.3: 去重固定120秒(runner传300也压回120), 认领/看清分开算龄,
+        # 暂缓不挡, 认领失效不挡。用patrol.PeerDedup统一判定。
+        within = patrol.DEDUP_WITHIN_S
+        checks = peer.get("patrol_checks") or {}
+        dedup = patrol.PeerDedup(within_s=within)
+        matched = False
+        for name, rec in checks.items():
+            if room_key(name) != room_key(room) or not isinstance(rec, dict):
+                continue
+            matched = True
+            key = room_key(room)
+            if rec.get("claimed_at"):
+                dedup.claim(key, "peer", rec["claimed_at"])
+            if rec.get("seen_clear_at"):
+                dedup.mark_seen_clear(key, "peer", rec["seen_clear_at"],
+                                      rec.get("result") or "")
+            if rec.get("deferred_at"):
+                dedup.mark_deferred(key, "peer", rec["deferred_at"])
+            if rec.get("expired"):
+                dedup.expire_claim(key)
+        if matched:
+            # 认领后暂缓=对方已让出, 不挡(暂缓时刻晚于认领且未看清)
+            st = peer_patrol_state(room_key, room, peer, now)
+            if st["kind"] in ("deferred", "expired"):
+                return False
+            return dedup.peer_blocks(room_key(room), "self", now)
+        # 无新字段的旧对方: recent_checks按认领时刻, 同样只挡120秒
+        for name, ts in (peer.get("recent_checks") or {}).items():
+            if room_key(name) == room_key(room) and now - ts < within:
+                return True
         return False
     for name, ts in (peer.get("recent_checks") or {}).items():
         if room_key(name) == room_key(room) and now - ts < within:
@@ -244,9 +508,21 @@ def strict_room_key(name):
     return k
 def _core_suffix_ok(suffix):
     return bool(suffix) and "同款" not in suffix and "旗舰" not in suffix and not suffix.endswith("店")
+def _exact_name(name):
+    """4.2精确名: 只去首尾空白; 用户确认的精确别名全称归一到规范名
+    (别名表是精确映射, 不是名称简化/子串匹配)。"""
+    n = str(name or "").strip()
+    return _FOLLOW_ALIAS.get(n, n)
+def _exact_match(a, b):
+    ea, eb = _exact_name(a), _exact_name(b)
+    return bool(ea) and ea == eb
 def core_match(candidate, target):
     """核心名变体匹配: 一方是另一方核心名+变体后缀(刘媛媛海参/贾乃亮早)即同房;
-    同款/旗舰/店类仿冒后缀不匹配(国岳同款店)。关注/重点/双守/返房找房共用。"""
+    同款/旗舰/店类仿冒后缀不匹配(国岳同款店)。关注/重点/双守/返房找房共用。
+    batch4开: 名称不简化, 改精确相等(+精确别名表), 变体后缀/截断不再算同房;
+    列表标题别名只用于找卡(runner list_alias), 不授权身份。"""
+    if _batch_enabled(4):
+        return _exact_match(candidate, target)
     ck, tk = strict_room_key(candidate), strict_room_key(target)
     if not ck or not tk:
         return False
@@ -265,7 +541,14 @@ def core_match(candidate, target):
 def followed_known(room_key, room, followed_rooms):
     """本账号是否已知关注该主播。followed_rooms为空=名单未知, fail-closed
     返回False不放行(Codex四轮: 空名单曾当不限制); 非空按严格键精确匹配
-    (截断名: 读到的名字是关注全称的前缀且>=4字才放行)。"""
+    (截断名: 读到的名字是关注全称的前缀且>=4字才放行)。
+    batch4开三态: 名单空/缺失=None资格未知(不当未关注, 调用方hold不继续,
+    也不当已关注放行); 非空名单精确命中=True, 精确不命中=False明确未关注
+    (含仿冒后缀/变体后缀/截断名, 不简化)。"""
+    if _batch_enabled(4):
+        if not followed_rooms:
+            return None
+        return any(_exact_match(room, name) for name in followed_rooms)
     if not followed_rooms:
         return False
     rk = strict_room_key(room)
@@ -288,7 +571,10 @@ def followed_known(room_key, room, followed_rooms):
 def same_room_strict(candidate, target):
     """列表实际候选与队列目标是否同房(Codex三轮): 点击前那一行严格匹配,
     国岳同款店排在国岳前也不能点。候选截断(候选是目标前缀>=4字)放行;
-    核心名+变体后缀放行, 同款/旗舰/店仿冒不放行; 别名全称/截断按严格键归一后相等放行。"""
+    核心名+变体后缀放行, 同款/旗舰/店仿冒不放行; 别名全称/截断按严格键归一后相等放行。
+    batch4开: 精确相等(+精确别名表)才算同房, 标题别名由runner存list_alias另行完整相等找卡。"""
+    if _batch_enabled(4):
+        return _exact_match(candidate, target)
     if core_match(candidate, target):
         return True
     ck, tk = strict_room_key(candidate), strict_room_key(target)
@@ -306,8 +592,11 @@ def publish_claim(device_id, room, draw, now=None):
 
 def try_scan_claim(device_id, room_key, room, within, now=None, bypass_peer_guard=False):
     """扫描认领按房原子认领(P0-3/P0-4): within秒内同房只许一台查。
-    返回(ok, detail dict含owner/peer_age/within_used/reason)。锁失败明确拒绝。"""
+    返回(ok, detail dict含owner/peer_age/within_used/reason)。锁失败明确拒绝。
+    batch6开: within固定120秒(runner传300压回120), 对方认领/看清共享字段
+    同样挡120秒(暂缓/失效不挡), 本台认领同步写patrol_checks.claimed_at。"""
     now = now or time.time(); rk = room_key(room or "")
+    within = _dedup_within(within)
     f = _lock()
     if f is None:
         return False, {"reason": "lock_timeout", "owner": None, "peer_age": None, "within_used": within}
@@ -330,13 +619,24 @@ def try_scan_claim(device_id, room_key, room, within, now=None, bypass_peer_guar
             if guard and room_key(guard.get("room", "")) == rk:
                 return False, {"reason": "peer_guard", "owner": peer_id,
                                "peer_age": round(now - peer.get("ts", now), 1), "within_used": within}
-            for name, ts in (peer.get("recent_checks") or {}).items():
-                if room_key(name) == rk and now - ts < within:
+            if _module("patrol", 6) is not None:
+                if peer_recently_checked(room_key, room, peer, now, within=within):
+                    pst = peer_patrol_state(room_key, room, peer, now)
+                    age = now - max(pst["claimed_at"], pst["seen_clear_at"])
                     return False, {"reason": "peer_recent_check", "owner": peer_id,
-                                   "peer_age": round(now - ts, 1), "within_used": within}
+                                   "peer_age": round(age, 1), "within_used": within}
+            else:
+                for name, ts in (peer.get("recent_checks") or {}).items():
+                    if room_key(name) == rk and now - ts < within:
+                        return False, {"reason": "peer_recent_check", "owner": peer_id,
+                                       "peer_age": round(now - ts, 1), "within_used": within}
         scans[rk] = {"owner": device_id, "room": room, "ts": now, "expires": now + within}
         st["scan_claims"] = scans
         me = st.get(device_id) or {}; me["ts"] = now; st[device_id] = me
+        if _module("patrol", 6) is not None:
+            checks = me.setdefault("patrol_checks", {})
+            rec = checks.setdefault(room, {"device": device_id})
+            rec.update({"claimed_at": now, "expired": False, "device": device_id})
         _write_state(st)
         return True, {"reason": "claimed", "owner": device_id, "peer_age": None, "within_used": within}
     except Exception as e:
@@ -483,8 +783,18 @@ def peer_claimed(room_key, room, draw, peer, now):
 def pick_divided(room_key, qs, peer, now, lead=300, prio=None, double_rooms=()):
     """撞时间分工选轮: 到返房时间的轮里, 对方已认领/已守的同批次让给对方,
     我选差<180秒的未认领轮; 返房路径双守仅点名/贾乃亮, 已进房decide没别的轮双守。未关注的共享轮
-    (followed_known=False)不选(列表找不到, 2026-12-17孙铱/宜婴实测)。"""
-    prio = prio or (lambda q: _prio(q.get("prize")))
+    (followed_known=False)不选(列表找不到, 2026-12-17孙铱/宜婴实测)。
+    batch5开: 排序改schedule口径(用户提醒最高优先, 撞<180只能选一才按奖品档序,
+    够两轮先开奖早的), 档序用schedule.prize_tier(删主播名提级, prio回调不再用);
+    对方已认领的顶级轮仍挡低档轮出发(认领不解除阻挡), 明确无资格(eligible/
+    followed_known=False)不挡, 资格未知(None)仍挡。"""
+    schedule = _module("schedule", 5)
+    if schedule is not None:
+        def prio(q):
+            tier = schedule.prize_tier(q.get("prize"))
+            return 99 if tier is None else tier
+    else:
+        prio = prio or (lambda q: _prio(q.get("prize")))
     # 只选已到返房时间的轮(Codex二轮: 175秒普通轮 vs 345秒iPhone轮曾选345
     # 再在return_to空等/认领自拦丢轮); 认领被拒的轮20秒内不重选, 先巡别的房
     due = [q for q in qs if q["draw"] - now <= lead
@@ -501,10 +811,16 @@ def pick_divided(room_key, qs, peer, now, lead=300, prio=None, double_rooms=()):
     # 等优先轮到期直接去它; 期间主循环巡别的房, 不房外干等
     # 挡路的优先轮必须本机真能接(Codex四轮): 对方已守/已认领或本机未关注
     # 的iPhone轮不算本机取舍, 不挡本机可参加轮
+    def _eligible(q):
+        return q.get("eligible", q.get("followed_known"))
     due = [q for q in due if q.get("shared_from") == "user" or not any(
         o is not q and prio(o) < prio(q) and abs(o["draw"] - q["draw"]) < 180
-        and o.get("followed_known") is not False
-        and not peer_claimed(room_key, o.get("room"), o["draw"], peer, now)
+        and not (schedule is not None and schedule.both_feasible(
+            {"draw": min(o["draw"], q["draw"])},
+            {"draw": max(o["draw"], q["draw"])}))
+        and _eligible(o) is not False
+        and (schedule is not None or
+             not peer_claimed(room_key, o.get("room"), o["draw"], peer, now))
         and not _same_batch(room_key, q.get("room"), q["draw"], o.get("room"), o["draw"])
         for o in qs)]
     if not due:
@@ -517,6 +833,12 @@ def pick_divided(room_key, qs, peer, now, lead=300, prio=None, double_rooms=()):
             or q.get("shared_from") == "user"]  # 用户点名轮双台可同抽, 不被对方认领挡(2026-12-19)
     if not free:
         return None  # 对方已认领/已守全部到期轮: 不重复返房, 巡未覆盖房, 条目保留待释放接管
+    if schedule is not None:
+        # 用户最高优先; 最早两轮差<180才算只能选一按档序, 否则先开奖早的
+        # 先判都赶得上(pick_next_round内both_feasible), 只能选一才档序
+        picked = schedule.pick_next_round(free, now, only_one=None)
+        if picked is not None:
+            return picked
     return min(free, key=lambda q: (prio(q), q["draw"]))
 
 
@@ -532,3 +854,21 @@ def peer_prize_skip_until(room_key, room, peer, now):
     if not peer:
         return 0
     return float((peer.get("prize_skips") or {}).get(room_key(room or ""), 0) or 0)
+
+
+def acquire_browse(device_id, now):
+    """Separate OS lock held for one browse operation. A crash releases it."""
+    import msvcrt
+    os.makedirs(SHARED_DIR, exist_ok=True)
+    file = open(os.path.join(SHARED_DIR,"browse.lock"),"a+b")
+    try:
+        file.seek(0)
+        msvcrt.locking(file.fileno(),msvcrt.LK_NBLCK,1)
+        _,peer=peer_of(read_state(),device_id)
+        if peer_alive(peer,now) and "刷视频" in str(peer.get("doing","")):
+            file.close()
+            return None
+        return file
+    except (OSError,ValueError,TypeError):
+        file.close()
+        return None

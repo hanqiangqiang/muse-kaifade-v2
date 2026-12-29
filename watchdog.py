@@ -154,6 +154,132 @@ def cfg():
         raise ValueError("CONFIG_LOAD_FAILED")
     return _profile
 
+# --- batch2 (2.1停令双文件/2.2强停两条路径): 开关与runner同名同读法 ---
+# runner load_config: 默认batch2_enabled=False, runner/config.json覆盖, CFG.get现读。
+# watchdog每次调用现读同一config.json, 热切换即回滚; 读失败=关=旧单文件行为。
+_B2_MOD = None
+def _raw_config():
+    try:
+        with open(os.path.join(RUNNER_DIR, "config.json"), encoding="utf-8-sig") as f:
+            cfg = json.load(f)
+        return cfg if isinstance(cfg, dict) else {}
+    except Exception:
+        return {}
+
+def _batch_enabled(n):
+    return _raw_config().get("batch%d_enabled" % n, False) is True
+
+def _stopguard():
+    """batch2开: stopguard; 开而缺件/开关非布尔=记录并阻断(返回哨兵
+    _B2_BLOCKED, 调用方按不拉起/不关处理), 绝不静默旧逻辑。关=None。"""
+    global _B2_MOD
+    raw = _raw_config()
+    if not _batch_enabled(2):
+        if "batch2_enabled" in raw and type(raw.get("batch2_enabled")) is not bool:
+            clog("switch_invalid_no_launch",
+                 "batch2_enabled非布尔=%r, 按阻断处理" % (raw.get("batch2_enabled"),))
+            return _B2_BLOCKED
+        if any(os.path.exists(os.path.join(STATE_DIR, f))
+               for f in ("stop_user.json", "stop_maintenance.json")):
+            return _B2_BLOCKED  # rollback not prepared
+        return None
+    if _B2_MOD is None:
+        try:
+            if RUNNER_DIR not in _sys.path:
+                _sys.path.insert(0, RUNNER_DIR)
+            import stopguard as _m
+            _B2_MOD = _m
+        except Exception as exc:
+            clog("batch2_module_missing_no_launch", str(exc))
+            return _B2_BLOCKED
+    return _B2_MOD
+
+class _BlockedStopguard:
+    """Sentinel: batch2 on but module/switch invalid -> everything
+    blocks (can_launch False, guard protected, never close)."""
+    @staticmethod
+    def evaluate_stop_state(**kw):
+        return {"can_launch": False, "blocking_kind": "user",
+                "user_active": True, "maintenance_active": False,
+                "corrupt": True, "record": True,
+                "reason": "batch2_enabled_module_missing_or_switch_invalid"}
+    @staticmethod
+    def read_stop_files(state_dir):
+        return {"user": None, "maint": None, "legacy": None}
+    @staticmethod
+    def guard_protection(*a, **kw):
+        return {"protected": True, "reason": "batch2_module_missing",
+                "record": True, "screenshot": True}
+    @staticmethod
+    def decide_force_stop(**kw):
+        return {"action": "record_only_no_close", "close_douyin": False,
+                "path": None, "category": kw.get("category"),
+                "unreadable_streak": kw.get("unreadable_streak_before", 0),
+                "reason": "batch2_module_missing_no_close"}
+_B2_BLOCKED = _BlockedStopguard()
+
+def process_status():
+    if RUNNER_DIR not in _sys.path:
+        _sys.path.insert(0, RUNNER_DIR)
+    from config_check import write_process_status
+    return write_process_status(
+        STATE_DIR, "watchdog",
+        [os.path.abspath(__file__), "stopguard.py", "config_check.py",
+         "batch012.py"], raw_config=_raw_config())
+
+def stop_state(now=None):
+    """batch2开: stopguard.evaluate_stop_state统一判断(用户停令优先, 损坏默认不拉起);
+    关: None, 调用方走旧单文件判断。read_stop_files键user/maint/legacy在此映射*_raw。"""
+    mod = _stopguard()
+    if mod is None:
+        return None
+    raw = mod.read_stop_files(STATE_DIR)
+    return mod.evaluate_stop_state(user_raw=raw.get("user"),
+                                   maint_raw=raw.get("maint"),
+                                   legacy_raw=raw.get("legacy"), now=now)
+
+def _guard_snapshot():
+    """守房快照(guards, load_error): possibly_joined + status-now的guard。
+    文件不存在=无守房; 存在但损坏(.bak也坏)=load_error, guard_protection默认保护不关。"""
+    guards = []; load_error = False
+    pj = None; pj_seen = False
+    for name in ("possibly_joined.json", "possibly_joined.json.bak"):
+        path = os.path.join(STATE_DIR, name)
+        if not os.path.exists(path):
+            continue
+        pj_seen = True
+        try:
+            with open(path, encoding="utf-8") as fh:
+                pj = json.load(fh)
+            break
+        except Exception:
+            pj = None
+            load_error = True
+    if pj_seen and (not isinstance(pj, dict) or not pj):
+        load_error = True
+    elif isinstance(pj, dict) and pj:
+        guards.append(pj)
+    try:
+        with open(os.path.join(STATE_DIR, "status-now.json"), encoding="utf-8") as fh:
+            status = json.load(fh)
+        g = status.get("guard") if isinstance(status, dict) else None
+        if not isinstance(status,dict) or (g is not None and not isinstance(g,dict)):
+            load_error = True
+        if isinstance(g, dict) and g:
+            guards.append(g)
+    except FileNotFoundError:
+        pass
+    except Exception:
+        load_error = True
+    return guards, load_error
+
+def _stop_present_for_log(now=None):
+    """日志口径选browse/actions: 有生效停令时runner待命刷视频。batch2开认双文件。"""
+    ev = stop_state(now)
+    if ev is not None:
+        return not ev["can_launch"]
+    return os.path.exists(os.path.join(STATE_DIR, "stop")) and not stop_is_stale(now)
+
 
 def lock_fault():
     lock = read_lock() if DeviceLock else {"_invalid":"device_lock unavailable"}
@@ -301,7 +427,18 @@ def quiet_reconnect(ok_adb, ok_bridge):
 def log_age(name):
     try: return time.time() - os.path.getmtime(os.path.join(LOG_DIR, name))
     except Exception: return 1e9
-def guarding():
+def guarding(now=None):
+    mod = _stopguard()
+    if mod is not None:
+        # 2.2统一最保守: 内存/status/possibly_joined合并后guard_protection
+        # 为准; 开奖已过未满10秒或收尾无证据/损坏缺字段都保护, 旧
+        # "开奖已过不挡"口径在batch2开时删除。
+        guards, load_error = _guard_snapshot()
+        if mod.guard_protection(guards=guards, load_error=load_error,
+                                now=now)["protected"]:
+            return True
+        if guards or load_error:
+            return False
     if _pj_future(): return True
     try:
         s = json.load(open(os.path.join(STATE_DIR, "status-now.json"), encoding="utf-8"))
@@ -321,9 +458,29 @@ def _parse_ts(v):
     except Exception:
         try: return datetime.datetime.fromisoformat(str(v)).timestamp()
         except Exception: return 0
-def stop_info():
+def stop_info(now=None):
     """stop分两类: kind=user用户停令(永不删永不拉回); kind=maintenance或带deadline=维护暂停(到期恢复)。
-    空文件/无法解析=按用户停令处理(安全侧), 不再因刷视频任务禁用判过期删掉。"""
+    空文件/无法解析=按用户停令处理(安全侧), 不再因刷视频任务禁用判过期删掉。
+    batch2开: 共用stopguard.evaluate_stop_state读双文件+旧单文件迁移兼容,
+    返回形状不变{kind,meta,deadline}并附state/can_launch/corrupt; 无生效停令且
+    无过期维护文件时返回None, 过期维护文件返回kind=maintenance供stop_is_stale清理。"""
+    ev = stop_state(now)
+    if ev is not None:
+        if ev["corrupt"]:
+            return {"kind": "user", "meta": {}, "deadline": 0,
+                    "state": ev, "can_launch": False, "corrupt": True}
+        if ev["user_active"]:
+            u = ev["user"]
+            return {"kind": "user", "meta": u.get("meta") or {},
+                    "deadline": u.get("deadline") or 0,
+                    "state": ev, "can_launch": False, "corrupt": False}
+        maint = ev["maintenance"]
+        if maint.get("present"):
+            return {"kind": "maintenance", "meta": maint.get("meta") or {},
+                    "deadline": maint.get("deadline") or 0,
+                    "state": ev, "can_launch": ev["can_launch"],
+                    "corrupt": False}
+        return None
     path = os.path.join(STATE_DIR, "stop")
     if not os.path.exists(path): return None
     meta = {}
@@ -335,12 +492,21 @@ def stop_info():
     if not isinstance(meta, dict): meta = {}
     kind = meta.get("kind")
     if kind not in ("user", "maintenance"):
-        kind = "maintenance" if (meta.get("deadline") or meta.get("task_id")) else "user"
+        # whitelist only: no kind + task_id + deadline = old maintenance;
+        # unknown kind (even with deadline) = user-side block.
+        kind = "maintenance" if (kind is None and meta.get("deadline")
+                                 and meta.get("task_id")) else "user"
     return {"kind": kind, "meta": meta, "deadline": _parse_ts(meta.get("deadline"))}
-def user_stop_active():
-    info = stop_info(); return bool(info and info["kind"] == "user")
+def user_stop_active(now=None):
+    ev = stop_state(now)
+    if ev is not None:
+        return bool(ev["user_active"] or ev["corrupt"])
+    info = stop_info(now); return bool(info and info["kind"] == "user")
 def maintenance_stop_active(now=None):
-    info = stop_info()
+    ev = stop_state(now)
+    if ev is not None:
+        return bool(ev["maintenance_active"])
+    info = stop_info(now)
     return bool(info and info["kind"] == "maintenance" and info["deadline"] > (now or time.time()))
 def task_state_active(now=None):
     """查结果/收尾核对等任务状态(state/task_state.json, maint.py task-start写):
@@ -354,9 +520,13 @@ def task_state_active(now=None):
     if deadline > now and hb and now - hb <= 180:
         return t
     return None
-def hands_off():
-    """用户停令或任务状态在: watchdog不碰手机、不拉起、不修通道。"""
-    return user_stop_active() or maintenance_stop_active() or task_state_active() is not None
+def hands_off(now=None):
+    """用户停令或任务状态在: watchdog不碰手机、不拉起、不修通道。
+    batch2开: evaluate_stop_state can_launch=False(含损坏)即停手。"""
+    ev = stop_state(now)
+    if ev is not None:
+        return not ev["can_launch"] or task_state_active(now) is not None
+    return user_stop_active(now) or maintenance_stop_active(now) or task_state_active(now) is not None
 AUTO_HANDLE_LIMIT = 5
 def _auto_state():
     try: return json.load(open(os.path.join(STATE_DIR, "auto_handle.json"), encoding="utf-8"))
@@ -386,6 +556,57 @@ def auto_success(kind):
         try: _store("auto_handle.json", st)
         except Exception: pass
     _fails[kind] = 0
+def _fault_ledger():
+    if RUNNER_DIR not in _sys.path:
+        _sys.path.insert(0, RUNNER_DIR)
+    import batch012
+    return batch012
+
+def fault_id_for(kind, category=None):
+    mod = _fault_ledger()
+    device = ""
+    try:
+        device = str(cfg().get("device_id") or "")
+    except Exception:
+        pass
+    return mod.make_fault_id(kind, device=device, category=category)
+
+def fault_record(kind, phase, entry_point, category=None, detail=""):
+    """Discovered/decided/result/recovered only -- never counts."""
+    if _stopguard() is None:
+        return None
+    try:
+        led = _fault_ledger().FaultLedger(
+            os.path.join(STATE_DIR, "fault-ledger.json"))
+        return led.record(fault_id_for(kind, category), phase,
+                          entry_point=entry_point, detail=detail)
+    except Exception as exc:
+        clog("fault_ledger_record_failed", str(exc))
+        return None
+
+def fault_try_execute(kind, entry_point, category=None, detail=""):
+    """Count one ACTUAL execution under the shared fault id; 6th
+    consecutive execution across entries is prohibited. Batch2 off:
+    old auto_attempt bucket behaviour is kept by callers."""
+    if _stopguard() is None:
+        return True
+    try:
+        led = _fault_ledger().FaultLedger(
+            os.path.join(STATE_DIR, "fault-ledger.json"))
+        allowed, count = led.try_execute(
+            fault_id_for(kind, category), entry_point=entry_point,
+            detail=detail)
+        if not allowed:
+            clog("fault_limit_blocked",
+                 "%s count=%s entry=%s" % (kind, count, entry_point))
+            alert(kind + "_fault_limit", 4, iso(), [entry_point],
+                  "同一故障实际执行已满5次, 第6次禁止, 等恢复/人工",
+                  escalate=True)
+        return allowed
+    except Exception as exc:
+        clog("fault_ledger_execute_failed_no_action", str(exc))
+        return False
+
 def ocr_page():
     d = req("/ocr"); lines = d.get("lines", [])
     return d, lines, " ".join(l["text"] for l in lines)
@@ -407,8 +628,21 @@ def browse_task_disabled():
         return False
 def stop_is_stale(now=None):
     """只有维护类stop到期才算过期可清。用户停令永不过期、永不删(2026-12-21用户)。
-    旧判定(刷视频任务禁用=stop过期删stop拉回)已删: 2026-12-21 11:54/14:18两次删掉停令实证。"""
-    info = stop_info()
+    旧判定(刷视频任务禁用=stop过期删stop拉回)已删: 2026-12-21 11:54/14:18两次删掉停令实证。
+    batch2开: 维护文件存在但已不生效(到期)且无用户停令/损坏才算过期可清双文件维护侧。"""
+    ev = stop_state(now)
+    if ev is not None:
+        if ev["corrupt"] or ev["user_active"] or ev["maintenance_active"]:
+            return False
+        if not ev["maintenance"].get("present"):
+            return False
+        try:
+            if DeviceLock is not None and maintenance_lock_active(read_lock()):
+                return False
+        except Exception:
+            pass
+        return True
+    info = stop_info(now)
     if not info or info["kind"] != "maintenance":
         return False
     try:
@@ -451,7 +685,7 @@ def maybe_restore_original():
         lk = None
     if lk and pid_alive and pid_alive(lk.get("pid"), lk.get("started_at")):
         return
-    stop_present = os.path.exists(os.path.join(STATE_DIR, "stop")) and not stop_is_stale()
+    stop_present = _stop_present_for_log()
     ok, reason, adb_ok = display_profile.gate_check(cfg()["device"])
     if ok and not stop_present:
         return
@@ -474,24 +708,59 @@ def maybe_restore_original():
         return done
     _with_maintenance_lock(_restore)
 
-def resume_task(actions):
-    """返回True=已拉起程序; False=用户停令/维护暂停/任务状态/两条标准不满足/整理阶段(不是故障)。"""
-    info = stop_info()
-    if info and info["kind"] == "user":
-        actions.append("user_stop_no_resume"); return False
-    if info and info["kind"] == "maintenance" and not stop_is_stale():
-        actions.append("maintenance_stop_no_resume"); return False
-    if task_state_active() is not None:
+def resume_task(actions, now=None):
+    """返回True=已拉起程序; False=用户停令/维护暂停/任务状态/两条标准不满足/整理阶段(不是故障)。
+    batch2开: evaluate_stop_state统一判断, 损坏不拉起+记录, 过期只清维护双文件/旧维护单文件,
+    永不删stop_user.json。"""
+    ev = stop_state(now)
+    if ev is not None:
+        if ev["corrupt"]:
+            clog("stop_file_corrupt_no_resume", ev["reason"])
+            actions.append("corrupt_stop_no_resume"); return False
+        if ev["user_active"]:
+            actions.append("user_stop_no_resume"); return False
+        if ev["maintenance_active"]:
+            actions.append("maintenance_stop_no_resume"); return False
+    else:
+        info = stop_info(now)
+        if info and info["kind"] == "user":
+            actions.append("user_stop_no_resume"); return False
+        if info and info["kind"] == "maintenance" and not stop_is_stale(now):
+            actions.append("maintenance_stop_no_resume"); return False
+    if task_state_active(now) is not None:
         actions.append("task_state_no_resume"); return False
     if organize_blocks_resume():
         actions.append("organize_window_no_resume"); return False
     if not adb_device_ok():
         actions.append("xiaomi_gate_not_met_no_start")
         return False
-    if stop_is_stale():
-        for name in ("stop", "browse-stop"):
-            try: os.remove(os.path.join(STATE_DIR, name))
-            except OSError: pass
+    if stop_is_stale(now):
+        if ev is not None:
+            # 过期清理共锁+按任务号复核: 判定后新写的维护停令(新任务号)
+            # 或用户停令不会被删; stop_user.json永不清理。
+            mod = _stopguard()
+            task_id = (ev["maintenance"].get("task_id")
+                       if ev.get("maintenance") else None)
+            try:
+                res = mod.locked_stop_update(
+                    STATE_DIR, "maintenance", "clear_expired",
+                    task_id=task_id, now=now)
+            except Exception as exc:
+                clog("expired_stop_clear_failed_no_launch", str(exc))
+                actions.append("expired_stop_clear_failed_no_resume")
+                return False
+            if not res["ok"]:
+                # Not deleted (e.g. missing task_id): launch only if the
+                # re-read evaluation still allows it; file is kept.
+                clog("expired_stop_clear_refused_kept", res["reason"])
+                actions.append("expired_stop_kept_not_cleared")
+            if not res["evaluation"]["can_launch"]:
+                actions.append("stop_still_active_no_resume")
+                return False
+        else:
+            for name in ("stop", "browse-stop"):
+                try: os.remove(os.path.join(STATE_DIR, name))
+                except OSError: pass
         actions.append("maintenance_stop_expired_cleared")
     r = subprocess.run(["schtasks", "/run", "/tn", cfg().get("runner_task", "FudaiRunner")], capture_output=True, timeout=20)
     actions.append("resume FudaiRunner")
@@ -533,22 +802,234 @@ def handle_payment(found, lines, text):
     alert("payment_page", 1, found, actions, f"page_after={page} recovered={ok}",
           escalate=note_result("payment_page", ok))
     return ok
-def handle_stuck(found, text):
-    if not auto_attempt("page_stuck"): return False
-    actions = ["back key"]; req_safe("/key", {"code": 4}); time.sleep(2)
-    try: page = classify(ocr_page()[2])
-    except Exception: page = "unknown"
-    if page not in ("feed", "live"):
-        actions.append("force-stop+relaunch douyin")
-        adb("shell", "am", "force-stop", PKG); time.sleep(2)
-        adb("shell", "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1", timeout=20)
-        time.sleep(5)
-        page = goto_target(actions)
-    ok = page in ("feed", "live")
-    if ok: auto_success("page_stuck"); resume_task(actions)
-    alert("page_stuck", 2, found, actions, f"page_after={page} recovered={ok}",
+def _stuck_category(text):
+    """watchdog读屏文本 -> stopguard页面类别。认不出类别返回None(默认不关只记录),
+    空帧才是真读不清; 明确列表/直播间/支付/个人页都读得清不关。"""
+    t = str(text or "")
+    if "关闭应用" in t and ("无响应" in t or "等待" in t):
+        return "popup_unresponsive"
+    if "无响应" in t and "是否将其关闭" in t:
+        return "popup_unresponsive"
+    if "优惠券" in t or "券福利" in t or "领取直播间优惠券" in t:
+        return "popup_coupon"
+    if any(k in t for k in PAY_KEYS):
+        return "payment_page"
+    if "网络异常" in t or "点击重试" in t:
+        return "network_error"
+    if not t.strip():
+        return "empty_frame"
+    if any(k in t for k in ("编辑主页", "编辑资料", "我的关注", "通知消息",
+                            "设置", "隐私设置")):
+        return "wrong_page"
+    page = classify(t)
+    if page == "feed":
+        return "still_on_list"
+    if page == "live":
+        return "entered_live_room"
+    if page == "profile":
+        return "wrong_page"
+    # Non-empty OCR with no recognisable page = picture exists but page
+    # cannot be told apart: true unreadable (path2 candidate).
+    return "unreadable"
+
+def _record_force_stop_decision(dec, executed=False):
+    """结构化强停事件落盘(供failure_rate_check计数, 不再搜日志文字)。"""
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        path = os.path.join(LOG_DIR, f"force-stop-events-{datetime.datetime.now():%Y%m%d}.jsonl")
+        row = {"ts": iso(), "ts_epoch": time.time(), "src": "watchdog",
+               "entry_point": dec.get("entry_point"), "action": dec.get("action"),
+               "close_douyin": bool(dec.get("close_douyin")),
+               "executed": bool(executed),
+               "execution_method": dec.get("execution_method"),
+               "path": dec.get("path"), "category": dec.get("category"),
+               "reason": dec.get("reason")}
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except Exception as e:
+        clog("force_stop_event_write_fail", str(e))
+
+def _unreadable_streak_path():
+    return os.path.join(STATE_DIR, "watchdog_unreadable.json")
+
+def _load_unreadable_streak():
+    try:
+        with open(_unreadable_streak_path(), encoding="utf-8") as fh:
+            return int(json.load(fh).get("streak") or 0)
+    except Exception:
+        return 0
+
+def _save_unreadable_streak(streak):
+    try:
+        _store("watchdog_unreadable.json",
+               {"streak": int(streak), "updated_at": time.time()})
+    except Exception:
+        pass
+
+def _navigate_following_live(actions):
+    """我→关注→直播中 navigation proof after reopen. Feed/live alone
+    is not proof. Returns True only on the following-live list."""
+    steps = [("我", lambda l: l["text"].strip() == "我" and l["y"] > 1300),
+             ("关注", lambda l: l["text"].strip() == "关注" and l["y"] < 700),
+             ("直播中", lambda l: l["text"].startswith("直播")
+              and 250 < l["y"] < 560)]
+    for name, match in steps:
+        try:
+            _d, lines, text = ocr_page()
+        except Exception:
+            return False
+        if "正在直播" in text and name != "我":
+            actions.append("navigate following_live proven")
+            return True
+        hit = [l for l in lines if match(l)]
+        if not hit:
+            actions.append("navigate %s not found" % name)
+            return False
+        req_safe("/tap", {"x": int(hit[0]["x"]), "y": int(hit[0]["y"])})
+        actions.append("navigate tap %s" % name)
+        time.sleep(2)
+    try:
+        _d, _lines, text = ocr_page()
+    except Exception:
+        return False
+    ok = "正在直播" in text
+    actions.append("navigate following_live %s" % ("proven" if ok else "unproven"))
+    return ok
+
+def handle_stuck(found, text, now=None):
+    mod = _stopguard()
+    if mod is None:
+        if not auto_attempt("page_stuck"): return False
+        actions = ["back key"]; req_safe("/key", {"code": 4}); time.sleep(2)
+        try: page = classify(ocr_page()[2])
+        except Exception: page = "unknown"
+        if page not in ("feed", "live"):
+            actions.append("force-stop+relaunch douyin")
+            adb("shell", "am", "force-stop", PKG); time.sleep(2)
+            adb("shell", "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1", timeout=20)
+            time.sleep(5)
+            page = goto_target(actions)
+        ok = page in ("feed", "live")
+        if ok: auto_success("page_stuck"); resume_task(actions)
+        alert("page_stuck", 2, found, actions, f"page_after={page} recovered={ok}",
+              escalate=note_result("page_stuck", ok))
+        return ok
+    # batch2开: 前景优先分类, 不先Back消证据, 不预记决定计数。
+    # 发现/决定只记录; 实际执行时才过共用故障账本计数(第6次禁止)。
+    now = time.time() if now is None else now
+    fault_record("close_douyin", "discovered", "watchdog_stuck",
+                 category=_stuck_category(text), detail=str(text)[:120])
+    guards, load_error = _guard_snapshot()
+    ev = stop_state(now)
+    guard_dec = mod.guard_protection(guards=guards, load_error=load_error, now=now)
+    if guard_dec["protected"] or (ev is not None and not ev["can_launch"]):
+        dec = mod.decide_force_stop(
+            category=_stuck_category(text), entry_point="watchdog_stuck",
+            unreadable_streak_before=_load_unreadable_streak(),
+            guards=guards, guard_load_error=load_error, stop_state=ev, now=now)
+        _record_force_stop_decision(dec, executed=False)
+        fault_record("close_douyin", "decided", "watchdog_stuck",
+                     category=dec.get("path") or dec.get("category"),
+                     detail=dec.get("reason", ""))
+        actions = [f"record_only guard={guard_dec['reason']} "
+                   f"stop_blocking={(ev or {}).get('blocking_kind')} "
+                   f"decision={dec['action']}:{dec['reason']}"]
+        alert("page_stuck", 2, found, actions,
+              "guarding_or_stop_record_only_no_close",
+              escalate=note_result("page_stuck", False))
+        return False
+    # Fresh read WITHOUT Back: foreground popup evidence stays intact.
+    lines2, text2, ocr_failed = [], "", False
+    try:
+        _d2, lines2, text2 = ocr_page()
+    except Exception:
+        ocr_failed = True
+    eff_text = text2 if str(text2).strip() else text
+    category = _stuck_category(eff_text)
+    if ocr_failed and category == "unreadable":
+        category = "network_error"
+    button_xy = None
+    if category == "popup_unresponsive":
+        hit = [l for l in lines2 if str(l.get("text","")).strip()=="关闭应用"]
+        button_xy = False
+        if len(hit)==1 and all(type(hit[0].get(k)) in (int,float) and hit[0][k]>0 for k in ("x","y")):
+            button_xy = (int(hit[0]["x"]), int(hit[0]["y"]))
+    dec = mod.decide_force_stop(
+        category=category, entry_point="watchdog_stuck",
+        unreadable_streak_before=_load_unreadable_streak(),
+        independent_failure=True, guards=guards,
+        guard_load_error=load_error, stop_state=ev, now=now,
+        button_xy=button_xy)
+    _save_unreadable_streak(dec["unreadable_streak"])
+    _record_force_stop_decision(dec, executed=False)
+    fault_record("close_douyin", "decided", "watchdog_stuck",
+                 category=dec.get("path") or dec.get("category"),
+                 detail=dec.get("reason", ""))
+    actions = [f"force_stop_decision action={dec['action']} path={dec['path']} "
+               f"category={dec['category']} reason={dec['reason']}"]
+    if not dec["close_douyin"]:
+        fault_record("close_douyin", "result", "watchdog_stuck",
+                     category=dec.get("category"),
+                     detail="no_close:" + str(dec.get("reason")))
+        ok = dec["action"] in ("go_next_room", "continue",
+                               "continue_waiting")
+        if ok:
+            fault_record("close_douyin", "recovered", "watchdog_stuck",
+                         category=dec.get("category"))
+            resume_task(actions)
+        alert("page_stuck", 2, found, actions,
+              f"no_close category={dec['category']} recovered={ok}",
+              escalate=note_result("page_stuck", ok))
+        return ok
+    # 执行前复核守房+停令; 复核中止不计数(未实际执行)。
+    guards2, load_error2 = _guard_snapshot()
+    ev2 = stop_state(now)
+    if mod.guard_protection(guards=guards2, load_error=load_error2,
+                            now=now)["protected"] or \
+            (ev2 is not None and not ev2["can_launch"]):
+        actions.append("close_aborted_guard_or_stop_recheck_no_count")
+        fault_record("close_douyin", "result", "watchdog_stuck",
+                     category=dec.get("path"), detail="aborted_recheck")
+        alert("page_stuck", 2, found, actions,
+              "close_aborted_on_recheck_no_execution_count",
+              escalate=note_result("page_stuck", False))
+        return False
+    def recheck():
+        rows,err=_guard_snapshot()
+        return (not mod.guard_protection(guards=rows,load_error=err)["protected"]
+                and bool((stop_state(time.time()) or {}).get("can_launch")))
+    def close_action():
+        if dec.get("execution_method")=="tap_close_app":
+            return req_safe("/tap", {"x": int(button_xy[0]), "y": int(button_xy[1])})
+        adb("shell","am","force-stop",PKG)
+        return {"ok":True,"dispatched":True}
+    led=_fault_ledger().FaultLedger(os.path.join(STATE_DIR,"fault-ledger.json"))
+    if not led.run_close(fault_id_for("close_douyin",dec.get("path")),"watchdog_stuck",close_action,recheck):
+        actions.append("fault_limit_6th_execution_prohibited_or_unconfirmed")
+        alert("page_stuck",2,found,actions,"close_blocked_or_unknown",escalate=True)
+        return False
+    actions.append(dec.get("execution_method"))
+    time.sleep(3 if dec.get("execution_method")=="tap_close_app" else 2)
+    guards3, error3 = _guard_snapshot()
+    stops3 = stop_state(time.time())
+    if mod.guard_protection(guards=guards3, load_error=error3)["protected"] or not (stops3 or {}).get("can_launch"):
+        return False
+    adb("shell", "monkey", "-p", PKG, "-c", "android.intent.category.LAUNCHER", "1", timeout=20)
+    time.sleep(5)
+    _record_force_stop_decision(dec, executed=True)
+    ok = _navigate_following_live(actions)
+    fault_record("close_douyin", "result", "watchdog_stuck",
+                 category=dec.get("path"),
+                 detail="reopen_navigate_following_live=%s" % ok)
+    if ok:
+        fault_record("close_douyin", "recovered", "watchdog_stuck",
+                     category=dec.get("path"))
+        resume_task(actions)
+    alert("page_stuck", 2, found, actions,
+          f"reopen_following_live={ok} recovered={ok}",
           escalate=note_result("page_stuck", ok))
     return ok
+
 def handle_log_stale(found, act_age, brw_age):
     if hands_off() or not auto_attempt("log_stale"): return False
     actions = [f"actions_age={int(act_age)}s browse_age={int(brw_age)}s"]
@@ -564,12 +1045,12 @@ def handle_log_stale(found, act_age, brw_age):
         alert("log_stale", 3, found, actions, f"via stuck handler ok={ok}"); return ok
     # normal page but program dead: restart owner, verify log advances
     today = f"{datetime.datetime.now():%Y%m%d}"
-    before = log_age(f"browse-{today}.jsonl") if (os.path.exists(os.path.join(STATE_DIR, "stop")) and not stop_is_stale()) else log_age(f"actions-{today}.jsonl")
+    before = log_age(f"browse-{today}.jsonl") if _stop_present_for_log() else log_age(f"actions-{today}.jsonl")
     resume_task(actions)
     ok = False
     for _ in range(9):
         time.sleep(5)
-        age = log_age(f"actions-{today}.jsonl") if not os.path.exists(os.path.join(STATE_DIR, "stop")) else log_age(f"browse-{today}.jsonl")
+        age = log_age(f"browse-{today}.jsonl") if _stop_present_for_log() else log_age(f"actions-{today}.jsonl")
         if age < before: ok = True; break
     if _outage_active():
         clog("runner_resume_attempt", f"等待业务证据 log_advancing={ok}")
@@ -677,7 +1158,7 @@ def resume_dead_runner(found, act_age, brw_age, wait_cap_s=200):
     actions = [f"actions_age={int(act_age)}s browse_age={int(brw_age)}s",
                "runner_dead_resume_no_maintenance_lock"]
     today = f"{datetime.datetime.now():%Y%m%d}"
-    stop = os.path.exists(os.path.join(STATE_DIR, "stop")) and not stop_is_stale()
+    stop = _stop_present_for_log()
     before = log_age(f"browse-{today}.jsonl") if stop else log_age(f"actions-{today}.jsonl")
     if not auto_attempt("log_stale"):
         return True
@@ -689,7 +1170,7 @@ def resume_dead_runner(found, act_age, brw_age, wait_cap_s=200):
     ok = False
     for _ in range(9):
         time.sleep(5)
-        age = log_age(f"browse-{today}.jsonl") if os.path.exists(os.path.join(STATE_DIR, "stop")) else log_age(f"actions-{today}.jsonl")
+        age = log_age(f"browse-{today}.jsonl") if _stop_present_for_log() else log_age(f"actions-{today}.jsonl")
         if age < before: ok = True; break
     if _outage_active():
         clog("runner_resume_attempt", f"等待业务证据 log_advancing={ok}")
@@ -701,7 +1182,9 @@ _last_rate_check = [0]
 def failure_rate_check(now=None):
     """失败率阈值告警(2026-12-18): 近1小时确认失败率>50%且样本>=6, 或退房强停>=3次,
     记录+告警报人; 降级=核验失败不重复点/状态不明守房(现行), 不自动改参数。
-    日志停>3分钟自动重启验证由page_review act_age>120既有路径负责。"""
+    日志停>3分钟自动重启验证由page_review act_age>120既有路径负责。
+    batch2开: 强停计数改读结构化事件force-stop-events-*.jsonl的close_douyin字段,
+    不再搜结果文字(没有强停/延后强停曾误数); 关走旧文字计数。"""
     now = now or time.time()
     if now - _last_rate_check[0] < 600:
         return None
@@ -709,6 +1192,7 @@ def failure_rate_check(now=None):
     today = f"{datetime.datetime.now():%Y%m%d}"
     path = os.path.join(LOG_DIR, f"actions-{today}.jsonl")
     ok = bad = forcestop = 0
+    batch2 = _stopguard() is not None
     try:
         for line in open(path, encoding="utf-8"):
             try:
@@ -721,9 +1205,27 @@ def failure_rate_check(now=None):
             res = str(r.get("result", ""))
             if r.get("action") == "确认" and "参加成功" in res: ok += 1
             if r.get("action") == "确认" and "未确认" in res: bad += 1
-            if "强停" in res and r.get("action") in ("退房", "通道断恢复"): forcestop += 1
+            if not batch2 and "强停" in res and r.get("action") in ("退房", "通道断恢复"): forcestop += 1
     except Exception:
-        return None
+        if not batch2:
+            return None
+    if batch2:
+        for day_offset in (0, 86400):
+            name = datetime.datetime.fromtimestamp(now - day_offset).strftime(
+                "force-stop-events-%Y%m%d.jsonl")
+            try:
+                for line in open(os.path.join(LOG_DIR, name), encoding="utf-8"):
+                    try:
+                        r = json.loads(line)
+                        ts = float(r.get("ts_epoch") or
+                                   datetime.datetime.fromisoformat(r.get("ts", "")).timestamp())
+                    except Exception:
+                        continue
+                    if now - ts <= 3600 and r.get("close_douyin") is True \
+                            and r.get("executed") is True:
+                        forcestop += 1
+            except Exception:
+                continue
     total = ok + bad
     if (total >= 6 and bad / total > 0.5) or forcestop >= 3:
         alert("failure_rate", 3, iso(), [f"confirm_ok={ok} confirm_bad={bad} forcestop_1h={forcestop}"],
@@ -753,7 +1255,7 @@ def page_review():
     except Exception: pass
     if guard and act_age > 180 and _pj_future() and DeviceLock is not None:
         # 仅重启已死的守房进程，活锁或维护锁由原函数判断，不走页面操作。
-        if not os.path.exists(os.path.join(STATE_DIR, "stop")):
+        if not _stop_present_for_log():
             resume_dead_runner(iso(), act_age, brw_age, wait_cap_s=0)
         return
     if act_age > 120 and brw_age > 120 and not guard:
@@ -915,6 +1417,8 @@ def retry_due(s):
 
 if __name__ == "__main__":
     last = None; fails = 0; heals = 0; last_review = 0
+    try: process_status()
+    except Exception: pass
     clog("watchdog_start", f"pid={os.getpid()} {VERSION} graded L1payment L2stuck L3logstale L4channel L5guard-record review=60s")
     while True:
         if not refresh_profile() or lock_fault():

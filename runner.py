@@ -70,6 +70,10 @@ def load_config():
            "icon_wait_extend_s": 0,
            "organize_start": "03:00", "organize_end": "08:00",
            "gap_start": "15:00", "gap_end": "20:00", "night_gap_start": "01:30", "night_gap_end": "03:00",
+           # batch1 (spec 1.2/1.3): shadow classification + raw events,
+           # record-only, per-device switches, default off = pre-batch1
+           "batch1_shadow_enabled": False, "batch1_events_enabled": False,
+           "batch2_enabled": False, "batch3_enabled": False, "batch4_enabled": False, "batch5_enabled": False, "batch6_enabled": False, "batch7_enabled": False,
            "a_rooms": ["刘媛媛", "遥发服装", "国岳", "潮爸老刘", "马帅归来", "野区灌注上", "Gik",
                        "陈伯", "旭旭宝宝", "陈泽", "四火姐姐", "孙坚", "富牛牛", "董先生",
                        "小小101", "贾乃亮", "巴图", "彩虹夫妇", "郭小胖", "陈三废", "朱瓜瓜",
@@ -172,13 +176,31 @@ def gap_gate(dt=None, cfg=None, guard=None, pj=None, now_epoch=None):
             pass
     return "gap_wait"
 def gap_browse_slot(dt=None, cfg=None):
-    """中间时段每30分钟一个刷视频槽(15:00/15:30/.../19:30), 不在时段返回None。纯函数。"""
+    """中间时段每30分钟一个刷视频槽(15:00/15:30/.../19:30), 不在时段返回None。纯函数。
+    batch7开: 槽只在15:00-20:00下午时段存在, 01:30/02:00/02:30夜窗
+    与20:00整都不刷(brushboard.afternoon_slot); 抽奖时段门in_gap_window
+    本身不变。"""
     dt = dt or now_dt()
+    _b7m = globals().get("batch7_module")
+    _b7 = _b7m() if _b7m is not None else None
+    if _b7 is not None:
+        return _b7.afternoon_slot(dt)
     if not in_gap_window(dt, cfg):
         return None
     return dt.strftime("%Y-%m-%d ") + f"{dt.hour:02d}:{(dt.minute // 30) * 30:02d}"
 def gap_browse_due(state, dt=None, cfg=None, now_epoch=None):
-    """本槽没刷完且不在失败重试等待内才到期; 错过的旧槽不堆积补刷。纯函数。"""
+    """本槽没刷完且不在失败重试等待内才到期; 错过的旧槽不堆积补刷。纯函数。
+    batch7开: 由decide_brush决定(下午只补剩余, 夜窗/整理不刷)。"""
+    _b7m = globals().get("batch7_module")
+    _b7 = _b7m() if _b7m is not None else None
+    if _b7 is not None:
+        _state_fn = globals().get("_brush_state")
+        if _state_fn is None:
+            return False
+        return _b7.decide_brush(
+            dt or now_dt(), _state_fn(),
+            now_epoch if now_epoch is not None else time.time()
+        )["action"] == "brush_afternoon"
     slot = gap_browse_slot(dt, cfg)
     if not slot:
         return False
@@ -247,9 +269,2225 @@ except Exception:
     _THROTTLE = None
     _NEVER_THROTTLE = set()
 
+# --- batch1: shadow classification (1.2) + raw events / three layers
+# (1.3). Record-only: no hook below changes a formal action, performs
+# extra OCR/screenshots, or raises into the formal flow. Switches are
+# read from CFG on every call so config reload rolls back without code
+# change. Modules shadow.py/events.py deploy next to runner.py; if they
+# are absent batch1 silently stays off.
+_B1 = {"shadow": None, "events": None, "log": None, "log_day": None,
+       "tracker": None, "load_failed": False}
+_B1_CTX = {}          # room/expected/round_id for the current step
+_B1_LAST_FRAME = [None]
+
+
+def _b1_on(kind):
+    try:
+        return CFG.get("batch1_%s_enabled" % kind) is True
+    except Exception:
+        return False
+
+
+def _b1_load():
+    if _B1["shadow"] is not None or _B1["load_failed"]:
+        return _B1["shadow"] is not None
+    try:
+        for _p in (RUNNER_DIR, os.path.dirname(os.path.abspath(__file__))):
+            if _p not in sys.path:
+                sys.path.insert(0, _p)
+        import shadow as _shadow_mod
+        import events as _events_mod
+        _B1["shadow"] = _shadow_mod
+        _B1["events"] = _events_mod
+        _B1["tracker"] = _events_mod.ThreeLayerTracker(
+            state_path=os.path.join(STATE_DIR, "batch1-unconfirmed.json"),
+            device=str(CFG.get("device_id") or ""),
+            account=str(CFG.get("account") or CFG.get("device_id") or ""))
+        return True
+    except Exception as exc:
+        _B1["load_failed"] = True
+        try:
+            _alert("BATCH1_MODULE_MISSING", error=str(exc)[:200])
+        except Exception:
+            pass
+        return False
+
+
+def _b1_log():
+    if not _b1_load():
+        return None
+    if _B1["log"] is None or _B1["log_day"] != day():
+        _B1["log_day"] = day()
+        _B1["log"] = _B1["events"].RawEventLog(
+            os.path.join(LOG_DIR, "raw-events-%s.jsonl" % day()))
+    return _B1["log"]
+
+
+def _b1_frame_fields(d):
+    """Frame correlation from an /ocr response; old bridge without
+    frame fields -> save_state unknown, never a crash/invented path."""
+    if _b1_load():
+        return _B1["events"].frame_fields_from_response(d)
+    return {"request_id": None, "frame_id": None, "frame_path": None,
+            "frame_captured_at": None, "frame_save_state": "unknown",
+            "frame_kind": None, "frame_region": None}
+
+
+def _b1_shadow_log():
+    """Shadow-only recording: shadow on + events off still lands an
+    independent shadow record (Codex batch1.2)."""
+    if not _b1_load():
+        return None
+    if _B1.get("shadow_log") is None or _B1.get("shadow_log_day") != day():
+        _B1["shadow_log_day"] = day()
+        _B1["shadow_log"] = _B1["events"].RawEventLog(
+            os.path.join(LOG_DIR, "shadow-events-%s.jsonl" % day()))
+    return _B1["shadow_log"]
+
+def batch1_set_context(room=None, expected=None, round_id=None,
+                       action=None):
+    # Exact assignment: expected/round/action never carry over from a
+    # previous step into a different action.
+    _B1_CTX.clear()
+    _B1_CTX.update(room=room, expected=expected, round_id=round_id,
+                   action=action,
+                   device=str(CFG.get("device_id") or ""),
+                   account=str(CFG.get("account")
+                               or CFG.get("device_id") or ""))
+
+
+def _b1_observe_ocr(d, request_id=None):
+    """Shadow-classify + raw-record one OCR result the formal path
+    already obtained. Fully contained: any failure here is invisible
+    to the formal flow."""
+    try:
+        if not (_b1_on("shadow") or _b1_on("events")) or not _b1_load():
+            return None
+        frame = _b1_frame_fields(d)
+        if request_id and not frame.get("request_id"):
+            frame["request_id"] = request_id
+        _B1_LAST_FRAME[0] = frame
+        rec = None
+        if _b1_on("shadow"):
+            log = _b1_log() if _b1_on("events") else _b1_shadow_log()
+            rec = _B1["shadow"].shadow_observe(
+                d, _B1_CTX.get("room"), enabled=True,
+                record_fn=(lambda r: log.emit(
+                    {"kind": "shadow", **r})) if log else None,
+                expected=_B1_CTX.get("expected"), frame=frame,
+                request_id=frame.get("request_id"),
+                device=_B1_CTX.get("device")
+                or str(CFG.get("device_id") or ""),
+                account=_B1_CTX.get("account")
+                or str(CFG.get("account") or CFG.get("device_id") or ""),
+                round_id=_B1_CTX.get("round_id"),
+                action=_B1_CTX.get("action"),
+                popup_kind=popup_kind, popups=POPUPS,
+                entry_frame_state=_entry_frame_state,
+                is_live_list=is_live_list, is_lock_screen=is_lock_screen,
+                is_login_page=is_login_page,
+                host_state=globals().get("host_state"))
+        if _b1_on("events"):
+            log = _b1_log()
+            if log is not None:
+                log.step(_B1_CTX.get("room"), "ocr",
+                         device=_B1_CTX.get("device"),
+                         account=_B1_CTX.get("account"),
+                         expected=_B1_CTX.get("expected"),
+                         actual=(rec or {}).get("shadow_category"),
+                         frame=frame,
+                         round_id=_B1_CTX.get("round_id"),
+                         ocr_lines=len((d or {}).get("lines") or []))
+        return rec
+    except Exception:
+        return None
+
+
+_B1_LAYER_BY_ACTION = {"进房": "layer1_entry", "查房": "layer1_entry",
+                       "参加": "layer2_join_eligible",
+                       "确认": "layer3_verify"}
+
+
+def _b1_raw_alog(room, action, result, kw):
+    """Unthrottled raw copy of every alog step (1.3); the throttled
+    actions log is unchanged."""
+    try:
+        if not _b1_on("events") or not _b1_load():
+            return
+        log = _b1_log()
+        if log is not None:
+            log.step(room, action,
+                     expected=kw.get("expected"),
+                     actual=str(result)[:500],
+                     layer=_B1_LAYER_BY_ACTION.get(action),
+                     frame=_B1_LAST_FRAME[0],
+                     device=str(CFG.get("device_id") or ""),
+                     account=str(CFG.get("account")
+                                 or CFG.get("device_id") or ""),
+                     round_id=_B1_CTX.get("round_id"), **kw)
+    except Exception:
+        pass
+
+
+def batch1_record(layer_fn, *args, **kw):
+    """Three-layer tracker entry point for hooks; contained, record
+    only, no alarm in this batch."""
+    try:
+        if not _b1_on("events") or not _b1_load():
+            return None
+        kw.setdefault("device", str(CFG.get("device_id") or ""))
+        kw.setdefault("account", str(CFG.get("account")
+                                     or CFG.get("device_id") or ""))
+        if _B1_LAST_FRAME[0]:
+            kw.setdefault("frame", _B1_LAST_FRAME[0])
+        result = getattr(_B1["tracker"], layer_fn)(*args, **kw)
+        if result and result.get("_event"):
+            log = _b1_log()
+            if log is not None:
+                log.emit(result["_event"])
+        return result
+    except Exception:
+        return None
+
+
+_B1_LAST_HOUR = [None]
+_B1_ONLINE_MINUTES = set()
+def batch1_hourly_summary(online_minutes=None, effective_supply=None):
+    if not _b1_on("events") or not _b1_load():
+        return None
+    return _B1["tracker"].hourly(online_minutes=online_minutes,
+                                 effective_supply=effective_supply)
+
+def _b1_maybe_hourly():
+    """On clock-hour rollover, emit previous hour three-layer summary
+    (supply/online unknown unless supplied elsewhere)."""
+    if not _b1_on("events"):
+        return
+    instant = now_dt()
+    hour = instant.strftime("%Y-%m-%dT%H:00")
+    minute = instant.strftime("%Y-%m-%dT%H:%M")
+    if minute not in _B1_ONLINE_MINUTES:
+        _B1_ONLINE_MINUTES.add(minute)
+        log = _b1_log()
+        if log is not None:
+            log.emit(dict(kind="status_minute", minute=minute, device=CFG.get("device_id")))
+    if _B1_LAST_HOUR[0] is None:
+        _B1_LAST_HOUR[0] = hour
+        return
+    if hour == _B1_LAST_HOUR[0]:
+        return
+    prev = _B1_LAST_HOUR[0]
+    _B1_LAST_HOUR[0] = hour
+    log = _b1_log()
+    if log is not None:
+        observed = sum(m[:13]==prev[:13] for m in _B1_ONLINE_MINUTES)
+        rows = batch1_hourly_summary(online_minutes={prev:observed}) or []
+        row = next((r for r in rows if r["hour"]==prev), None)
+        if row is None:
+            row = dict(hour=prev,layer1_denominator=0,layer2_denominator=0,
+                       layer3_denominator=0,dispatched=0,confirmed_device_rounds=0,
+                       confirmed_dedup_rounds=0,unconfirmed_reasons={},
+                       online_minutes=observed,effective_supply="unknown",supply_unknown=True)
+        log.emit({"kind":"hourly_summary","online_basis":"observed_status_minutes",**row})
+        _B1_ONLINE_MINUTES.intersection_update({minute})
+
+# --- batch2-7 loaders + batch2/3 wiring helpers (WIRING-MAP 0.2) ---
+# Loaders moved ahead of alog (they used to sit after the __main__
+# entry, unreachable).  Switch off / import failure -> None -> every
+# call site runs its old code verbatim; switch on -> new module path
+# and the old segment is not executed in that branch.  Import path
+# follows batch1 _b1_load(): RUNNER_DIR and runner.py's own directory
+# go on sys.path first (a bare import silently returned None when the
+# module directory was not on sys.path).
+_BATCH_MODS = {}
+_LAST_REOPEN = [None]        # make_reopen_result of the last force-stop
+_LAST_FORCE_DECISION = [None]
+_COUPON_CLOSE_FAILS = {}     # context -> consecutive coupon close fails
+_LAST_REOPEN_LOGGED = [None]
+_B3_DEP_WARNED = [False]
+_B5_DEP_WARNED = [False]
+
+
+_BATCH_LOAD_WARNED = set()
+def _load_batch_module(cache_key, switch, modname):
+    if CFG.get(switch) is not True:
+        if switch in CFG and type(CFG.get(switch)) is not bool \
+                and switch not in _BATCH_LOAD_WARNED:
+            _BATCH_LOAD_WARNED.add(switch)
+            try:
+                _alert("SWITCH_NOT_BOOLEAN", switch=switch,
+                       value=repr(CFG.get(switch)))
+            except Exception:
+                pass
+        return None
+    mod = _BATCH_MODS.get(cache_key)
+    if mod is None:
+        try:
+            for _p in (RUNNER_DIR, os.path.dirname(os.path.abspath(__file__))):
+                if _p not in sys.path:
+                    sys.path.insert(0, _p)
+            mod = __import__(modname)
+            _BATCH_MODS[cache_key] = mod
+        except Exception as exc:
+            # Enabled but missing: alarm; batch2 gets a blocking
+            # sentinel so dangerous actions stop instead of silently
+            # running old force-stop logic. Other batches return None
+            # (their call sites alarm via config preflight at startup).
+            if switch not in _BATCH_LOAD_WARNED:
+                _BATCH_LOAD_WARNED.add(switch)
+                try:
+                    _alert("BATCH_MODULE_MISSING", switch=switch,
+                           module=modname, error=str(exc)[:200])
+                except Exception:
+                    pass
+            if switch == "batch2_enabled":
+                class _Blocked:
+                    @staticmethod
+                    def evaluate_stop_state(**kw):
+                        return {"can_launch": False,
+                                "blocking_kind": "user",
+                                "user_active": True,
+                                "maintenance_active": False,
+                                "corrupt": True, "record": True,
+                                "reason": "batch2_module_missing"}
+                    @staticmethod
+                    def read_stop_files(state_dir):
+                        return {"user": None, "maint": None,
+                                "legacy": None}
+                    @staticmethod
+                    def guard_protection(*a, **kw):
+                        return {"protected": True,
+                                "reason": "batch2_module_missing",
+                                "record": True, "screenshot": True}
+                    @staticmethod
+                    def decide_force_stop(**kw):
+                        return {"action": "record_only_no_close",
+                                "close_douyin": False, "path": None,
+                                "category": kw.get("category"),
+                                "unreadable_streak":
+                                    kw.get("unreadable_streak_before", 0),
+                                "reason": "batch2_module_missing"}
+                    @staticmethod
+                    def decide_coupon_handling(context, **kw):
+                        return {"action": "record_only_no_close",
+                                "close_douyin": False, "path": None,
+                                "category": "popup_coupon",
+                                "unreadable_streak": 0,
+                                "reason": "batch2_module_missing"}
+                    @staticmethod
+                    def make_reopen_result(success, **kw):
+                        return {"success": False,
+                                "detail": "batch2_module_missing"}
+                    @staticmethod
+                    def guard_recovery_decision(rows, **kw):
+                        return {"action": "stay_unknown",
+                                "protected": True,
+                                "reason": "batch2_module_missing"}
+                return _Blocked()
+            raise RuntimeError("enabled module unavailable: " + modname) from exc
+    return mod
+
+
+def batch2_module():
+    """stopguard.py when batch2_enabled, else None (old behaviour)."""
+    return _load_batch_module("b2", "batch2_enabled", "stopguard")
+
+
+def batch3_module():
+    """payconfirm.py when batch3_enabled, else None.  Batch3 depends
+    on batch2 guard protection (unconfirmed rounds are guarded until
+    draw+10s): batch3 on with batch2 off blocks execution."""
+    if CFG.get("batch3_enabled") is not True:
+        return None
+    if batch2_module() is None:
+        if not _B3_DEP_WARNED[0]:
+            _B3_DEP_WARNED[0] = True
+            try:
+                alog("通道", "开关依赖",
+                     "batch3已开但batch2未开, 未确认守房依赖守房判定, "
+                     "batch3阻止付款")
+            except Exception:
+                pass
+        raise RuntimeError("batch3 requires batch2")
+    return _load_batch_module("b3", "batch3_enabled", "payconfirm")
+
+
+def batch4_module():
+    return _load_batch_module("b4", "batch4_enabled", "entry")
+
+
+def _switch_on_567(name):
+    v = CFG.get(name)
+    return v is True
+
+
+def batch5_module():
+    """schedule.py when batch5_enabled, else None.  Batch5 depends on
+    batch4 identity/eligibility three-state supply (WIRING-MAP 4.2):
+    batch5 on with batch4 off blocks execution."""
+    if CFG.get("batch5_enabled") is not True:
+        return None
+    if batch4_module() is None:
+        if not _B5_DEP_WARNED[0]:
+            _B5_DEP_WARNED[0] = True
+            try:
+                alog("通道", "开关依赖",
+                     "batch5已开但batch4未开, 资格三态依赖第4批身份判定, "
+                     "batch5阻止调度")
+            except Exception:
+                pass
+        raise RuntimeError("batch5 requires batch4")
+    return _load_batch_module("b5", "batch5_enabled", "schedule")
+
+
+def batch6_module():
+    _v6 = CFG.get("batch6_enabled")
+    if _v6 is not True:
+        return None
+    return _load_batch_module("b6", "batch6_enabled", "patrol")
+
+
+def batch7_module():
+    _v7 = CFG.get("batch7_enabled")
+    if _v7 is not True:
+        return None
+    return _load_batch_module("b7", "batch7_enabled", "brushboard")
+
+
+# --- batch6/7 wiring helpers (WIRING-MAP 5.2/6.2, CALIBERS 4) ---
+# Switch off: every helper below is inert and call sites run their old
+# code verbatim.  Switch on: patrol.py/brushboard.py decide, runner
+# still executes tap/key/swipe/ocr/alert/persist with existing funcs.
+_PATROL_CHECKLIST = [None]     # patrol.PatrolChecklist, persisted
+_NON_IPHONE_GATE = [None]      # patrol.NonIPhoneHourGate, persisted
+_PEER_DEDUP = [None]           # patrol.PeerDedup, persisted
+_PATROL_NEEDS_REFRESH = [True]  # next round: refresh once, then begin
+_PATROL_ROUND_SEQ = [0]
+_PATROL_FLIP_BUDGET = [0]      # screens flipped this round (merge all)
+_BRUSH_STATE = [None]          # brushboard.BrushState, persisted
+_BRUSH_LAST_TICK = [None]      # golden drawing-time accrual anchor
+_BRUSH_FAIL_UNTIL = [0.0]      # golden brush failure retry floor
+_BRUSH_NIGHT_LOGGED = [None]   # night no-brush log once per hour
+_AFTER_DRAW_NEXT = [None]      # next-round read inside draw..draw+10
+_SAME_ROOM_NEXT = [False]      # <=180 same-room dedicated join path
+_USER_NOTIFY_SEEN = set()      # reminder notify dedupe (room|draw|kind)
+
+
+def _b6_mod():
+    fn = globals().get("batch6_module")
+    return fn() if fn is not None else None
+
+
+def _b7_mod():
+    fn = globals().get("batch7_module")
+    return fn() if fn is not None else None
+
+
+def _state_path(name):
+    return os.path.join(globals().get("STATE_DIR") or ".", name)
+
+
+def _load_state_json(name):
+    for path in (_state_path(name), _state_path(name) + ".bak"):
+        try:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            continue
+    return None
+
+
+def _patrol_checklist():
+    mod = _b6_mod()
+    if mod is None:
+        return None
+    if _PATROL_CHECKLIST[0] is None:
+        data = _load_state_json("patrol_checklist.json")
+        try:
+            _PATROL_CHECKLIST[0] = mod.PatrolChecklist.from_dict(data) \
+                if isinstance(data, dict) else mod.PatrolChecklist()
+        except Exception:
+            # corrupt checklist: rebuild from an empty round, never
+            # block patrol on a broken state file
+            _PATROL_CHECKLIST[0] = mod.PatrolChecklist()
+        if _PATROL_CHECKLIST[0].entries:
+            _PATROL_NEEDS_REFRESH[0] = False  # resume persisted round
+    return _PATROL_CHECKLIST[0]
+
+
+def _non_iphone_gate():
+    mod = _b6_mod()
+    if mod is None:
+        return None
+    if _NON_IPHONE_GATE[0] is None:
+        data = _load_state_json("non_iphone_gate.json")
+        try:
+            _NON_IPHONE_GATE[0] = mod.NonIPhoneHourGate.from_dict(data) \
+                if isinstance(data, dict) else mod.NonIPhoneHourGate()
+        except Exception:
+            _NON_IPHONE_GATE[0] = mod.NonIPhoneHourGate()
+        # room_state board fields are a second copy of the stop
+        # record: re-import any still-active stop the gate file lost
+        now = time.time()
+        for rk, st in list(globals().get("room_state", {}).items()):
+            if not isinstance(st, dict):
+                continue
+            until = st.get("period_skip_until") or 0
+            if until > now and st.get("non_iphone_category"):
+                _NON_IPHONE_GATE[0].record_stop(
+                    st.get("name") or rk, st["non_iphone_category"],
+                    st.get("non_iphone_prize") or "", now, until=until)
+    return _NON_IPHONE_GATE[0]
+
+
+def _peer_dedup():
+    mod = _b6_mod()
+    if mod is None:
+        return None
+    if _PEER_DEDUP[0] is None:
+        data = _load_state_json("peer_dedup.json")
+        try:
+            _PEER_DEDUP[0] = mod.PeerDedup.from_dict(data) \
+                if isinstance(data, dict) else mod.PeerDedup()
+        except Exception:
+            _PEER_DEDUP[0] = mod.PeerDedup()
+    return _PEER_DEDUP[0]
+
+
+def _save_patrol_state():
+    if _b6_mod() is None:
+        return
+    try:
+        if _PATROL_CHECKLIST[0] is not None:
+            _atomic_json(_state_path("patrol_checklist.json"),
+                         _PATROL_CHECKLIST[0].to_dict())
+        if _NON_IPHONE_GATE[0] is not None:
+            _atomic_json(_state_path("non_iphone_gate.json"),
+                         _NON_IPHONE_GATE[0].to_dict())
+        if _PEER_DEDUP[0] is not None:
+            _atomic_json(_state_path("peer_dedup.json"),
+                         _PEER_DEDUP[0].to_dict())
+    except Exception:
+        pass
+
+
+def _patrol_counts_text(cl):
+    c = cl.counts()
+    return (f"应看{c['should']} 已看{c['seen']} 暂缓{c['deferred']} "
+            f"漏点{c['missed']} 待看{c['pending']} "
+            f"对账{'ok' if c['reconciled'] else 'MISMATCH'}")
+
+
+def _patrol_entry_for(cl, room):
+    """Checklist entry by exact name, else by room_key variant."""
+    e = cl.get(room)
+    if e is not None:
+        return e
+    rk = room_key(room)
+    for entry in cl.entries:
+        if room_key(entry.room) == rk:
+            return entry
+    return None
+
+
+def _patrol_followed_marks(rooms):
+    """[(name, followed)] for checklist intake: only followed rooms
+    enter (6.1); pseudo/short/bottom-marker names never enter."""
+    out = []
+    seen_keys = set()
+    for name, _ax, _ay in rooms or []:
+        if is_pseudo_room(name) or len(name) < 2 or "没有更多" in name:
+            continue
+        rk = room_key(name)
+        if rk in seen_keys:
+            continue
+        seen_keys.add(rk)
+        out.append((name, bool(is_followed(name))))
+    return out
+
+
+def _patrol_begin_round(rooms, now):
+    """Begin a checklist round after the one refresh (6.1).  Rooms
+    already known under a name variant are not duplicated."""
+    cl = _patrol_checklist()
+    _PATROL_ROUND_SEQ[0] += 1
+    round_id = f"patrol-{int(now)}-{_PATROL_ROUND_SEQ[0]}"
+    cl.begin_round(_patrol_followed_marks(rooms), round_id, now,
+                   refresh_done=True)
+    _PATROL_NEEDS_REFRESH[0] = False
+    _PATROL_FLIP_BUDGET[0] = 0
+    _save_patrol_state()
+    alog("列表页", "巡房清单",
+         f"新一轮{round_id} 刷新一次建清单 {_patrol_counts_text(cl)}")
+    return cl
+
+
+def _patrol_merge_screen(rooms, now):
+    """Mid-round list read: merge new live rooms, never refresh or
+    restart the round, never reset known states (6.1)."""
+    cl = _patrol_checklist()
+    known = {room_key(e.room) for e in cl.entries}
+    marks = [(n, f) for n, f in _patrol_followed_marks(rooms)
+             if room_key(n) not in known]
+    added = cl.merge_screen(marks, now)
+    if added:
+        _save_patrol_state()
+    return added
+
+
+def _patrol_apply_peer(now):
+    """Sync peer claim/seen-clear/deferred/expired (kept separate)
+    into the checklist and the 120s PeerDedup (6.1/6.3).  Peer
+    prize skips import into the hour gate (dual-device stop)."""
+    mod = _b6_mod()
+    if mod is None:
+        return
+    cl = _patrol_checklist()
+    dedup = _peer_dedup()
+    peer = COORD_PEER[0] if "COORD_PEER" in globals() else None
+    if not peer:
+        return
+    peer_device = peer.get("device") or "peer"
+    for name, rec in (peer.get("patrol_checks") or {}).items():
+        if not isinstance(rec, dict):
+            continue
+        if rec.get("claimed_at"):
+            dedup.claim(name, peer_device, rec["claimed_at"])
+            if rec.get("expired"):
+                dedup.expire_claim(name)
+        if rec.get("seen_clear_at"):
+            dedup.mark_seen_clear(name, peer_device,
+                                  rec["seen_clear_at"],
+                                  result=rec.get("result") or "")
+        if rec.get("deferred_at"):
+            dedup.mark_deferred(name, peer_device, rec["deferred_at"])
+    for name, ts in (peer.get("recent_checks") or {}).items():
+        if ts and name not in (peer.get("patrol_checks") or {}):
+            dedup.claim(name, peer_device, ts)
+    if COORD is not None and hasattr(COORD, "peer_patrol_state"):
+        for entry in list(cl.entries):
+            if entry.state == mod.SEEN:
+                continue
+            st = COORD.peer_patrol_state(room_key, entry.room, peer, now)
+            kind = st.get("kind")
+            if kind == "claimed" and st["claimed_at"] > entry.peer_claim_at:
+                cl.apply_peer(entry.room, "claimed", st["claimed_at"],
+                              current_now=now)
+            elif kind == "seen_clear" and \
+                    st["seen_clear_at"] > entry.peer_seen_at:
+                _rst = room_state.get(room_key(entry.room), {})
+                cl.apply_peer(entry.room, "seen_clear",
+                              st["seen_clear_at"],
+                              result=st.get("result") or "",
+                              current_now=now,
+                              prize=_rst.get("last_prize_type") or "",
+                              draw=_rst.get("last_draw_at") or 0,
+                              host=entry.room)
+            elif kind == "stale_seen_clear":
+                # 300秒前看清已过期: 不计已看, 认领仅暂缓过期重回待看
+                cl.apply_peer(entry.room, "seen_clear",
+                              st["seen_clear_at"], current_now=now)
+            elif kind == "deferred" and \
+                    st["deferred_at"] > entry.peer_deferred_at:
+                cl.apply_peer(entry.room, "deferred", st["deferred_at"])
+            elif kind == "expired":
+                cl.apply_peer(entry.room, "expired", now)
+    gate = _non_iphone_gate()
+    for rk, until in (peer.get("prize_skips") or {}).items():
+        if until and until > now:
+            # 共享停巡同步: 门记录+共享跳过+下次扫描封顶+看板字段同值
+            gate.record_stop(rk, "peer_non_iphone", "", now, until=until)
+            prize_skip_until[rk] = max(prize_skip_until.get(rk, 0), until)
+            _st = room_state.get(rk)
+            if isinstance(_st, dict):
+                _st["period_skip_until"] = until
+                if (_st.get("next_scan_at") or 0) > until:
+                    _st["next_scan_at"] = until
+                _st.setdefault("board_note",
+                               f"本小时非iPhone停巡到{iso(until)[11:16]}")
+    # 对方队列奖品发现也共用停巡记录(读清奖品才触发)
+    for _q in peer.get("queue") or []:
+        if _q.get("room") and _q.get("prize") and _q.get("draw", 0) > now:
+            gate.record_discovery(_q["room"], _q["prize"], now,
+                                  read_clear=True, source="peer_queue")
+    cl.expire_peer_claims(now)
+    _save_patrol_state()
+
+
+def _gate_stop_until(room, now):
+    gate = _non_iphone_gate()
+    if gate is None:
+        return 0.0
+    return max(gate.stop_until(room, now),
+               gate.stop_until(room_key(room), now))
+
+
+def _write_non_iphone_board_fields(room, category, prize_display,
+                                   until, now):
+    """Board annotation fields (WIRED-board card 4): write both the
+    non_iphone_* set the board reads first and the period_skip_*
+    set it falls back to, plus the prize_change event, one value."""
+    mod = _b6_mod()
+    label = (mod.CATEGORY_LABELS.get(category, category)
+             if mod is not None else category)
+    if category == "other_product" and prize_display:
+        label = prize_display
+    note = f"本小时奖品{label}，停巡到{iso(until)[11:16]}"
+    rk, st = _rstate(room)
+    st["non_iphone_category"] = label
+    st["non_iphone_until"] = iso(until)
+    st["non_iphone_prize"] = prize_display
+    st["non_iphone_at"] = now
+    st["period_skip_until"] = until
+    st["period_skip_product"] = prize_display
+    st["period_skip_at"] = now
+    st["board_note"] = note
+    prize_skip_until[rk] = until
+    _record_prize_seen(room, st, prize_display, skip_until=until,
+                       board_note=note)
+    save_room_state()
+    return note
+
+
+def _record_non_iphone_gate(room, prize_text, prize_display=None,
+                            read_clear=True):
+    """6.2 full-stop trigger at the moment the prize segment is
+    read clear: any explicit non-iPhone category stops new patrol
+    for this clock hour; queued rounds are never deleted."""
+    mod = _b6_mod()
+    if mod is None or not read_clear:
+        return False
+    gate = _non_iphone_gate()
+    now = time.time()
+    display = prize_display or clean_prize_name(prize_text) or prize_text
+    _existing = gate.stop_record(room, now)
+    if _existing and _existing.get("category") == \
+            mod.prize_category(prize_text, room=room) and \
+            room_state.get(room_key(room), {}).get(
+                "non_iphone_prize") == display:
+        return True  # same stop already recorded this hour
+    _trig, _rec = gate.record_discovery(room, prize_text, now,
+                                        read_clear=True, source="discovery")
+    if not _trig:
+        # iPhone read after a stop expired: missed-iPhone cost count
+        cat = mod.prize_category(prize_text, room=room)
+        if cat == "iphone":
+            st = room_state.get(room_key(room), {})
+            secs_hint = st.get("_last_secs")
+            if gate.note_iphone_after_stop(
+                    room, now,
+                    too_late=secs_hint is not None and secs_hint < 25):
+                alog(room, "巡房清单",
+                     "non_iphone_stop_missed_iphone: 停巡整点解除后"
+                     "首巡发现iPhone已太紧, 记代价计数"
+                     f"{gate.missed_iphone_count}")
+                _save_patrol_state()
+        return False
+    rec = gate.stop_record(room, now)
+    note = _write_non_iphone_board_fields(
+        room, rec["category"], display, rec["until"], now)
+    # 下次扫描与停巡同值封顶整点, 不被其他冷却max跨整点
+    _rk2, _st2 = _rstate(room)
+    _st2["next_scan_at"] = rec["until"]
+    nobag_until[_rk2] = rec["until"]
+    save_room_state()
+    _save_patrol_state()
+    alog(room, "巡房清单",
+         f"奖品明确非iPhone({display}/{rec['category']}), {note}; "
+         f"只停新巡查, 已排队{len([q for q in queue if room_key(q.get('room', '')) == room_key(room)])}轮保留返房")
+    coord_publish("非iPhone停巡到整点", force=True)
+    return True
+
+
+def _patrol_defer_blockers(cl, rooms, now):
+    """Mark every currently-blocked pending room deferred with a
+    reason and a retry time (6.1: deferred reason is mandatory,
+    cooldown rooms go last).  Returns True if anything changed."""
+    mod = _b6_mod()
+    gate = _non_iphone_gate()
+    dedup = _peer_dedup()
+    changed = False
+    for entry in list(cl.entries):
+        if entry.state not in (mod.PENDING, mod.DEFERRED):
+            continue
+        if entry.state == mod.DEFERRED and entry.cooldown_until > now:
+            continue
+        name = entry.room
+        reason = None
+        until = 0.0
+        user_named = any(
+            room_key(q.get("room", "")) == room_key(name)
+            and q.get("shared_from") == "user" for q in queue)
+        known_next = any(
+            room_key(q.get("room", "")) == room_key(name)
+            and q.get("draw", 0) > now for q in queue)
+        guarding_room = bool(GUARD and room_key(
+            (GUARD or {}).get("room", "")) == room_key(name))
+        gate_until = _gate_stop_until(name, now)
+        if any(s in name for s in skip_set) or "正在" in name:
+            reason, until = "skip_room", mod.next_hour_boundary(now)
+        elif any(room_key(name) == k and now < v
+                 for (k, _dr), v in list(YIELD_SUPPRESS.items())):
+            reason = "yield_suppress"
+            until = max(v for (k, _dr), v in YIELD_SUPPRESS.items()
+                        if room_key(name) == k)
+        elif gate_until and not (user_named or known_next or guarding_room):
+            # 主动巡查停; 已排/已守/点名/已知下一轮执行不受影响
+            reason, until = "non_iphone_this_hour", gate_until
+        elif room_next_scan(name) > now:
+            reason = ("non_iphone_this_hour" if gate_until
+                      else "cooldown")
+            until = room_next_scan(name)
+            if gate_until:
+                until = min(until, gate_until)  # 冷却不跨整点
+        elif COORD is not None and hasattr(COORD, "peer_nobag_until") \
+                and COORD.peer_nobag_until(
+                    room_key, name, COORD_PEER[0], now) > now:
+            reason = "peer_cooldown"
+            until = COORD.peer_nobag_until(
+                room_key, name, COORD_PEER[0], now)
+        elif COORD is not None and \
+                hasattr(COORD, "peer_prize_skip_until") and \
+                COORD.peer_prize_skip_until(
+                    room_key, name, COORD_PEER[0], now) > now:
+            reason = "non_iphone_this_hour"
+            until = COORD.peer_prize_skip_until(
+                room_key, name, COORD_PEER[0], now)
+        elif known_far_round(name, now):
+            reason = "queued_far_round"
+            draws = [q["draw"] - effective_return_lead(
+                        q, CFG.get("return_lead_s", 180))
+                     for q in list(queue) + list(COORD_SHADOW)
+                     if room_key(q.get("room", "")) == room_key(name)
+                     and q.get("draw", 0) > now]
+            until = min(draws) if draws else now + 300
+        else:
+            dec = dedup.decision(name, COORD_ID, now)
+            peer_blocked = dec["blocked"]
+            if not peer_blocked and COORD is not None and \
+                    hasattr(COORD, "peer_recently_checked"):
+                peer_blocked = COORD.peer_recently_checked(
+                    room_key, name, COORD_PEER[0], now, within=120)
+            if peer_blocked:
+                if dec["reason"] == "peer_seen_clear":
+                    _chk = dedup.checks.get(name)
+                    cl.apply_peer(name, "seen_clear",
+                                  _chk.seen_clear_at if _chk else now,
+                                  result="peer_seen_clear_120s",
+                                  current_now=now, host=name)
+                    changed = True
+                    continue
+                reason = "peer_claimed_unseen"
+                claim_at = (dedup.checks.get(name).claim_at
+                            if dedup.checks.get(name) else now)
+                until = claim_at + mod.DEDUP_WITHIN_S
+        if reason:
+            cl.mark_deferred(name, now, reason=reason,
+                             cooldown_until=max(until, now + 5))
+            changed = True
+    if changed:
+        _save_patrol_state()
+    return changed
+
+
+# 只有看清才计已看: joined/queued/nobag/skip/already/readonly
+# 证明面板读清; fail/retry_queue没看清不计已看。
+_PATROL_SEEN_RESULTS = {"joined", "joined_unknown", "queued", "nobag",
+                        "skip", "already", "readonly"}
+_PATROL_DEFERRED_RESULTS = {"skip_claimed": 60, "patrol_deadline": 30,
+                            "gap_pause": 300, "low_gate_deferred": 120,
+                            "retry_queue": 60}
+_PATROL_MISSED_RESULTS = {"ui_unresolved", "ui_unresolved_list",
+                          "wrong_room", "room_blocked", "panelfail",
+                          "fail"}
+
+
+def _patrol_mark_result(room, result):
+    """Map a check_room result onto the checklist and publish the
+    peer state separately: seen-clear / deferred / claim-expired
+    are distinct coord marks (6.1).  Guarding interrupts the round;
+    it resumes after the guard, never restarts."""
+    mod = _b6_mod()
+    if mod is None:
+        return
+    now = time.time()
+    cl = _patrol_checklist()
+    entry = _patrol_entry_for(cl, room)
+    prize = (room_state.get(room_key(room), {})
+             .get("last_prize_type") or "")
+    if entry is not None:
+        _rst = room_state.get(room_key(room), {})
+        if result in _PATROL_SEEN_RESULTS:
+            cl.mark_seen(entry.room, now, result=result, prize=prize,
+                         read_clear=True,
+                         draw=_rst.get("last_draw_at") or 0,
+                         host=entry.room)
+        elif result in _PATROL_DEFERRED_RESULTS:
+            cl.mark_deferred(
+                entry.room, now, reason=result,
+                cooldown_until=now + _PATROL_DEFERRED_RESULTS[result])
+        else:
+            cl.mark_missed(entry.room, now,
+                           reason=result or "unknown_result",
+                           retry_after_s=120)
+        if result in ("joined", "joined_unknown"):
+            cl.interrupt_for_guard()
+        _save_patrol_state()
+        alog(room, "巡房清单",
+             f"结果{result} {_patrol_counts_text(cl)}")
+    if COORD is not None:
+        try:
+            if result in _PATROL_SEEN_RESULTS and \
+                    hasattr(COORD, "mark_patrol_seen_clear"):
+                COORD.mark_patrol_seen_clear(
+                    COORD_ID, room_key, room, result=result, now=now)
+            elif result in _PATROL_DEFERRED_RESULTS and \
+                    hasattr(COORD, "mark_patrol_deferred"):
+                COORD.mark_patrol_deferred(
+                    COORD_ID, room_key, room, result=result, now=now)
+            elif hasattr(COORD, "mark_patrol_deferred"):
+                # missed: not read clear; defer + expire our claim so
+                # the peer is free to look (claim != seen-clear)
+                COORD.mark_patrol_deferred(
+                    COORD_ID, room_key, room, result=result, now=now)
+                if hasattr(COORD, "expire_patrol_claim"):
+                    COORD.expire_patrol_claim(
+                        COORD_ID, room_key, room, now=now)
+        except Exception:
+            pass
+
+
+def _patrol_interrupt_for_guard():
+    if _b6_mod() is None:
+        return
+    cl = _patrol_checklist()
+    if cl.entries and not cl.counts()["complete"] \
+            and not cl.guard_interrupted:
+        cl.interrupt_for_guard()
+        _save_patrol_state()
+        alog("列表页", "巡房清单",
+             f"守房/返房中断巡房 {_patrol_counts_text(cl)} 守完续巡不重头")
+
+
+def _patrol_resume_after_guard():
+    if _b6_mod() is None:
+        return
+    cl = _patrol_checklist()
+    if cl.guard_interrupted:
+        cl.resume_after_guard()
+        _save_patrol_state()
+        alog("列表页", "巡房清单",
+             f"守完接着巡 {_patrol_counts_text(cl)}")
+
+
+def _pick_patrol_candidate_b6(rooms, now, flips_exhausted=False):
+    """One selection step on the current screen.  Returns a dict:
+    visit(cand) / need_flip / wait_cooldown / round_done, always
+    with counts and the empty-scan reason when nothing is picked."""
+    mod = _b6_mod()
+    cl = _patrol_checklist()
+    _patrol_merge_screen(rooms, now)
+    _patrol_apply_peer(now)
+    _patrol_defer_blockers(cl, rooms, now)
+    coords = {}
+    for name, ax, ay in rooms or []:
+        coords.setdefault(room_key(name), (name, ax, ay))
+    for _ in range(len(cl.entries) + 2):
+        dec = cl.next_room(now)
+        if dec["action"] == "visit":
+            hit = coords.get(room_key(dec["room"]))
+            if hit is not None and hit[2] <= 1380:
+                return {"action": "visit", "cand": hit,
+                        "counts": cl.counts()}
+            if not flips_exhausted:
+                return {"action": "need_flip", "room": dec["room"],
+                        "counts": cl.counts()}
+            cl.mark_missed(
+                dec["room"], now,
+                reason="bottom_row_unreachable" if hit
+                else "not_on_screen")
+            _save_patrol_state()
+            continue
+        if dec["action"] in ("wait_cooldown", "temporarily_unable"):
+            # 900秒以上长暂缓/漏点也不算整遍完成、不刷新新轮:
+            # 本次暂时无法继续, 到下次处理时间续巡同一清单。
+            return {"action": dec["action"],
+                    "wait_until": dec["wait_until"],
+                    "empty_reason": dec.get("empty_reason")
+                    or mod.EMPTY_NO_ROOM,
+                    "counts": cl.counts()}
+        if dec["action"] == "guard_first":
+            return {"action": "guard_first",
+                    "empty_reason": mod.EMPTY_GUARD_INTERRUPT,
+                    "counts": cl.counts()}
+        if dec["action"] == "round_done" and cl.counts()["complete"]:
+            return {"action": "round_done",
+                    "empty_reason": mod.EMPTY_ROUND_COMPLETE,
+                    "counts": cl.counts()}
+        return {"action": "temporarily_unable",
+                "wait_until": dec.get("wait_until") or now + 120,
+                "empty_reason": cl.empty_scan_reason(now),
+                "counts": cl.counts()}
+    return {"action": "temporarily_unable", "wait_until": now + 120,
+            "empty_reason": cl.empty_scan_reason(now),
+            "counts": cl.counts()}
+
+
+def _patrol_main_b6(rooms, d):
+    """Batch6 main-loop patrol step: refresh once per round, merge
+    screens while flipping, visit checklist rooms in order, wait
+    legitimately on cooldown, log empty-scan reason + four counts.
+    Returns True when the main loop should continue."""
+    mod = _b6_mod()
+    cl = _patrol_checklist()
+    now = time.time()
+    stale = bool(cl.started_at and now - cl.started_at > 3600
+                 and cl.counts()["complete"])  # 未看完不因轮龄刷新丢清单
+    # a complete-looking round first flips/merges the screens below
+    # once (rooms under the fold are not in the checklist yet);
+    # only then is it really complete and refreshed as a new round
+    _complete = cl.counts()["complete"] and \
+        _PATROL_FLIP_BUDGET[0] >= 12
+    if _PATROL_NEEDS_REFRESH[0] or not cl.entries or stale \
+            or _complete:
+        if cl.entries and cl.counts()["complete"]:
+            alog("列表页", "巡房清单",
+                 f"整遍完成 empty_reason={mod.EMPTY_ROUND_COMPLETE} "
+                 f"{_patrol_counts_text(cl)}")
+            _elapsed = now - (cl.started_at or now)
+            if _elapsed < 120:
+                # pace very short rounds legitimately instead of
+                # refreshing the list in a tight loop
+                wait_for_patrol_queue(120 - _elapsed)
+                return True
+        # refresh the followed-live list exactly once, then begin
+        scroll_to_top()
+        swipe(360, 500, 360, 1300)
+        time.sleep(3)
+        rooms, d = list_rooms()
+        if not is_live_list(d) and not rooms:
+            alog("列表页", "巡房清单",
+                 f"刷新后列表没读清 empty_reason={mod.EMPTY_NOT_READ_CLEAR}")
+            wait_for_patrol_queue(15)
+            return True
+        if any("你关注的人暂未开播" in t for t in texts(d)) \
+                and not rooms:
+            alog("列表页", "巡房清单",
+                 f"无人在播 empty_reason={mod.EMPTY_NOBODY_LIVE} "
+                 f"{_patrol_counts_text(cl)}")
+            time.sleep(60)
+            navigate_to_list()
+            return True
+        cl = _patrol_begin_round(rooms, time.time())
+    _patrol_resume_after_guard()
+    flips = 0
+    last_sig = None
+    while True:
+        now = time.time()
+        _blocked, _nxt, _to = patrol_deadline(
+            queue, now, CFG["return_lead_s"], peer=refresh_patrol_peer())
+        if _blocked:
+            _patrol_interrupt_for_guard()
+            return True
+        sel = _pick_patrol_candidate_b6(
+            rooms, now,
+            flips_exhausted=_PATROL_FLIP_BUDGET[0] >= 12)
+        if sel["action"] == "visit":
+            name, ax, ay = sel["cand"]
+            visited_at[room_key(name)] = now  # record only, no filter
+            try:
+                r = check_room(name, ax, ay)
+                alog(name, "查房结果", r)
+            except Exception as e:
+                alog(name, "执行异常",
+                     f"{e}\n{traceback.format_exc()[-500:]}")
+                _patrol_mark_result(name, "ui_unresolved")
+                if GUARD or load_possibly_joined():
+                    _patrol_interrupt_for_guard()
+                    return True
+                try:
+                    navigate_to_list()
+                except Exception:
+                    pass
+            return True
+        if sel["action"] in ("need_flip", "wait_cooldown",
+                             "temporarily_unable", "round_done") and \
+                _PATROL_FLIP_BUDGET[0] < 12 and flips < 6:
+            # list rooms below the fold enter the checklist by
+            # flipping and merging screens (never by refreshing);
+            # a round is not done and cooldown is not waited out
+            # until the screens below have been merged once
+            sig = tuple(r[0] for r in rooms)
+            at_bottom = any(k in t for t in texts(d) for k in
+                            ("暂时没有更多", "没有更多了", "暂无更多"))
+            if at_bottom or (flips > 0 and sig == last_sig):
+                _PATROL_FLIP_BUDGET[0] = 12
+                continue
+            last_sig = sig
+            alog("列表页", "巡房清单",
+                 f"上滑并入下一屏(轮中不刷新不重头) "
+                 f"{_patrol_counts_text(cl)}")
+            swipe(360, 1200, 360, 500)
+            time.sleep(3)
+            flips += 1
+            _PATROL_FLIP_BUDGET[0] += 1
+            rooms, d = list_rooms()
+            if not is_live_list(d) and not rooms:
+                alog("列表页", "巡房清单",
+                     "翻屏后列表没读清 empty_reason="
+                     f"{mod.EMPTY_NOT_READ_CLEAR} "
+                     f"{_patrol_counts_text(cl)}")
+                navigate_to_list()
+                return True
+            continue
+        if sel["action"] in ("wait_cooldown", "temporarily_unable"):
+            wait_s = max(1.0, min(60.0, sel["wait_until"] - now))
+            alog("列表页", "巡房清单",
+                 f"{'本次暂时无法继续(非整遍完成)' if sel['action'] == 'temporarily_unable' else '只剩冷却房'} "
+                 f"empty_reason={sel['empty_reason']} "
+                 f"下次处理{iso(sel['wait_until'])} "
+                 f"合法等待{wait_s:.0f}秒 {_patrol_counts_text(cl)}")
+            if probe_no_progress(rooms, legit_wait=True):
+                return True
+            wait_for_patrol_queue(wait_s)
+            return True
+        # round_done(全部看清) / guard_first
+        alog("列表页", "巡房清单",
+             f"本轮无房可去 empty_reason={sel['empty_reason']} "
+             f"{_patrol_counts_text(cl)}")
+        if sel["action"] == "guard_first":
+            return True
+        if not cl.counts()["complete"]:
+            # 漏点/暂缓/待看存在: 不刷新不重头, 合法等待后续巡
+            wait_for_patrol_queue(30)
+            return True
+        _PATROL_NEEDS_REFRESH[0] = True
+        _save_patrol_state()
+        # pace rounds: a very short round waits legitimately so the
+        # list is not refreshed in a tight loop
+        elapsed = now - (cl.started_at or now)
+        wait_for_patrol_queue(max(5.0, min(60.0, 60.0 - elapsed))
+                              if elapsed < 60 else 5.0)
+        return True
+
+
+def _brush_device():
+    dev = str(CFG.get("device_id") or globals().get("COORD_ID") or "")
+    return "xiaomi" if any(k in dev.lower()
+                           for k in ("xiaomi", "redmi")) else "huawei"
+
+
+def _brush_state():
+    mod = _b7_mod()
+    if mod is None:
+        return None
+    if _BRUSH_STATE[0] is None:
+        data = _load_state_json("brush_state.json")
+        try:
+            _BRUSH_STATE[0] = mod.BrushState.from_dict(data) \
+                if isinstance(data, dict) else None
+        except Exception:
+            _BRUSH_STATE[0] = None
+        if _BRUSH_STATE[0] is None:
+            # first run: seed from the legacy browse timers so an
+            # overdue golden brush / partly-done afternoon slot is
+            # not lost in the switch-over
+            st = mod.BrushState(device=_brush_device())
+            now = time.time()
+            last = load_last_browse_at()
+            if last:
+                credit = now - last
+                if credit >= mod.GOLDEN_INTERVAL_S:
+                    st.golden_pending = 1
+                    st.golden_due_at = now + mod.stagger_offset_s(
+                        st.device)
+                elif credit > 0:
+                    st.golden_credit_s = int(credit)
+            gap = load_gap_browse_state()
+            slot = mod.afternoon_slot(now_dt())
+            if slot and gap.get("slot") == slot:
+                st.slot = slot
+                st.slot_done = min(mod.AFTERNOON_TARGET,
+                                   int(gap.get("last_count") or 0))
+            _BRUSH_STATE[0] = st
+            _save_brush_state()
+        _BRUSH_STATE[0].device = _brush_device()
+    return _BRUSH_STATE[0]
+
+
+def _save_brush_state():
+    if _BRUSH_STATE[0] is not None:
+        try:
+            if not _atomic_json(_state_path("brush_state.json"), _BRUSH_STATE[0].to_dict()):
+                raise OSError("brush checkpoint failed")
+        except Exception:
+            _BRUSH_FAIL_UNTIL[0] = float("inf")
+            _alert("BRUSH_CHECKPOINT_FAILED")
+            raise
+
+
+def _brush_tick(now=None):
+    """Accrue golden drawing time (7.1: one brush per full hour of
+    drawing, persisted across restarts).  Night/afternoon/organize
+    time never accrues; a long process gap is capped."""
+    mod = _b7_mod()
+    if mod is None:
+        return
+    now = time.time() if now is None else now
+    last = _BRUSH_LAST_TICK[0]
+    _BRUSH_LAST_TICK[0] = now
+    if last is None or now <= last:
+        return
+    st = _brush_state()
+    # 按有效抽奖时段切分累计, 长守房整段计入不漏时不封顶900;
+    # 下午/01:30-03:00待命/03:00后整理区间不计入。
+    if st.add_golden_interval(last, now):
+        _save_brush_state()
+
+
+def _brush_decide(guarding=False, now=None):
+    mod = _b7_mod()
+    if mod is None:
+        return None
+    now = time.time() if now is None else now
+    _peer = (globals().get("COORD_PEER") or [None])[0]
+    if COORD is not None and hasattr(COORD, "read_state"):
+        try:
+            _,_peer = COORD.peer_of(COORD.read_state(),COORD_ID)
+            if not COORD.peer_alive(_peer,now):
+                _peer = None
+        except Exception:
+            return {"action":"defer_peer","reason":"协同状态损坏","count":0}
+    _peer_browsing = bool(_peer and ((_peer.get("doing") or "") in ("browse","brush","browsing") or "刷视频" in str(_peer.get("doing",""))))
+    _peer_due = (_peer or {}).get("browse_due_at")
+    return mod.decide_brush(now_dt(), _brush_state(), now,
+                            guarding=guarding,
+                            peer_browsing=_peer_browsing,
+                            peer_due_at=_peer_due)
+
+
+
+# --- batch4/5 wiring helpers (WIRING-MAP 3.2/4.2, CALIBERS 1.4) ---
+# Switch off: every helper below is inert and call sites run their old
+# code verbatim.  Switch on: entry.py/schedule.py decide, runner still
+# executes tap/key/ocr/alert/persist with its existing functions.
+_PROBE_TIMER = [None]          # entry.ProbeTimer singleton (4.4)
+_UNCONFIRMED_TRACKER = [None]  # entry.UnconfirmedTracker, persisted
+_NO_ICON_STATE = [None]        # {room|draw: NoIconReentry dict}, persisted
+_LAST_ENTRY_DECISION = [None]   # last EntrySession frame_decision
+_LAST_ENTRY_COUNT = [None]     # count_unreadable of last try_enter_room
+_LAST_ENTRY_DEADLINE = [None]  # entry reread deadline (nameplate cap)
+_LAST_IDENTITY_DECISION = [None]
+_LAST_OCR_FRAME = [None]       # {request_id, room, ts} of last ocr frame
+_LAST_UNREADABLE_FRAME = [None]  # frame key already counted (E7 refine)
+_SUPPRESS_UNREADABLE_COUNT = [False]
+_ENTERED_AT = {}               # room -> epoch entered (watch duration)
+_LAST_LIST_TITLE = {}          # room -> list card title (list_alias)
+_LAST_STAY_FRAME = [None]      # stay() final frame (after-draw read)
+_READ_SCOPE = ContextVar("logical_read_scope", default=None)
+_DISPATCH_DEADLINE = ContextVar("dispatch_deadline", default=None)
+_ENTRY_DEADLINE = ContextVar("entry_deadline", default=None)
+
+
+_PROBE_THREAD = [None]
+_PROBE_STATE_PATH = None  # resolved lazily (STATE_DIR may be stubbed)
+
+
+def _probe_state_path():
+    return os.path.join(STATE_DIR, "probe_timer.json")
+
+
+def _save_probe_timer():
+    timer = _PROBE_TIMER[0]
+    if timer is not None:
+        try:
+            _atomic_json(_probe_state_path(), timer.to_dict())
+        except Exception:
+            pass
+
+
+def _probe_timer():
+    mod = batch4_module()
+    if mod is None:
+        return None
+    if _PROBE_TIMER[0] is None:
+        state = {}
+        try:
+            with open(_probe_state_path(), encoding="utf-8") as fh:
+                state = json.load(fh) or {}
+        except Exception:
+            state = {}
+        _PROBE_TIMER[0] = mod.ProbeTimer.from_dict(state)
+        if _PROBE_TIMER[0].process_start_at is None:
+            _PROBE_TIMER[0].process_start_at = time.time()
+    return _PROBE_TIMER[0]
+
+
+def _probe_mark_first_jump():
+    timer = _probe_timer()
+    if timer is not None:
+        timer.mark_first_jump(time.time())
+        _save = globals().get("_save_probe_timer")
+        if _save is not None:
+            _save()
+        _start = globals().get("_start_probe_thread")
+        if _start is not None:
+            _start()  # independent due check from first jump
+
+
+def _probe_mark_progress():
+    timer = _probe_timer()
+    if timer is not None:
+        timer.mark_progress(time.time())
+        _save = globals().get("_save_probe_timer")
+        if _save is not None:
+            _save()
+
+
+def _probe_legit_begin(kind):
+    timer = _probe_timer()
+    if timer is not None:
+        timer.begin_legit_wait(time.time(), kind)
+        _save = globals().get("_save_probe_timer")
+        if _save is not None:
+            _save()
+
+
+def _probe_legit_end():
+    timer = _probe_timer()
+    if timer is not None:
+        timer.end_legit_wait(time.time())
+        _save = globals().get("_save_probe_timer")
+        if _save is not None:
+            _save()
+
+
+def _start_probe_thread():
+    """Batch4 4.4: independent due check registered at the first
+    jump; it fires even while the main loop is blocked in entry or
+    join, deducts legit waits, and only ever checks for a real
+    unresponsive popup (batch2 decision governs closing)."""
+    if batch4_module() is None or _PROBE_THREAD[0] is not None:
+        return
+    if globals().get("_PROBE_THREAD_DISABLED"):
+        return
+
+    def _loop():
+        while True:
+            timer = _probe_timer()
+            if timer is None:
+                return
+            due = timer.due_in_s(time.time())
+            if due is None:
+                time.sleep(5)
+                continue
+            if due > 0:
+                time.sleep(min(due, 5))
+                continue
+            try:
+                probe_no_progress(None, legit_wait=False)
+            except Exception:
+                pass
+            time.sleep(30)  # check-only reschedules; no busy loop
+
+    th = threading.Thread(target=_loop, daemon=True,
+                          name="probe-due-check")
+    _PROBE_THREAD[0] = th
+    th.start()
+
+
+def _unconfirmed_tracker():
+    mod = batch4_module()
+    if mod is None:
+        return None
+    if _UNCONFIRMED_TRACKER[0] is None:
+        state = {}
+        try:
+            with open(os.path.join(STATE_DIR, "unconfirmed_tracker.json"),
+                      encoding="utf-8") as fh:
+                state = json.load(fh) or {}
+        except Exception:
+            state = {}  # read failure: rebuild from empty (WIRING 0.2.3)
+        _UNCONFIRMED_TRACKER[0] = mod.UnconfirmedTracker.from_dict(state)
+    return _UNCONFIRMED_TRACKER[0]
+
+
+def _save_unconfirmed_tracker():
+    tracker = _UNCONFIRMED_TRACKER[0]
+    if tracker is not None:
+        try:
+            _atomic_json(os.path.join(STATE_DIR,
+                                      "unconfirmed_tracker.json"),
+                         tracker.to_dict())
+        except Exception:
+            pass
+
+
+def _record_unconfirmed_round(room, confirmed, draw_epoch=None,
+                              joined=True, eligible=True):
+    """4.4: two consecutive joined-but-unconfirmed rounds -> screenshot
+    + alert + tell the user; never close Douyin, never interrupt the
+    guard.  Same round / same fault never alerts twice."""
+    tracker = _unconfirmed_tracker()
+    if tracker is None:
+        return None
+    ctx = {}
+    try:
+        ctx = _ROUND.get() or {}
+    except Exception:
+        ctx = {}
+    # Stable round identity (room@draw) so re-entry/restart of the
+    # same round never double-counts; one stable fault key so the
+    # same fault alerts once until a success clears it.
+    round_id = ("%s@%d" % (room, int(draw_epoch))) if draw_epoch else (
+        ctx.get("round_id") or "%s@%d" % (room, int(time.time())))
+    dec = tracker.record_round(round_id, joined=joined,
+                               confirmed=confirmed,
+                               fault_key="unconfirmed",
+                               eligible=eligible)
+    _save_unconfirmed_tracker()
+    if dec.get("alert"):
+        diag_shot(room, "unconfirmed-2-rounds", force=True)
+        _alert("UNCONFIRMED_2_ROUNDS", room=room,
+               streak=dec.get("streak"), action=dec.get("action"))
+        alog(room, "未确认报警",
+             f"连续{dec.get('streak')}轮真正参加未确认, 已截图报警告诉用户, "
+             f"不关抖音不打断守房")
+    return dec
+
+
+def _record_panel_fail_b4(room):
+    """4.4: panel-open failures counted apart from unconfirmed rounds;
+    at 2 only check+alert, never force-stop."""
+    tracker = _unconfirmed_tracker()
+    if tracker is None:
+        return None
+    dec = tracker.record_panel_fail()
+    _save_unconfirmed_tracker()
+    return dec
+
+
+def _no_icon_key(room, expected=None):
+    draw = (expected or {}).get("draw")
+    return "%s|%s" % (room, int(draw) if draw else "patrol")
+
+
+def _no_icon_state():
+    if _NO_ICON_STATE[0] is None:
+        try:
+            with open(os.path.join(STATE_DIR, "no_icon_reentry.json"),
+                      encoding="utf-8") as fh:
+                _NO_ICON_STATE[0] = json.load(fh) or {}
+        except Exception:
+            _NO_ICON_STATE[0] = {}
+    return _NO_ICON_STATE[0]
+
+
+def _no_icon_reentry(room, expected=None):
+    """5.5 NoIconReentry per room/round episode, persisted; the
+    reentry and the return-retry share one quota of 1."""
+    mod = batch5_module()
+    if mod is None:
+        return None, None
+    key = _no_icon_key(room, expected)
+    return key, mod.NoIconReentry.from_dict(_no_icon_state().get(key))
+
+
+def _save_no_icon_reentry(key, tracker):
+    if key is None or tracker is None:
+        return
+    _no_icon_state()[key] = tracker.to_dict()
+    try:
+        _atomic_json(os.path.join(STATE_DIR, "no_icon_reentry.json"),
+                     _no_icon_state())
+    except Exception:
+        pass
+
+
+def _clear_no_icon_episode(room, expected=None):
+    """Icon found / cooldown recorded: episode closed, next visit gets
+    a fresh quota (the shared quota is per episode, not forever)."""
+    if batch5_module() is None:
+        return
+    key = _no_icon_key(room, expected)
+    if _no_icon_state().pop(key, None) is not None:
+        try:
+            _atomic_json(os.path.join(STATE_DIR, "no_icon_reentry.json"),
+                         _no_icon_state())
+        except Exception:
+            pass
+
+
+def _no_icon_use_return_retry(room, expected):
+    """5.5: return-retry consumes the same quota as no-icon reentry.
+    True = quota was available (and is now used); batch5 off = True
+    (old retry behaviour verbatim)."""
+    key, tracker = _no_icon_reentry(room, expected)
+    if tracker is None:
+        return True
+    ok = tracker.use_return_retry()
+    _save_no_icon_reentry(key, tracker)
+    return ok
+
+
+class _LogicalReadScope:
+    """4.3: one logical read = at most 2 requests total (first
+    included).  Outer immediate rereads of the same question share
+    the scope: after a failed logical read (502/timeout x2) further
+    reads in the scope make zero requests instead of amplifying.
+    A successful read closes that logical read; the next scheduled
+    frame read in the scope starts a fresh budget (frames over time
+    are new logical reads, retries of one frame are not)."""
+
+    def __init__(self, logical_id, deadline=None):
+        self.logical_id = logical_id
+        self.deadline = deadline
+        self.budget = None
+        self.failed = False
+        self._token = None
+
+    def __enter__(self):
+        self._token = _READ_SCOPE.set(self)
+        return self
+
+    def __exit__(self, *exc):
+        _READ_SCOPE.reset(self._token)
+        return False
+
+
+def _logical_read_scope(logical_id, deadline=None):
+    return _LogicalReadScope(logical_id, deadline=deadline)
+
+
+def _run_logical_read(mod, request_fn):
+    """Execute request_fn under the current scope / a fresh budget.
+    Returns the frame dict; raises the original error on failure
+    (502/timeout recorded unknown, blind tap never, unreadable
+    count delta always 0)."""
+    scope = _READ_SCOPE.get()
+    if scope is not None and scope.failed:
+        raise RuntimeError("logical_read_budget_exhausted:%s"
+                           % scope.logical_id)
+    if scope is not None:
+        if scope.budget is None or scope.budget.done:
+            scope.budget = mod.LogicalReadBudget(
+                logical_id=scope.logical_id, deadline=scope.deadline)
+        budget = scope.budget
+    else:
+        budget = mod.LogicalReadBudget(
+            logical_id="ocr:%s" % uuid.uuid4().hex)
+
+    def _attempt():
+        try:
+            return request_fn()
+        except Exception:
+            if budget.attempts < mod.LogicalReadBudget.MAX_ATTEMPTS:
+                _left = (budget.deadline - time.time()
+                         if budget.deadline else 2)
+                if _left > 0:
+                    _patrol_sleep(min(2, _left))
+            raise
+
+    result = mod.run_logical_read(_attempt, budget, now_fn=time.time)
+    if result["ok"]:
+        if budget.deadline and time.time() >= budget.deadline:
+            # Gate-lock wait / HTTP overran the deadline: the late
+            # frame must not drive the old action.
+            if scope is not None:
+                scope.failed = True
+            raise TimeoutError("logical_read_stale_result")
+        return result["result"]
+    if scope is not None:
+        scope.failed = True
+    err = result.get("exception")
+    raise err if err is not None else RuntimeError(
+        "logical_read_failed:%s" % result.get("error"))
+
+
+def followed_status(name):
+    """4.2 three-state followed check: True = this account follows,
+    False = explicitly not followed, None = eligibility unknown
+    (followed_rooms empty/missing or strict-match module missing).
+    Unknown is never treated as followed and never as unfollowed."""
+    followed = CFG.get("followed_rooms")
+    if not followed:
+        return None
+    mod = batch4_module()
+    if mod is not None:
+        # Batch4: complete exact match only; a list title / alias /
+        # simplified name never authorizes (Codex 4.3, 53 frames).
+        return any(mod.exact_name_match(name, entry) for entry in followed)
+    if COORD is not None and hasattr(COORD, "followed_known"):
+        return COORD.followed_known(room_key, name, followed)
+    return None
+
+
+def _identity_phase():
+    try:
+        ctx = _ROUND.get() or {}
+    except Exception:
+        ctx = {}
+    if ctx.get("identity_phase"):
+        return ctx["identity_phase"]
+    if ctx.get("protected"):
+        return "recovering_guard"
+    return "patrol"
+
+
+def _queue_entry(room, prize, draw, **kw):
+    """Queue entry; batch4 on also stores the list-title alias via
+    queue_identity_record (alias only finds the card on return,
+    identity still recognises the host name)."""
+    entry = {"room": room, "prize": prize, "draw": draw,
+             "found_at": iso()}
+    observation = kw.pop("observation",None)
+    mod = batch4_module()
+    if mod is not None:
+        evidence = (globals().get("_LAST_IDENTITY_DECISION") or [None])[0] or {}
+        if evidence.get("actual_host")==room and evidence.get("action") in ("continue_same","continue_actual"):
+            entry.update(host=room,identity_proven=True)
+        if CFG.get("batch5_enabled") is True and observation:
+            entry["frames"]=[observation]
+        alias = kw.pop("list_alias", None) or _LAST_LIST_TITLE.get(room)
+        if alias and alias != room:
+            entry.update(mod.queue_identity_record(room, alias, draw))
+            entry["found_at"] = iso()
+    entry.update(kw)
+    return entry
+
+
+def _known_rounds(rounds, peer=None, in_place=False, peer_claimed_fn=None):
+    """5.1/5.4 known-rounds supply: every entry annotated with
+    eligible three-state (True/False/None, unknown still blocks) and
+    peer_claimed (a peer-claimed top round still blocks; entries are
+    annotated, never filtered out)."""
+    if peer is None:
+        peer = COORD_PEER[0] if "COORD_PEER" in globals() else None
+    _rounds = list(rounds or [])
+    _b5 = batch5_module()
+    if _b5 is not None and peer:
+        # 统一取有效队列+认领+守房轮: 对方只剩认领/守房也供给,
+        # 按本账号资格过滤在下方eligible三态(明确未关注不挡,
+        # 未知/已认领仍挡), 不按剩余20秒过滤。
+        _seen_keys = {(room_key(q.get("room", "")), int(q.get("draw") or 0))
+                      for q in _rounds}
+        for _q in _b5.unified_known_rounds(
+                peer.get("queue", []), peer.get("claims", []),
+                peer.get("guard"), time.time(), room_key_fn=room_key):
+            _k = (room_key(_q.get("room", "")), int(_q.get("draw") or 0))
+            _q["_peer_supply"] = True
+            if _k not in _seen_keys and not any(
+                    room_key(x.get("room", "")) == _k[0]
+                    and abs((x.get("draw") or 0) - _q["draw"]) < 90
+                    for x in _rounds):
+                _rounds.append(_q)
+    out = []
+    for q in _rounds:
+        item = q if in_place else dict(q)
+        item.setdefault("id", "%s|%s" % (item.get("room"),
+                                         int(item.get("draw") or 0)))
+        if batch5_module() is not None:
+            # 本账号资格为准: followed_status明确结果覆盖对方带来的
+            # eligible; 查不到保留原三态(未知仍挡)。
+            _own = followed_status(item.get("room")) \
+                if item.get("_peer_supply") or "eligible" not in item else None
+            if _own is not None:
+                item["eligible"] = _own
+            elif "eligible" not in item:
+                item["eligible"] = item.get("followed_known")
+        elif "eligible" not in item:
+            if "followed_known" in item:
+                item["eligible"] = item.get("followed_known")
+        if "peer_claimed" not in item:
+            claimed = False
+            _fn = peer_claimed_fn or (
+                COORD.peer_claimed if COORD is not None
+                and hasattr(COORD, "peer_claimed") else None)
+            if _fn is not None:
+                try:
+                    claimed = bool(_fn(
+                        room_key, item.get("room"), item.get("draw"),
+                        peer, time.time()))
+                except Exception:
+                    claimed = False
+            item["peer_claimed"] = claimed
+        out.append(item)
+    return out
+
+
+
+def _same_prize_for_round(expected, prize):
+    """5.4 same-prize check for same_round_decision: unknown queue
+    prize (user reminder) is not an explicit switch; otherwise the
+    prize tier must match."""
+    exp_prize = (expected or {}).get("prize")
+    if not exp_prize or exp_prize == "未知待核" or not prize:
+        return None  # 未知不算明确换轮, 也不继承资格(模糊)
+    _b5 = batch5_module()
+    if _b5 is not None:
+        _em, _pm = _b5._prize_model(exp_prize), _b5._prize_model(prize)
+        if _em and _pm:
+            return _em == _pm  # iPhone17 vs 18不同轮, 不只比档位
+    return prize_priority(exp_prize) == prize_priority(prize)
+
+
+def _guard_snapshot():
+    """(GUARD, [possibly_joined] or [], load_error) -- the single
+    guard-state supply for every force-stop / coupon / probe entry
+    (WIRING-MAP 0.2.5).  A corrupt possibly_joined is load_error,
+    which guard_protection defaults to protected (the old
+    guarding_future() returned False on exception)."""
+    try:
+        pj = load_possibly_joined()
+        return GUARD, ([pj] if pj else []), False
+    except Exception:
+        return GUARD, [], True
+
+
+def _stop_snapshot(mod):
+    """evaluate_stop_state over the dual stop files (+ legacy).
+    read_stop_files keys are user/maint/legacy; evaluate wants
+    *_raw -- map explicitly (same mapping as maint/watchdog)."""
+    raw = mod.read_stop_files(STATE_DIR)
+    return mod.evaluate_stop_state(user_raw=raw.get("user"),
+                                   maint_raw=raw.get("maint"),
+                                   legacy_raw=raw.get("legacy"))
+
+
+def _is_guarding():
+    """Guard check for non-force-stop callers (restore_original,
+    open_panel red-packet page): switch off = guarding_future()
+    verbatim; switch on = guard_protection over the snapshot."""
+    mod = batch2_module()
+    if mod is None:
+        return guarding_future()
+    guard, guards, load_error = _guard_snapshot()
+    return mod.guard_protection(guard, guards, load_error, now=time.time())["protected"]
+
+
+def _classify_frame(d, room=None):
+    """(category, popup_kinds) for decide_force_stop, from batch1
+    shadow.classify directly (not gated on the batch1 shadow switch).
+    Classify failure / no frame -> (None, ()) so the module defaults
+    to record-only, never an invented reason to close."""
+    if not d or not d.get("lines"):
+        return None, ()
+    try:
+        if _b1_load() and _B1.get("shadow") is not None:
+            rec = _B1["shadow"].classify(
+                d, room, popup_kind=popup_kind, popups=POPUPS,
+                entry_frame_state=lambda r, frame: _entry_frame_state(r, frame, foreground_checked=True),
+                is_live_list=is_live_list, is_lock_screen=is_lock_screen,
+                is_login_page=is_login_page,
+                host_state=globals().get("host_state"))
+            return rec.get("category"), tuple(rec.get("popup_kinds") or ())
+    except Exception:
+        pass
+    # shadow.py absent: fall back to the formal popup/list/room
+    # judgements only; anything else stays unknown (record only).
+    try:
+        kind = popup_kind(" ".join(texts(d)))
+        if kind == "应用无响应":
+            return "popup_unresponsive", (kind,)
+        if kind == "优惠券":
+            return "popup_coupon", (kind,)
+        if is_live_list(d):
+            return "still_on_list", ()
+        if page_stable(d):
+            return "entered_live_room", ()
+    except Exception:
+        pass
+    return None, ()
+
+
+def _b2_decide(mod, room=None, d=None, entry_point=None, category=None,
+               popup_kinds=None, **kw):
+    """Funnel every force-stop exit through decide_force_stop with
+    the guard + stop snapshots attached; record the decision."""
+    guard, guards, load_error = _guard_snapshot()
+    if category is None and d is not None:
+        category, kinds = _classify_frame(d, room)
+        if popup_kinds is None:
+            popup_kinds = kinds
+    if "button_xy" not in kw and d is not None:
+        _btn = [l for l in d.get("lines", [])
+                if "关闭应用" in str(l.get("text", ""))]
+        _txt = " ".join(texts(d)) if d.get("lines") else ""
+        if len(_btn) == 1 and str(_btn[0].get("text","")).strip() == "关闭应用" and all(
+                type(_btn[0].get(k)) in (int,float) and _btn[0][k] > 0 for k in ("x","y")):
+            kw["button_xy"] = (_btn[0]["x"], _btn[0]["y"])
+        elif category == "popup_unresponsive":
+            kw["button_xy"] = False
+    _fr = globals().get("_fault_record")
+    if _fr is not None:
+        _fr("close_douyin", "discovered", entry_point, category=category)
+    kw.setdefault("now",time.time())
+    dec = mod.decide_force_stop(
+        category=category, popup_kinds=popup_kinds or (),
+        entry_point=entry_point, guard=guard, guards=guards,
+        guard_load_error=load_error, stop_state=_stop_snapshot(mod), **kw)
+    if _fr is not None:
+        _fr("close_douyin", "decided", entry_point,
+            category=dec.get("path") or dec.get("category"),
+            detail=dec.get("reason", ""))
+    _LAST_FORCE_DECISION[0] = dec
+    try:
+        alog(room or "列表页", "强停判定",
+             f"entry={entry_point} category={dec.get('category')} "
+             f"action={dec.get('action')} close={dec.get('close_douyin')} "
+             f"reason={dec.get('reason')}")
+    except Exception:
+        pass
+    return dec
+
+
+def _b2_coupon_decide(mod, room, context):
+    guard, guards, load_error = _guard_snapshot()
+    dec = mod.decide_coupon_handling(
+        context, coupon_close_fails=_COUPON_CLOSE_FAILS.get(context, 0),
+        guard=guard, guards=guards, guard_load_error=load_error,
+        stop_state=_stop_snapshot(mod))
+    _LAST_FORCE_DECISION[0] = dec
+    try:
+        alog(room or "列表页", "关券判定",
+             f"context={context} action={dec.get('action')} "
+             f"fails={_COUPON_CLOSE_FAILS.get(context, 0)} "
+             f"reason={dec.get('reason')}")
+    except Exception:
+        pass
+    return dec
+
+
+_COUPON_ONCE = [None]
+def _coupon_claim_once(context, d):
+    """True if this caller handles the coupon; same frame/context a
+    second time -> False (continue original, no reclose/count/reset)."""
+    try:
+        if _COUPON_ONCE[0] is None:
+            for _p in (RUNNER_DIR, os.path.dirname(os.path.abspath(__file__))):
+                if _p not in sys.path:
+                    sys.path.insert(0, _p)
+            import batch012 as _b012
+            _COUPON_ONCE[0] = _b012.CouponOnce()
+        frame_key = (d or {}).get("request_id") or (d or {}).get("frame_id") \
+            or id(d)
+        return _COUPON_ONCE[0].claim(context, frame_key)
+    except Exception:
+        return True
+
+def _fault_try_execute(category, entry_point, action):
+    import batch012
+    ledger=batch012.FaultLedger(os.path.join(STATE_DIR,"fault-ledger.json"))
+    fid=batch012.make_fault_id("close_douyin",device=str(CFG.get("device_id") or ""),category=category)
+    ok=ledger.run_close(fid,entry_point,action,
+        lambda: not _is_guarding() and _stop_snapshot(batch2_module())["can_launch"])
+    if not ok:
+        _alert("FAULT_CLOSE_BLOCKED_OR_UNKNOWN",fault_id=fid,entry_point=entry_point)
+    return ok
+
+
+def _fault_record(kind, phase, entry_point, category=None, detail=""):
+    if batch2_module() is None:
+        return None
+    try:
+        for _p in (RUNNER_DIR, os.path.dirname(os.path.abspath(__file__))):
+            if _p not in sys.path:
+                sys.path.insert(0, _p)
+        import batch012 as _b012
+        led = _b012.FaultLedger(os.path.join(STATE_DIR, "fault-ledger.json"))
+        fid = _b012.make_fault_id(
+            kind, device=str(CFG.get("device_id") or ""), category=category)
+        return led.record(fid, phase, entry_point=entry_point,
+                          detail=detail)
+    except Exception:
+        return None
+
+def _verify_fail_record(room, detail):
+    """Batch2 2-15 + batch4 4.5: verify-click failures are
+    check+alert / diagnose only, never a force-stop, never move the
+    coordinate; record the decision, still return None."""
+    _b4m = globals().get("batch4_module")
+    mod4 = _b4m() if _b4m else None
+    if mod4 is not None:
+        frame = (globals().get("_B1_LAST_FRAME") or [None])[0] or {}
+        _slot = globals().get("LAST_PANEL_SLOT")
+        diag = mod4.verify_tap_diagnostic(
+            room, slot=_slot, tap_xy=_slot,
+            popup_seen=detail, frame_path=frame.get("frame_path"),
+            view=detail, attempts=1)
+        try:
+            alog(room, "核验诊断",
+                 f"action={diag['action']} move_coordinate=False "
+                 f"close_app=False slot={diag['slot']} detail={detail} "
+                 f"evidence={diag['evidence_needed']}")
+        except Exception:
+            pass
+    mod = batch2_module()
+    if mod is None:
+        return
+    dec = _b2_decide(mod, room=room, entry_point="verify",
+                     verify_click_fails=1)
+    if dec.get("alert"):
+        _alert("VERIFY_CLICK_FAIL", room=room, detail=detail,
+               action=dec.get("action"), reason=dec.get("reason"))
+
+
+# --- batch3 task-area / payment helpers (CALIBERS 2.4 / 3.4) ---
+_PANEL_ANCHORS = ("超级福袋", "福袋奖品", "福袋任务", "参与条件")
+
+
+def task_area_lines(d):
+    """Lucky-bag task area = panel anchor row and below (CALIBERS
+    2.4), NOT panel()'s fixed y>350 (chat rows live there when the
+    panel is closed) and not full screen.  No anchor = panel not
+    open = no task area = unconfirmed.  超级福袋助手 notification
+    text is not a panel anchor."""
+    rows = [l for l in (d or {}).get("lines", []) if l.get("y", 0) > 350]
+    anchors = [l for l in rows
+               if any(a in l.get("text", "") for a in _PANEL_ANCHORS)
+               and "超级福袋助手" not in l.get("text", "")]
+    if not anchors:
+        return []
+    top = min(l["y"] for l in anchors)
+    chat = ("加入了直播间", "说点什么", "说些什么", "大家说")
+    return [l for l in rows if l["y"] >= top - 20
+            and not any(k in l.get("text", "") for k in chat)]
+
+
+def task_area_text(d):
+    return " ".join(l.get("text", "") for l in task_area_lines(d))
+
+
+def _join_confirmed_gate(room, d):
+    """Confirmation gate: switch off = old join_confirmed(panel,
+    full, lines) verbatim; switch on = payconfirm over the anchored
+    task area only (chat / icon-area text never enters)."""
+    mod = batch3_module()
+    if mod is None:
+        return join_confirmed(panel(d)[0], " ".join(texts(d)), texts(d), room)
+    rows = task_area_lines(d)
+    return mod.join_confirmed_new(
+        room, " ".join(l.get("text", "") for l in rows),
+        task_area_lines=rows)
+
+
+def _payment_ledger(mod, pj, room, draw_epoch=None):
+    """This round's ledger: the independent store first (survives
+    guard cleanup, restart and re-entry; an unreadable store refuses
+    payment), then the pj-carried ledger; a legacy row with paid
+    totals becomes already-submitted so no second payment."""
+    _get = globals().get("_ledger_store_get")
+    if _get is not None:
+        stored = _get(mod, room, draw_epoch or (pj or {}).get("draw_epoch"))
+        if stored is None:
+            return dict(mod.new_ledger(None, room),
+                        state="unknown_result")
+        if stored.get("state") != "none":
+            return stored
+    ledger = (pj or {}).get("payment_ledger")
+    if isinstance(ledger, dict) and ledger.get("state"):
+        return ledger
+    ledger = mod.new_ledger((pj or {}).get("round_id"), room)
+    if (pj or {}).get("paid_total") or (pj or {}).get("coin_paid_total"):
+        ledger = dict(ledger, state="submitted_pending_verify",
+                      amount=1,
+                      currency=("diamond" if (pj or {}).get("paid_total")
+                                else "coin"))
+    return ledger
+
+
+def _annotate_payment_buttons(rows):
+    """Mark real payment button rows for decide_payment: is_button
+    on known button labels; a bare 确认支付 line stays unmarked
+    (dialog title) unless it is the only candidate handled by the
+    caller.  Rows are copied, OCR dicts are not mutated."""
+    out = []
+    for l in rows or ():
+        row = dict(l)
+        if row.get("text", "").strip() in (
+                "确认并不再提醒", "立即支付", "继续支付", "确认付款",
+                "确认", "支付", "确认点亮", "点亮"):
+            row["is_button"] = True
+        out.append(row)
+    return out
+
+
+def _post_join_record(room, confirmed, readable, draw_epoch):
+    """batch3开: 核验结果过decide_post_join_action再stay; 未确认
+    如实记confirmed=False守到draw+10, 不重复参加/付款。开关关无-op。"""
+    # batch4 4.4: every joined round outcome feeds the unconfirmed
+    # tracker (deduped by round_id), independent of batch3.
+    ctx = globals().get("_ROUND")
+    pending = (ctx.get() or {}).get("join_event") if ctx else None
+    if pending and pending[0] == room:
+        ctx.get().pop("join_event")
+        batch1_record("record_verify_result", pending[1], room,
+                      "confirmed" if confirmed else ("unconfirmed" if readable else "unknown"),
+                      reason=None if confirmed else ("not_confirmed" if readable else "verify_unreadable"))
+    _rec = globals().get("_record_unconfirmed_round")
+    if _rec is not None:
+        _rec(room, confirmed, draw_epoch)
+    _mark = globals().get("_probe_mark_progress")
+    if _mark is not None:
+        _mark()
+    mod = batch3_module()
+    if mod is None:
+        return None
+    dec = mod.decide_post_join_action(confirmed, readable=readable,
+                                      draw_epoch=draw_epoch)
+    try:
+        alog(room, "参加后判定",
+             f"action={dec['action']} confirmed={dec['confirmed']} "
+             f"guard_until={dec['guard_until']} reason={dec['reason']}")
+    except Exception:
+        pass
+    return dec
+
+
+
+# --- batch3 independent payment ledger + bag-tap counter stores ---
+# Persisted apart from possibly_joined (which is deleted with the
+# guard): account + stable round, diamond/coin share one slot, and
+# unknown/submitted survive restart and re-entry (Codex 3.2/3.4).
+def _store_path(name):
+    return os.path.join(STATE_DIR, name)
+
+
+def _store_lock(path):
+    """Exclusive lockfile for atomic read-modify-write; returns the
+    lock path or None on timeout (caller must refuse, fail closed)."""
+    lock = path + ".lock"
+    for _ in range(100):
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, str(os.getpid()).encode())
+            os.close(fd)
+            return lock
+        except FileExistsError:
+            try:
+                if time.time() - os.path.getmtime(lock) > 10:
+                    os.remove(lock)
+                    continue
+            except OSError:
+                pass
+            time.sleep(0.05)
+        except OSError:
+            return None
+    return None
+
+
+def _store_unlock(lock):
+    if lock:
+        try:
+            os.remove(lock)
+        except OSError:
+            pass
+
+
+def _store_load(path):
+    """(store, ok): missing file = empty store; a present but
+    unreadable store is ok=False so payment refuses instead of
+    resetting the ledger and paying twice."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
+        return {}, not os.path.exists(path+".bak")
+    except Exception:
+        return {}, False
+    if not isinstance(data,dict) or any(not isinstance(v,dict) for v in data.values()):
+        return {},False
+    for v in data.values():
+        if path.endswith("payment_ledger.json") and (not v.get("round_id") or
+                v.get("state") not in ("reserved","submitted_pending_verify","not_sent",
+                                       "unknown_result","notification_determined")):
+            return {},False
+        if path.endswith("bag_tap_counter.json") and (type(v.get("count")) is not int or v["count"]<0):
+            return {},False
+    return data, True
+
+
+def _payment_account():
+    return str(CFG.get("device_id") or globals().get("COORD_ID") or "")
+
+
+def _stable_round_id(room, draw_epoch=None):
+    ctx = {}
+    try:
+        ctx = _ROUND.get() or {}
+    except Exception:
+        ctx = {}
+    if ctx.get("stable_round_id"):
+        return str(ctx["stable_round_id"])
+    claim = ctx.get("claim") or {}
+    if claim.get("claim_key"):
+        return str(claim["claim_key"])
+    if draw_epoch:
+        return "%s@%d" % (room, int(draw_epoch))
+    if claim.get("claim_draw"):
+        return "%s@%d" % (room, int(claim["claim_draw"]))
+    return str(ctx.get("round_id") or room)
+
+
+def _ledger_store_get(mod, room, draw_epoch=None):
+    path = _store_path("payment_ledger.json")
+    store, ok = _store_load(path)
+    if not ok:
+        return None
+    return mod.store_get_ledger(store, _payment_account(),
+                                _stable_round_id(room, draw_epoch), room)
+
+
+def _ledger_store_reserve(mod, room, draw_epoch, amount, currency):
+    """Atomically reserve before tapping.  Returns (ledger, ok);
+    ok=False (already used / store unreadable / lock timeout / write
+    failure) means do not tap."""
+    path = _store_path("payment_ledger.json")
+    lock = _store_lock(path)
+    if lock is None:
+        return None, False
+    try:
+        store, ok = _store_load(path)
+        if not ok:
+            return None, False
+        store, ledger, ok = mod.store_reserve(
+            store, _payment_account(),
+            _stable_round_id(room, draw_epoch), room, amount, currency)
+        if not ok:
+            return ledger, False
+        if not _atomic_json(path, store):
+            return None, False
+        return ledger, True
+    finally:
+        _store_unlock(lock)
+
+
+def _ledger_store_transition(mod, room, draw_epoch, outcome,
+                             explicit_evidence=False):
+    """Write not_sent/unknown/submitted/notification outcome to the
+    independent store; called before the next screen read."""
+    path = _store_path("payment_ledger.json")
+    lock = _store_lock(path)
+    if lock is None:
+        return None, False
+    try:
+        store, ok = _store_load(path)
+        if not ok:
+            return None, False
+        store, ledger, ok = mod.store_transition(
+            store, _payment_account(),
+            _stable_round_id(room, draw_epoch), room, outcome,
+            explicit_evidence=explicit_evidence)
+        if not ok:
+            return ledger, False
+        if not _atomic_json(path, store):
+            return None, False
+        return ledger, True
+    finally:
+        _store_unlock(lock)
+
+
+def _bag_tap_gate(room, draw_epoch=None):
+    """Batch3: reserve one bag-icon tap in the persistent
+    account+round counter (max 6 total across first open, slot
+    change, task refill and verify reopen).  Switch off: always
+    allowed, nothing counted (old behaviour verbatim)."""
+    mod = batch3_module()
+    if mod is None:
+        return True
+    path = _store_path("bag_tap_counter.json")
+    lock = _store_lock(path)
+    if lock is None:
+        return False
+    try:
+        store, ok = _store_load(path)
+        if not ok:
+            return False
+        store, rec, ok = mod.bag_tap_reserve(
+            store, _payment_account(), canon_room(room),
+            draw_epoch=draw_epoch, now=time.time())
+        if not _atomic_json(path, store):
+            return False
+        if not ok:
+            alog(room, "点图标",
+                 f"点福袋已达合计{rec.get('count')}次上限, "
+                 f"拒绝第7下, 未确认仍守房")
+        return ok
+    finally:
+        _store_unlock(lock)
+
+
+def _bag_tap_bind(room, draw_epoch):
+    mod = batch3_module()
+    if mod is None or not draw_epoch:
+        return
+    path = _store_path("bag_tap_counter.json")
+    lock = _store_lock(path)
+    if lock is None:
+        return
+    try:
+        store, ok = _store_load(path)
+        if not ok:
+            return
+        store, _rec = mod.bag_tap_bind_draw(
+            store, _payment_account(), canon_room(room), draw_epoch,
+            now=time.time())
+        _atomic_json(path, store)
+    finally:
+        _store_unlock(lock)
+
+
+def _foreground_lines(d):
+    """Foreground transaction area lines for decide_payment."""
+    mod = batch3_module()
+    if mod is None:
+        return list((d or {}).get("lines", []))
+    return mod.foreground_transaction_lines(
+        (d or {}).get("lines", []), task_area_lines(d))
+
+
+def payment_notification_entry(outcome, room=None, draw_epoch=None):
+    """batch3通知定性入口(3-11): 读到抖音通知定性(paid/not_paid)时
+    回写独立账本+pj终态, 保留原始状态(history/prior_state); 无通知
+    时状态停submitted_pending_verify/unknown, 不重复付。余额变化
+    不作证据, 此入口不接余额。"""
+    mod = batch3_module()
+    if mod is None:
+        return False
+    try:
+        pj = load_possibly_joined()
+    except Exception:
+        pj = None
+    target_room = room or (pj or {}).get("room")
+    if not target_room:
+        return False
+    if pj and room and canon_room(pj.get("room", "")) != canon_room(room):
+        return False
+    draw = draw_epoch or (pj or {}).get("draw_epoch")
+    ledger, ok = _ledger_store_transition(mod, target_room, draw, outcome)
+    if not ok:
+        # fall back to the pj-carried ledger for rounds reserved
+        # before the independent store existed
+        if pj:
+            ledger, ok = mod.ledger_apply_notification(
+                _payment_ledger(mod, pj, target_room), outcome)
+        if not ok:
+            alog(target_room, "付款通知定性",
+                 f"outcome={outcome} 账本状态不接受定性, "
+                 f"不改账本不补付")
+            return False
+    if pj:
+        record = dict(pj, payment_ledger=ledger)
+        _atomic_json(POSSIBLY_JOINED_PATH, record)
+    alog(target_room, "付款通知定性",
+         f"outcome={outcome} 原始状态{ledger.get('prior_state')} "
+         f"账本终态notification_determined, 不自动补付")
+    return True
+
 def alog(room, action, result, t0=None, **kw):
     # Gemini 2026-12-20: repeat-log throttle, key actions never throttled,
     # heartbeat (write_status) still updated when throttled.
+    _b1_raw_alog(room, action, result, kw)  # batch1: unthrottled raw copy
     t1 = time.time()
     if t0 is None: t0 = t1
     emit, summaries = (True, [])
@@ -438,11 +2676,14 @@ def _gate_checkpoint():
     _GATE_GUARD.checkpoint()
 
 def _device_action(func, *args, **kwargs):
+    if _DISPATCH_DEADLINE.get() is not None and time.time() >= _DISPATCH_DEADLINE.get():
+        raise TimeoutError("gate_deadline")
     if not CFG.get("four_conditions"):
         return DEVICE_LOCK.perform(func, *args, **kwargs)
     if _GATE_GUARD is None:
         raise GateUnknownTimeout("看守器未启动，禁止设备操作")
-    with _GATE_GUARD.action():
+    deadline = _DISPATCH_DEADLINE.get()
+    with (_GATE_GUARD.action(deadline=deadline) if deadline is not None else _GATE_GUARD.action()):
         return DEVICE_LOCK.perform(func, *args, **kwargs)
 
 def _is_adb_transport_command(args, kwargs):
@@ -475,9 +2716,50 @@ def coord_publish(doing="", force=False):
         return
     if COORD is None or (not force and time.time() - _coord_pub_at[0] < 10):
         return
+    previous = _coord_pub_at[0]
     _coord_pub_at[0] = time.time()
+    def publish(*args, **kwargs):
+        ok = COORD.publish(*args, **kwargs)
+        if ok is False and doing == "进房" and CFG.get("batch4_enabled") is True:
+            _coord_pub_at[0] = previous  # retry on next status, never bypass the lock
+        return ok
     try:
-        COORD.publish(COORD_ID, queue, GUARD, COORD_RECENT, COORD_BROWSE_DUE[0], doing, nobag=dict(nobag_until), prize_skips=dict(prize_skip_until))
+        _b6m = globals().get("batch6_module")
+        if _b6m is not None and _b6m() is not None:
+            # batch6: share the hour-stop records (room_key -> until)
+            # and this device's own seen-clear/deferred checklist
+            # states; claim/seen/deferred/expired stay separate
+            # fields in coord patrol_checks.
+            _now = time.time()
+            _skips = dict(prize_skip_until)
+            _gate = _non_iphone_gate()
+            for _room, _rec in list(_gate.stops.items()):
+                if _rec.get("until", 0) > _now:
+                    _skips[room_key(_room)] = max(
+                        _skips.get(room_key(_room), 0), _rec["until"])
+            _checks = {}
+            for _e in _patrol_checklist().entries:
+                if _e.state == "seen" and _e.seen_source == "self":
+                    _checks[_e.room] = {
+                        "seen_clear_at": _e.updated_at,
+                        "result": _e.seen_result}
+                elif _e.state == "deferred" and not _e.reason.startswith("peer_"):
+                    _checks[_e.room] = {
+                        "deferred_at": _e.updated_at,
+                        "result": _e.reason}
+            try:
+                publish(COORD_ID, queue, GUARD, COORD_RECENT,
+                              COORD_BROWSE_DUE[0], doing,
+                              nobag=dict(nobag_until),
+                              prize_skips=_skips,
+                              patrol_checks=_checks)
+            except TypeError:
+                publish(COORD_ID, queue, GUARD, COORD_RECENT,
+                              COORD_BROWSE_DUE[0], doing,
+                              nobag=dict(nobag_until),
+                              prize_skips=_skips)
+            return
+        publish(COORD_ID, queue, GUARD, COORD_RECENT, COORD_BROWSE_DUE[0], doing, nobag=dict(nobag_until), prize_skips=dict(prize_skip_until))
     except Exception:
         pass
 def coord_sync():
@@ -490,9 +2772,29 @@ def coord_sync():
         _pid, peer = COORD.peer_of(COORD.read_state(), COORD_ID)
         COORD_PEER[0] = peer
         if not peer:
-            COORD_SHADOW[:] = []; return
+            COORD_SHADOW[:] = []
+            _apply_peer = globals().get("_patrol_apply_peer")
+            if _apply_peer is not None:
+                _apply_peer(time.time())
+            return
         now = time.time()
-        COORD_SHADOW[:] = COORD.shadow_peer_queue(peer, now) if hasattr(COORD, "shadow_peer_queue") else []
+        if hasattr(COORD, "shadow_peer_queue"):
+            if batch5_module() is not None:
+                # batch5: shadow entries carry eligible three-state
+                # (computed for this account) + peer_claimed; a
+                # peer-claimed top round still blocks redmi yield.
+                try:
+                    COORD_SHADOW[:] = COORD.shadow_peer_queue(
+                        peer, now,
+                        followed_rooms=CFG.get("followed_rooms"),
+                        room_key=room_key)
+                except TypeError:
+                    COORD_SHADOW[:] = _known_rounds(
+                        COORD.shadow_peer_queue(peer, now), peer=peer)
+            else:
+                COORD_SHADOW[:] = COORD.shadow_peer_queue(peer, now)
+        else:
+            COORD_SHADOW[:] = []
         takeover = not COORD.peer_alive(peer, now)
         # 不把本机队列塞进COORD_SEEN(Codex二轮: 条目被删后影子轮永不重生成,
         # 对方释放认领也无法合法接管); 去重靠下面queue同批次检查
@@ -515,10 +2817,18 @@ def coord_sync():
                 if any(room_key(m.get("room", "")) == batch[0] and abs(m.get("draw", 0) - q["draw"]) < 90 for m in queue):
                     continue
                 COORD_SEEN.add(batch)
-                queue.append({"room": q.get("room"), "prize": q.get("prize"), "draw": q["draw"],
-                              "found_at": q.get("found_at"), "shared_from": "shadow_unclaimed",
-                              "followed_known": COORD.followed_known(room_key, q.get("room"), CFG.get("followed_rooms"))})
+                _fk = COORD.followed_known(room_key, q.get("room"), CFG.get("followed_rooms"))
+                _entry = {"room": q.get("room"), "prize": q.get("prize"), "draw": q["draw"],
+                          "found_at": q.get("found_at"), "shared_from": "shadow_unclaimed",
+                          "followed_known": _fk}
+                if batch5_module() is not None:
+                    _entry["eligible"] = q.get("eligible", _fk)
+                    _entry["peer_claimed"] = bool(q.get("peer_claimed"))
+                queue.append(_entry)
                 alog(q.get("room"), "协同", f"影子轮到期对方未认领, 生成本机条目待原子认领 {q.get('prize')} {iso(q['draw'])}开奖")
+        _apply_peer = globals().get("_patrol_apply_peer")
+        if _apply_peer is not None:
+            _apply_peer(now)
         if imp or queue:
             queue.sort(key=lambda x: x["draw"]); save_queue()
     except Exception as e:
@@ -607,7 +2917,7 @@ def prize_category(name):
 prize_skip_until = {}  # room_key -> 本时段跳过到期epoch, 共享给对方台
 def _is_trio_room(room):
     return any(x in str(room or "") for x in ("陈泽", "陈伯", "旭旭宝宝"))
-def _record_prize_seen(room, st, new_name, skip_until=None):
+def _record_prize_seen(room, st, new_name, skip_until=None, board_note=None):
     """记录本次明确读到的奖品; 类别变了记prize_change(旧->新/时间/发现手机)。
     旧奖品未知时: 明确不抽产品才记一条(只写当前奖品), 目标奖品首次见到不冒充变化。"""
     if not new_name:
@@ -622,6 +2932,8 @@ def _record_prize_seen(room, st, new_name, skip_until=None):
               "new_prize": new_name, "ts": iso(now), "device": COORD_ID,
               "period_label": _pl, "period_start": iso(_ps), "period_end": iso(_pe),
               "skip_until": iso(skip_until) if skip_until else None}
+        if board_note:
+            ev["board_note"] = board_note
         st["prize_change"] = ev
     st["last_prize_type"] = new_name
     st["prize_seen_at"] = now
@@ -705,6 +3017,36 @@ def load_room_state():
             room_state = _merge_room_state(json.load(open(path, encoding="utf-8"))); break
         except Exception:
             room_state = {}
+    _b6m = globals().get("batch6_module")
+    _b6 = _b6m() if _b6m is not None else None
+    if _b6 is not None:
+        # batch6 6.3: tier residue cleaned from config and stored
+        # state together (isolation seed entry deleted whole,
+        # other rooms keep normal cooldowns); no hourly seed is
+        # re-created.  Legacy seed segment below does not run.
+        _cfg2, _rooms2, _removed = _b6.clean_legacy_state(
+            CFG, room_state)
+        CFG.clear(); CFG.update(_cfg2)
+        room_state = _rooms2
+        if _removed:
+            alog("列表页", "巡房清单",
+                 f"删分档残留清理{len(_removed)}项: {_removed[:8]}")
+        # expire stale board stop fields so the board never shows
+        # last hour's stop as current
+        _now = time.time()
+        for _st in room_state.values():
+            if isinstance(_st, dict) and \
+                    (_st.get("period_skip_until") or 0) <= _now:
+                for _f in ("non_iphone_category", "non_iphone_until",
+                           "non_iphone_prize", "non_iphone_at",
+                           "period_skip_product", "period_skip_at"):
+                    _st.pop(_f, None)
+        save_room_state()
+        _sync_nobag_until()
+        _non_iphone_gate()
+        _patrol_checklist()
+        _peer_dedup()
+        return
     # 琦儿直接60分钟隔离不重新计数: 无历史状态时首次检查也排在1小时后
     for name in QIER_HOURLY_ROOMS:
         rk = room_key(name)
@@ -728,7 +3070,12 @@ def _rstate(room):
     return rk, st
 def no_icon_cooldown_s(room, consecutive):
     """无图标冷却统一口径(2026-12-21用户取消名单分档): 首次8分钟, 连续>=2次15分钟;
-    琦儿具名规矩每小时最多查1次, 冷却60分钟。"""
+    琦儿具名规矩每小时最多查1次, 冷却60分钟。
+    batch6开: 具名限次删除, 各房同等待(patrol.no_icon_cooldown_s)。"""
+    _b6m = globals().get("batch6_module")
+    _b6 = _b6m() if _b6m is not None else None
+    if _b6 is not None:
+        return _b6.no_icon_cooldown_s(consecutive)
     if any(a in str(room or "") for a in QIER_HOURLY_ROOMS):
         return 3600
     return 900 if consecutive >= 2 else 480
@@ -749,6 +3096,9 @@ def record_no_icon(room, complete=True, reason=None):
         return int(st["next_scan_at"] - now), st.get("consecutive_no_icon", 0)
     st["consecutive_no_icon"] = st.get("consecutive_no_icon", 0) + 1
     nobag_count[rk] = st["consecutive_no_icon"]
+    # batch1: complete observation, no bag -> layer1 only
+    batch1_record("record_entry", _B1_CTX.get("round_id")
+                  or "entry:%s:%d" % (room, int(now)), room, "no_bag")
     wait_s = no_icon_cooldown_s(room, st["consecutive_no_icon"])
     st["next_scan_at"] = max(now + wait_s, st.get("period_skip_until") or 0)
     nobag_until[rk] = st["next_scan_at"]; save_room_state()
@@ -765,8 +3115,20 @@ def record_target_prize(room, prize):
     _record_prize_seen(room, st, clean_prize_name(prize))
     if st.get("next_scan_at", 0) <= time.time():
         st["next_scan_at"] = 0; nobag_until.pop(rk, None)
+    _b6m = globals().get("batch6_module")
+    if _b6m is not None and _b6m() is not None and \
+            (st.get("period_skip_until") or 0) <= time.time():
+        # stop hour over: clear stale board annotation fields
+        for _f in ("non_iphone_category", "non_iphone_until",
+                   "non_iphone_prize", "non_iphone_at",
+                   "period_skip_product", "period_skip_at"):
+            st.pop(_f, None)
     save_room_state()
 def record_non_target(room, prize, product=None):
+    # batch1: non-compliant prize -> layer1 only, never layer2/3
+    batch1_record("record_entry", _B1_CTX.get("round_id")
+                  or "entry:%s:%d" % (room, int(time.time())), room,
+                  "prize_noncompliant")
     """非目标奖品: 明确识别出不抽的产品(电瓶车/拍立得等)只取消1小时
     (2026-12-21用户改定, 取代本时段跳过), 双台共享, 1小时后再去看;
     三人房会员红包是iPhone单独入口不取消防误伤。没读清维持15/30/45
@@ -775,23 +3137,85 @@ def record_non_target(room, prize, product=None):
     st["non_target_streak"] = st.get("non_target_streak", 0) + 1
     wait_s = non_target_cooldown_s(st["non_target_streak"])
     skip_until = None
+    board_note = None
+    _b6m = globals().get("batch6_module")
+    _b6 = _b6m() if _b6m is not None else None
+    if _b6 is not None:
+        # batch6 6.2: 所有奖品发现入口共用停巡记录; 明确非iPhone
+        # (含三人房明确产品)停巡到整点, 奖品不清不触发; 无论第5批
+        # 开关如何都不走旧+3600/删同房队列旁路, 已排轮保留。
+        if product:
+            _display = clean_prize_name(prize, product) or product
+            _record_gate = globals().get("_record_non_iphone_gate")
+            _trig = bool(_record_gate is not None and _record_gate(
+                room, product, _display))
+            _until = _gate_stop_until(room, now)
+            _next = min(now + wait_s, _until) if _until else now + wait_s
+            if _trig and _until:
+                _next = _until
+            st["next_scan_at"] = _next
+            nobag_until[rk] = _next
+            save_room_state()
+            return int(_next - now), st["non_target_streak"]
+        # 奖品不清: 不触发停巡, 只普通冷却且不跨已有停巡整点
+        _until = _gate_stop_until(room, now)
+        _next = min(now + wait_s, _until) if _until else now + wait_s
+        st["next_scan_at"] = _next
+        nobag_until[rk] = _next
+        save_room_state()
+        return int(_next - now), st["non_target_streak"]
+    _b5 = batch5_module()
     if product and not _is_trio_room(room):
-        skip_until = now + 3600  # 2026-12-21用户改定: 只取消1小时, 不是整个时段
-        st["period_skip_until"] = skip_until
-        st["period_skip_product"] = product
-        st["period_skip_at"] = now
-        prize_skip_until[rk] = skip_until
-        _before = len(queue)
-        queue[:] = [q for q in queue if room_key(q.get("room", "")) != rk
-                    or q.get("shared_from") == "user" or q.get("_recover_guard")]
-        if len(queue) != _before:
-            save_queue()
-    _record_prize_seen(room, st, clean_prize_name(prize, product), skip_until=skip_until)
-    st["next_scan_at"] = max(now + wait_s, skip_until or 0,
-                             st.get("period_skip_until") or 0 if (st.get("period_skip_until") or 0) > now else 0)
+        if _b5 is not None:
+            # batch5 5.6: clearly-non-target cancels only the rest of
+            # the current clock hour (next_clock_hour, not +3600);
+            # shared skip / next scan / log share one skip_until;
+            # other cooldowns are capped at the hour; already-queued
+            # rounds are never deleted (queue deletion segment gone).
+            _dec = _b5.non_target_skip_decision(
+                now, True,
+                other_cooldown_until=max(
+                    now + wait_s, st.get("period_skip_until") or 0),
+                room=room,
+                old_prize=clean_prize_name(st.get("last_prize_type")),
+                new_prize=clean_prize_name(prize, product) or product)
+            skip_until = _dec["skip_until"]
+            board_note = _dec.get("board_note")
+            st["period_skip_until"] = skip_until
+            st["period_skip_product"] = product
+            st["period_skip_at"] = now
+            prize_skip_until[rk] = skip_until
+            if board_note:
+                st["board_note"] = board_note
+        else:
+            skip_until = now + 3600  # 2026-12-21用户改定: 只取消1小时, 不是整个时段
+            st["period_skip_until"] = skip_until
+            st["period_skip_product"] = product
+            st["period_skip_at"] = now
+            prize_skip_until[rk] = skip_until
+            _before = len(queue)
+            queue[:] = [q for q in queue if room_key(q.get("room", "")) != rk
+                        or q.get("shared_from") == "user" or q.get("_recover_guard")]
+            if len(queue) != _before:
+                save_queue()
+    _record_prize_seen(room, st, clean_prize_name(prize, product),
+                       skip_until=skip_until, board_note=board_note)
+    if _b6 is not None:
+        # other cooldowns never extend past the stop hour
+        _gate_until = _gate_stop_until(room, now)
+        _next = max(now + wait_s, skip_until or 0)
+        st["next_scan_at"] = min(_next, _gate_until) \
+            if _gate_until else _next
+    elif _b5 is not None and skip_until:
+        # next scan capped at the clock hour, same value everywhere
+        st["next_scan_at"] = skip_until
+    else:
+        st["next_scan_at"] = max(now + wait_s, skip_until or 0,
+                                 st.get("period_skip_until") or 0 if (st.get("period_skip_until") or 0) > now else 0)
     nobag_until[rk] = st["next_scan_at"]; save_room_state()
     if skip_until:
-        coord_publish("奖品变不抽产品取消1小时", force=True)
+        coord_publish("奖品变不抽产品取消到整点" if _b5 is not None
+                      else "奖品变不抽产品取消1小时", force=True)
     return int(st["next_scan_at"] - now), st["non_target_streak"]
 def record_uncertain_cooldown(room, secs):
     """奖品判不确定(审计2026-12-19深夜9次重进占382秒): 同一轮只读一次,
@@ -856,8 +3280,13 @@ def _guard_alert(room, kind, ctx):
     _append("alerts", {"ts": iso(), "kind": kind, "room": room, "src": "runner",
                        "incident_id": COORD_ID + "-" + ctx["round_id"], "escalate": True})
 
-def save_possibly_joined(room, prize, draw_epoch, state="possibly_joined", paid_total=None, coin_paid_total=None):
-    """单台同时只守一轮，拒绝覆盖别轮。守房时间和认领时间分开。"""
+def save_possibly_joined(room, prize, draw_epoch, state="possibly_joined", paid_total=None, coin_paid_total=None,
+                         cleanup_done=None, payment_ledger=None,
+                         cleanup_evidence=None):
+    """单台同时只守一轮，拒绝覆盖别轮。守房时间和认领时间分开。
+    batch2开: 记录带cleanup_done(同轮沿用旧值, stay收尾回写True);
+    batch3开: 记录带payment_ledger(同轮沿用旧账本, 新轮new_ledger,
+    调用方显式传入的账本优先)。开关关记录形状与旧版逐字相同。"""
     ctx = _ROUND.get()
     if not ctx: return False
     old = load_possibly_joined() or {}
@@ -868,6 +3297,22 @@ def save_possibly_joined(room, prize, draw_epoch, state="possibly_joined", paid_
                   round_id=ctx["round_id"], claim=ctx.get("claim"), saved_at=time.time(),
                   paid_total=max(old.get("paid_total", 0), paid_total or 0),
                   coin_paid_total=max(old.get("coin_paid_total", 0), coin_paid_total or 0))
+    _b2 = batch2_module()
+    if _b2 is not None:
+        record["cleanup_done"] = bool(
+            cleanup_done if cleanup_done is not None
+            else old.get("cleanup_done"))
+        record["cleanup_evidence"] = bool(
+            cleanup_evidence if cleanup_evidence is not None
+            else old.get("cleanup_evidence"))
+    _b3 = batch3_module()
+    if _b3 is not None:
+        if payment_ledger is not None:
+            record["payment_ledger"] = payment_ledger
+        elif isinstance(old.get("payment_ledger"), dict):
+            record["payment_ledger"] = old["payment_ledger"]
+        else:
+            record["payment_ledger"] = _payment_ledger(_b3, old, room)
     try:
         if not _atomic_json(POSSIBLY_JOINED_PATH, record) or load_possibly_joined() != record:
             return False
@@ -886,12 +3331,16 @@ def load_possibly_joined():
     for path in (POSSIBLY_JOINED_PATH, POSSIBLY_JOINED_PATH + ".bak"):
         try:
             with open(path, encoding="utf-8") as fh: row = json.load(fh)
+            if CFG.get("batch2_enabled") is True and (not isinstance(row,dict) or not row or not row.get("room") or not row.get("state")):
+                raise ValueError("invalid guard record")
             if not row: return None
             if not row.get("round_id"):
                 row["round_id"] = "legacy-" + hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
             return row
         except FileNotFoundError: continue
-        except Exception: corrupt = True
+        except Exception:
+            if CFG.get("batch2_enabled") is True: raise
+            corrupt = True
     if corrupt: raise ValueError("possibly_joined unreadable")
     return None
 
@@ -921,6 +3370,24 @@ def _finish_guard(room, reason):
     if reason != "result_popup" and (GUARD.get("state") == "unknown" or GUARD["draw_epoch"] > time.time()):
         raise RuntimeError("missing end evidence")
     if reason == "result_popup": ctx["result_seen"] = True
+    if batch2_module() is not None:
+        # 开奖后满10秒且收尾有证据才清理; 写失败保留守房记录待重启续守,
+        # 绝不先清记录再假装收尾完成。
+        if reason != "result_popup" and \
+                time.time() < float(GUARD.get("draw_epoch") or 0) + 10:
+            raise RuntimeError("guard cleanup before draw+10s refused")
+        if reason != "result_popup" and not (ctx.get("cleanup_observed") or
+                (GUARD.get("cleanup_done") is True and GUARD.get("cleanup_evidence") is True)):
+            raise RuntimeError("missing cleanup evidence")
+        source = load_possibly_joined()
+        if not source or source.get("round_id") != ctx["round_id"]:
+            raise RuntimeError("guard source missing, keep guard")
+        if not save_possibly_joined(
+                room, GUARD.get("prize", ""),
+                GUARD.get("draw_epoch", 0),
+                state=GUARD.get("state", "possibly_joined"),
+                cleanup_done=True, cleanup_evidence=True):
+            raise RuntimeError("guard cleanup write failed, keep guard")
     if load_possibly_joined() and not DEVICE_LOCK.perform(clear_possibly_joined, ctx["round_id"]):
         raise RuntimeError("guard changed, keep state")
     ctx["finished"] = True
@@ -1022,7 +3489,12 @@ def room_key(name):
     return k or str(name)
 def is_followed(name):
     """只抽用户已关注主播(2026-12-17 08:28用户: 没给你关注别去抽)。
-    followed_rooms未配置时不限制(旧行为); 配置后名单外房不进不参加。"""
+    followed_rooms未配置时不限制(旧行为); 配置后名单外房不进不参加。
+    batch4开: 三态 followed_status() is True 才算已关注, 资格未知
+    (None) hold 不继续, 也不压成明确未关注 (旧调用方签名不变)。"""
+    _b4m = globals().get("batch4_module")
+    if _b4m is not None and _b4m() is not None:
+        return followed_status(name) is True
     followed = CFG.get("followed_rooms")
     if not followed:
         return False  # 空名单fail-closed(Codex四轮: 曾当不限制放行未关注房)
@@ -1067,8 +3539,12 @@ def dedupe_queue_entries(entries):
     for q in entries or []:
         dup = None
         for kept in out:
-            if room_key(kept.get("room", "")) == room_key(q.get("room", "")) and \
-                    abs((kept.get("draw") or 0) - (q.get("draw") or 0)) < 90:
+            _b5 = batch5_module()
+            _same_batch = (_b5.dedupe_same_batch(kept.get("draw") or 0,
+                                                 q.get("draw") or 0)
+                           if _b5 is not None else
+                           abs((kept.get("draw") or 0) - (q.get("draw") or 0)) < 90)
+            if room_key(kept.get("room", "")) == room_key(q.get("room", "")) and _same_batch:
                 dup = kept
                 break
         if dup is None:
@@ -1083,6 +3559,20 @@ def save_queue():
     # 落盘前同轮去重, 清掉房名变体双条目(2026-12-25朱瓜瓜)。
     queue[:] = dedupe_queue_entries(queue)
     return _atomic_json(os.path.join(STATE_DIR, "queue.json"), queue)
+
+def _user_reminder_notify(room, draw, kind, message):
+    """提醒找不到/过期显式通知去重: 同房+开奖+类型只通知一次,
+    不自搜不自关注。返回是否本次发出。"""
+    key = "%s|%s|%s" % (room, int(draw or 0), kind)
+    _seen = globals().setdefault("_USER_NOTIFY_SEEN", set())
+    if key in _seen:
+        return False
+    _seen.add(key)
+    _alert("USER_REMINDER_" + kind.upper(), room=room,
+           draw_at=iso(draw) if draw else None, message=message)
+    alog(room, "用户提醒通知", message)
+    return True
+
 
 def import_user_queue():
     """原子接管用户提醒快照并合并进本机队列。
@@ -1128,6 +3618,93 @@ def import_user_queue():
                 continue
             now = time.time()
             all_valid = True
+            _b5 = batch5_module()
+            if _b5 is not None:
+                # batch5 5.3: normalize every reminder first (unknown
+                # prize stays unknown, never default iPhone; draw>now
+                # kept even within 20s, the +20 early-void is deleted;
+                # expired draw<=now deleted + user told; not in the
+                # followed list -> tell the user, keep the ticket in
+                # queue待确认, never self-search/self-follow; guarding
+                # reminder queues without tearing the guard), then
+                # dedupe the batch to one ticket per room+draw.
+                _decisions = []
+                for it in items:
+                    if not isinstance(it, dict) or not it.get("room"):
+                        all_valid = False
+                        continue
+                    _room = str(it["room"])
+                    _existing = next(
+                        (q for q in queue
+                         if canon_room(q.get("room", "")) == canon_room(_room)
+                         and q.get("shared_from") == "user"
+                         and q.get("draw", 0) > now), None)
+                    _decisions.append(_b5.normalize_user_reminder(
+                        it, now,
+                        found_in_followed=followed_status(_room),
+                        guarding=bool(GUARD), existing=_existing))
+                _tickets = _b5.dedupe_user_reminders(
+                    [d.get("ticket") for d in _decisions])
+                _ticket_ids = {id(t) for t in _tickets}
+                for _dec in _decisions:
+                    _ticket = _dec.get("ticket")
+                    _room = (_ticket or {}).get("room")
+                    if _dec["action"] == "expired_delete_ticket":
+                        globals().get("_user_reminder_notify", lambda *a: alog(a[0], "用户提醒通知", a[3]))(
+                            _room, (_ticket or {}).get("draw"), "expired",
+                            _dec.get("message") or "提醒轮次已过期, 没赶上")
+                        continue
+                    if _dec["action"] == "duplicate_keep_first_draw":
+                        alog(_room, "用户提醒",
+                             "重复提醒不顺延, 首次收票绝对开奖固化 "
+                             + iso(_ticket["draw"]))
+                        continue
+                    if _dec["action"] == "invalid_no_time":
+                        all_valid = False
+                        alog(_room, "用户提醒",
+                             "提醒无开奖时间/剩余分钟, 告知用户待补, 不导入")
+                        continue
+                    if id(_ticket) not in _ticket_ids:
+                        continue  # duplicate reminder: one ticket only
+                    _draw = _ticket["draw"]
+                    hit = None
+                    for q in queue:
+                        if canon_room(q.get("room", "")) == canon_room(_room) and q.get("draw") == _draw:
+                            hit = q
+                            break
+                    if hit is not None:
+                        if hit.get("shared_from") != "user":
+                            hit["shared_from"] = "user"
+                            hit["source"] = "user"
+                            hit["user_priority"] = True
+                            alog(_room, "用户提醒", f"已有队列条目补来源标用户提醒 {iso(_draw)}开奖")
+                        continue
+                    _fk = followed_status(_room)
+                    queue.append({
+                        "room": _room,
+                        "prize": _ticket.get("prize") or "未知待核",
+                        "prize_unknown": bool(_ticket.get("prize_unknown")),
+                        "draw": _draw, "found_at": iso(),
+                        "shared_from": "user", "source": "user",
+                        "label": "用户提醒", "user_priority": True,
+                        "page_kind": "target",
+                        "followed_known": _fk, "eligible": _fk})
+                    imported += 1
+                    if _dec["action"] == "notify_not_found":
+                        globals().get("_user_reminder_notify", lambda *a: alog(a[0], "用户提醒通知", a[3]))(
+                            _room, _draw, "not_found",
+                            (_dec.get("message") or
+                             f"关注列表找不到 {_room}, 请确认")
+                            + " 票保留队列待确认, 不自搜不自关注")
+                    elif _dec["action"] == "queue_do_not_interrupt_guard":
+                        alog(_room, "用户提醒",
+                             f"用户提醒轮次导入队列 {_ticket.get('prize') or '未知待核'} "
+                             f"{iso(_draw)}开奖 已守房不拆守房, 守完再返")
+                    else:
+                        alog(_room, "用户提醒",
+                             f"用户提醒轮次导入队列 {_ticket.get('prize') or '未知待核'} "
+                             f"{iso(_draw)}开奖 本账号关注状态={_fk}")
+                items = []  # batch5 branch consumed the snapshot
             for it in items:
                 if not isinstance(it, dict):
                     all_valid = False
@@ -1180,13 +3757,17 @@ def import_user_queue():
         _USER_QUEUE_IMPORT_LOCK.release()
 def load_queue():
     global queue
+    # batch5: the +20s early-void is deleted (draw>now kept, user
+    # reminders within 20s survive a restart); switch off = old +20.
+    _keep_after = time.time() if batch5_module() is not None \
+        else time.time() + 20
     try:
         q = json.load(open(os.path.join(STATE_DIR, "queue.json"), encoding="utf-8"))
-        queue = [x for x in q if x.get("draw", 0) > time.time() + 20]
+        queue = [x for x in q if x.get("draw", 0) > _keep_after]
     except Exception:
         try:
             q = json.load(open(os.path.join(STATE_DIR, "queue.json.bak"), encoding="utf-8"))
-            queue = [x for x in q if x.get("draw", 0) > time.time() + 20]
+            queue = [x for x in q if x.get("draw", 0) > _keep_after]
         except Exception:
             queue = []
     save_queue()
@@ -1195,6 +3776,13 @@ def prize_priority(prize, room=None):
     # 只在两轮开奖差<180秒只能选一轮时分高下; 差在窗口外按开奖先后两轮都抽。
     # 2026-12-16 23:36实测: 陈伯会员红包队列prize被截断成"总10钻石..."无iPhone字样,
     # 只看奖品文字与琦儿红米同级, 按最早选了琦儿丢陈伯iPhone轮; 红包房按房名判iPhone级。
+    _b5 = batch5_module()
+    if _b5 is not None:
+        # batch5 5.1: tier by prize text only, host-name promotion
+        # deleted (陈伯 iPad is tier 3, not iPhone tier); unknown
+        # prize maps to 2 for legacy callers.
+        _tier = _b5.prize_tier(prize)
+        return 2 if _tier is None else _tier
     if room and any(r in str(room) for r in ("陈伯", "陈泽", "旭旭宝宝")): return 0
     _p = _ACCESSORY_RE.sub("", ocr_fix(prize)) if "_ACCESSORY_RE" in globals() else ocr_fix(prize)
     if re.search(r"iPhone|苹果\s*(?:1[678]|Duo)", _p, re.I): return 0
@@ -1203,6 +3791,9 @@ def prize_priority(prize, room=None):
 def is_low_value_phone(prize):
     """低价值手机(2026-12-19用户双台规则): 非iPhone/MacBook的手机奖品;
     iPad/平板不在此列(供给<5时iPad口径不变)。"""
+    _b5 = batch5_module()
+    if _b5 is not None:
+        return _b5.is_low_value_phone(prize)
     if prize_priority(prize) <= 1: return False  # iPhone/MacBook都不是低价值
     _p = _ACCESSORY_RE.sub("", normalize_prize_text(prize or ""))
     if re.search(r"iPad|平板", _p, re.I): return False
@@ -1211,6 +3802,33 @@ def xiaomi_low_value_gate(prize, secs, known_rounds, now, room=None):
     """低价值门禁(iPhone优先)纯函数(2026-12-19用户: 有iPhone优先iPhone, 红米除非
     2分钟内开奖且同时iPhone在5分钟之后才参加)。返回(放行, 原因, 最近顶级轮)。
     known_rounds=本机队列+对方影子队列; 同批次/未关注轮不算。"""
+    _b5 = batch5_module()
+    if _b5 is not None:
+        # batch5 5.1: peer-claimed top round still blocks, explicitly
+        # ineligible (eligible=False) does not, unknown (None) still
+        # blocks; redmi itself >120s does not join.  Known rounds are
+        # annotated with eligible/peer_claimed, never filtered.
+        _known = _known_rounds(known_rounds)
+        _exclude = None
+        if room and secs is not None:
+            for _q in _known:
+                if room_key(_q.get("room", "")) == room_key(room) and \
+                        abs((_q.get("draw") or 0) - (now + secs)) < 90:
+                    _exclude = _q.get("id")
+                    break
+        _dec = _b5.redmi_yield_decision(
+            prize, secs, _known, now,
+            already_guarding=bool(globals().get("GUARD")),
+            exclude_id=_exclude)
+        _blocking = _dec.get("blocking_round")
+        if _dec["allow"]:
+            return True, _dec["reason"], _blocking
+        if _blocking:
+            return False, (f"低价值轮剩余{secs}秒, 但最近iPhone/MacBook轮"
+                           f"{_blocking.get('room')} {_blocking.get('prize')}"
+                           f"剩余{int(_blocking['draw'] - now)}秒<=300, "
+                           f"优先iPhone不参加本轮({ _dec['reason']})"), _blocking
+        return False, f"低价值轮剩余{secs}秒>120, 只记队列不守房巡房找iPhone", None
     if not is_low_value_phone(prize):
         return True, "非低价值手机", None
     if secs is None or secs > 120:
@@ -1237,10 +3855,12 @@ def xiaomi_low_gate_block(room, prize, secs):
     try: coord_sync()
     except Exception: pass
     _known = list(queue) + list(COORD_SHADOW)
-    # 对方已认领/已守的顶级轮不挡小米(华为已覆盖, 小米抽低价值不撞它)
-    if COORD is not None and hasattr(COORD, "peer_claimed"):
-        _known = [q for q in _known if not (prize_priority(q.get("prize"), q.get("room")) <= 1
-                  and COORD.peer_claimed(room_key, q.get("room"), q["draw"], COORD_PEER[0], time.time()))]
+    if batch5_module() is None:
+        # 对方已认领/已守的顶级轮不挡小米(华为已覆盖, 小米抽低价值不撞它)
+        # batch5开删除此剔除: 对方已认领顶级轮仍挡红米让位。
+        if COORD is not None and hasattr(COORD, "peer_claimed"):
+            _known = [q for q in _known if not (prize_priority(q.get("prize"), q.get("room")) <= 1
+                      and COORD.peer_claimed(room_key, q.get("room"), q["draw"], COORD_PEER[0], time.time()))]
     _ok, _reason, _near = xiaomi_low_value_gate(prize, secs, _known, time.time(), room)
     return None if _ok else _reason
 def first_action_prize_gate(room, prize, draw_epoch):
@@ -1263,10 +3883,22 @@ def first_action_prize_gate(room, prize, draw_epoch):
         try:
             _, peer = COORD.peer_of(COORD.read_state(), COORD_ID)
             if peer:
-                known.extend(COORD.shadow_peer_queue(peer, now))
-                known = [q for q in known if not (
-                    prize_priority(q.get("prize"), q.get("room")) <= 1
-                    and COORD.peer_claimed(room_key, q.get("room"), q["draw"], peer, now))]
+                if batch5_module() is not None:
+                    try:
+                        known.extend(COORD.shadow_peer_queue(
+                            peer, now,
+                            followed_rooms=CFG.get("followed_rooms"),
+                            room_key=room_key))
+                    except TypeError:
+                        known.extend(COORD.shadow_peer_queue(peer, now))
+                    # batch5: peer-claimed top rounds annotated, not
+                    # filtered out; they still block redmi yield.
+                    known = _known_rounds(known, peer=peer)
+                else:
+                    known.extend(COORD.shadow_peer_queue(peer, now))
+                    known = [q for q in known if not (
+                        prize_priority(q.get("prize"), q.get("room")) <= 1
+                        and COORD.peer_claimed(room_key, q.get("room"), q["draw"], peer, now))]
         except Exception as e:
             return f"共享队列读失败，不能当空队列（{type(e).__name__}）"
     ok, why, _ = xiaomi_low_value_gate(prize, remaining, known, now, room)
@@ -1322,7 +3954,7 @@ def queue_patrol_eligibility(q, now, return_lead_s, queue_items=None, current_ro
         draw = float(q.get("draw", 0))
     except (TypeError, ValueError):
         return False, "invalid_draw", 0
-    if draw <= now + 20:
+    if draw <= (now if batch5_module() is not None else now + 20):
         return False, "expired", 0
     if q.get("followed_known") is False:
         return False, "not_followed", 0
@@ -1340,10 +3972,16 @@ def queue_patrol_eligibility(q, now, return_lead_s, queue_items=None, current_ro
     if CFG.get("low_value_gate") and is_low_value_phone(q.get("prize")) and not (named or recovery):
         known = list(queue_items or [])
         known.extend(list(COORD_SHADOW) if "COORD_SHADOW" in globals() else [])
-        # 已由對方認领的顶级轮不能继续挡本机低价值轮(与参加前门禁口径一致)。
-        known = [item for item in known if not (
-            prize_priority(item.get("prize"), item.get("room")) <= 1
-            and _peer_has_claimed_round(item, now, peer, peer_claimed_fn))]
+        if batch5_module() is not None:
+            # batch5: annotate eligible/peer_claimed, never filter a
+            # peer-claimed top round out of the redmi blockers.
+            known = _known_rounds(known, peer=peer,
+                                  peer_claimed_fn=peer_claimed_fn)
+        else:
+            # 已由對方認领的顶级轮不能继续挡本机低价值轮(与参加前门禁口径一致)。
+            known = [item for item in known if not (
+                prize_priority(item.get("prize"), item.get("room")) <= 1
+                and _peer_has_claimed_round(item, now, peer, peer_claimed_fn))]
         ok, _reason, _nearest = xiaomi_low_value_gate(
             q.get("prize"), int(draw - now), known, now, q.get("room"))
         if not ok:
@@ -1419,6 +4057,17 @@ def pick_queue(qs, now, lead=300):
     if not due: return None
     rec = [q for q in due if q.get("_recover_guard")]
     if rec: return min(rec, key=lambda q: q["draw"])  # 重启续守优先(Codex三轮)
+    _b5 = batch5_module()
+    if _b5 is not None:
+        # batch5 5.3/5.4: user reminder highest priority; only when
+        # the earliest two due rounds collide (<180s apart and the
+        # second draws within join_at+60s operation time, so both
+        # cannot be done) does prize tier decide; otherwise the
+        # earlier draw goes first (enough time for both: do not drop
+        # a MacBook/other-phone round to wait for iPhone).
+        # 先判都赶得上, 只能选一才奖品排序(MacBook30/iPhone180
+        # 都赶得上先MacBook, 不用粗only_one)
+        return _b5.pick_next_round(due, now, only_one=None)
     def _pr(q):
         try: return prize_priority(q.get("prize"), q.get("room"))
         except TypeError: return prize_priority(q.get("prize"), q.get("room"))
@@ -1436,6 +4085,30 @@ def conflict_top(qs, draw_epoch, prize, room=None, peer=None):
     if _rnd is not None and (_rnd.get() or {}).get("user_round"): return None  # 用户提醒最高优先, 不让位
     _tier = prize_priority(prize, room)
     if _tier == 0: return None
+    _b5 = batch5_module()
+    if _b5 is not None:
+        # batch5: peer-claimed higher-tier round still blocks (claim
+        # exclusion deleted); explicitly ineligible does not, unknown
+        # still does.  Collision choice via pick_next_round.
+        _cands = [q for q in _known_rounds(qs, peer=peer)
+                  if q.get("eligible") is not False
+                  and prize_priority(q.get("prize"), q.get("room")) < _tier
+                  and abs(q["draw"] - draw_epoch) < 180]
+        if not _cands:
+            return None
+        _current = {"room": room, "prize": prize, "draw": draw_epoch}
+        _picked = _b5.pick_next_round(
+            [_current] + _cands, time.time(), only_one=None)
+        if _picked is _current:
+            return None  # 都赶得上, 先本轮不让位
+        if _picked is not None:
+            # return the original queue object, not the annotation copy
+            for q in qs:
+                if q.get("room") == _picked.get("room") and \
+                        q.get("draw") == _picked.get("draw"):
+                    return q
+            return _picked
+        return None
     for q in qs:
         if q.get("followed_known") is False: continue
         if peer is not None and COORD is not None and hasattr(COORD, "peer_claimed") \
@@ -1499,6 +4172,13 @@ def patrol_must_stop(current_room=None, peer=None, peer_claimed_fn=None):
 def wait_for_patrol_queue(max_wait_s):
     """等待巡房返房窗口时，每≤2秒导入新提醒并复核同一资格判断。
     返回True表示应回主循环处理到期返房；无合格候选(如对方已认领)则提前返回巡房。"""
+    _probe_legit_begin("queue_wait")  # batch4: legit wait, deducted
+    try:
+        return _wait_for_patrol_queue_inner(max_wait_s)
+    finally:
+        _probe_legit_end()
+
+def _wait_for_patrol_queue_inner(max_wait_s):
     start = time.time()
     while time.time() - start < max(0.0, max_wait_s):
         import_user_queue()
@@ -1517,6 +4197,27 @@ def queue_str():
     if not queue: return "队列无已知真实开奖"
     q = queue[0]
     return f"{q['room']} {datetime.datetime.fromtimestamp(q['draw']).strftime('%H:%M:%S')}开奖"
+_PROCESS_STATUS = [None]
+_PROCESS_STARTED_AT = time.time()
+def process_status():
+    """Batch0: actual loaded paths/sha256, start time, effective switches."""
+    switches = {k:v for k,v in CFG.items() if k.startswith("batch") and k.endswith("_enabled")}
+    loaded = {k:getattr(v,"__file__",None) for k,v in _BATCH_MODS.items()}
+    if _PROCESS_STATUS[0] is None or _PROCESS_STATUS[0].get("requested")!=switches or _PROCESS_STATUS[0].get("loaded")!=loaded:
+        try:
+            from config_check import process_status as _ps
+            _PROCESS_STATUS[0] = _ps(
+                "runner",
+                [os.path.abspath(__file__), "stopguard.py", "shadow.py",
+                 "events.py", "config_check.py", "batch012.py",
+                 "coord.py", "maint.py", "watchdog.py"]+[f for f in loaded.values() if f],
+                raw_config=CFG, started_at=_PROCESS_STARTED_AT)
+            _PROCESS_STATUS[0].update(requested=switches,loaded=loaded)
+        except Exception as exc:
+            _PROCESS_STATUS[0] = {"process": "runner",
+                                  "error": type(exc).__name__}
+    return _PROCESS_STATUS[0]
+
 def write_status(room, doing, last):
     if DEVICE_LOCK is not None and DEVICE_LOCK.held:
         _check_ownership()
@@ -1524,12 +4225,21 @@ def write_status(room, doing, last):
     status = {"ts": iso(), "room": room, "doing": doing, "last": last, "guard": GUARD,
               "queue_next": queue_str(), "queue": queue, "shadow_queue": COORD_SHADOW, "stats": stats,
               "mode": CFG.get("mode"), "code_ver": CODE_VER}
+    if any(k.startswith("batch") and k.endswith("_enabled") and v is True
+           for k, v in CFG.items()):
+        status["process"] = process_status()
     # _commit使用同目录唯一临时文件、读回校验、单次os.replace, 不走_atomic_json的
     # 最长数秒重试/备份移动/直写兜底, 避免心跳状态写入拖慢主循环或暴露半截JSON。
     try:
         _commit(os.path.join(STATE_DIR, "status-now.json"), status)
     except Exception:
         pass
+    _hm = globals().get("_b1_maybe_hourly")
+    if _hm is not None:
+        try:
+            _hm()
+        except Exception:
+            pass
 
 class PatrolYield(BaseException):
     """巡房返房预算到期: 穿透通用Exception重试处理, 只在未点参加的
@@ -1547,11 +4257,22 @@ def _patrol_remaining():
         raise PatrolYield()
     return left
 
+def _io_deadline():
+    scope = _READ_SCOPE.get()
+    return min((v for v in (_DISPATCH_DEADLINE.get(), _ENTRY_DEADLINE.get(),
+                            getattr(scope, "deadline", None)) if v is not None), default=None)
+
 def _patrol_sleep(seconds):
     left = _patrol_remaining()
     delay = seconds if left is None else min(seconds, left)
+    deadline = _io_deadline()
+    if deadline is not None:
+        delay = min(delay, max(0, deadline-time.time()))
     if CFG.get("four_conditions") and _GATE_GUARD is not None:
-        _GATE_GUARD.wait(delay)
+        if deadline is None:
+            _GATE_GUARD.wait(delay)
+        else:
+            _GATE_GUARD.wait(delay, deadline=deadline)
     else:
         time.sleep(delay)
     _patrol_remaining()
@@ -1578,12 +4299,15 @@ def _return_list_proven(deadline):
     finally:
         _PATROL_CUTOFF[0] = previous
 
-def _req_http(path, data=None, timeout=15):
+def _req_http(path, data=None, timeout=15, request_id=None):
     # 单步超时上限15秒(2026-12-14 12:25停更): 读屏正常3-8秒, 点按/滑动<2秒;
     # 旧40秒让单步卡住最长拖40秒、读屏重试拖124秒, 队列轮次直接过期
+    headers = {"X-Token": TOKEN, "Content-Type": "application/json"}
+    if request_id:  # batch1: shared bridge<->runner request_id
+        headers["X-Request-Id"] = request_id
     r = urllib.request.Request(BASE + path,
         data=json.dumps(data).encode() if data else None,
-        headers={"X-Token": TOKEN, "Content-Type": "application/json"})
+        headers=headers)
     with urllib.request.urlopen(r, timeout=timeout) as f:
         b = f.read()
         return json.loads(b) if b[:1] == b"{" else b
@@ -1592,22 +4316,72 @@ def _req(path, data=None, timeout=15):
     left = _patrol_remaining()
     if left is not None:
         timeout = min(float(timeout), float(left))
+    _scope = _READ_SCOPE.get() if "_READ_SCOPE" in globals() else None
+    if _scope is not None and getattr(_scope, "deadline", None):
+        _left = _scope.deadline - time.time()
+        if _left <= 0:
+            raise TimeoutError("logical_read_deadline_passed")
+        timeout = min(float(timeout), float(_left))
     base_path = str(path).split("?", 1)[0]
     readonly = base_path in ("/ocr", "/health", "/shot")
+    # batch1: mint request_id for /ocr so bridge frame records and
+    # runner events share one id; gate-guard path keeps the old call
+    # shape (bridge mints the id and returns it in the response).
+    request_id = None
+    if base_path == "/ocr" and (_b1_on("shadow") or _b1_on("events")
+                                or CFG.get("batch2_enabled") is True
+                                or CFG.get("batch4_enabled") is True):
+        request_id = uuid.uuid4().hex
+        _B1_CTX["request_id"] = request_id
+    deadline = _io_deadline()
+    if deadline is not None:
+        def bounded():
+            remaining = min(timeout, deadline - time.time())
+            if remaining <= 0:
+                raise TimeoutError("http_deadline")
+            return _req_http(path, data, remaining, request_id=request_id)
+        if CFG.get("four_conditions") and readonly and _GATE_GUARD is not None:
+            return _GATE_GUARD.call_readonly(bounded, deadline=deadline)
+        return bounded()
     if CFG.get("four_conditions") and readonly and _GATE_GUARD is not None:
-        return _GATE_GUARD.call_readonly(_req_http, path, data, timeout)
-    return _req_http(path, data, timeout)
+        return _GATE_GUARD.call_readonly(_req_http, path, data, timeout,
+                                         request_id=request_id)
+    return _req_http(path, data, timeout, request_id=request_id)
+
+def _ocr_once(t0):
+    d = _req("/ocr")
+    _ocr_seq[0] += 1
+    _append("ocr-raw", {"seq": _ocr_seq[0], "ts": iso(), "dur_ms": int((time.time()-t0)*1000),
+                        "lines": d.get("lines", []),
+                        "shot_ms": d.get("shot_ms"), "ocr_ms": d.get("ocr_ms"),
+                        **(_b1_frame_fields(d) if (_b1_on("shadow") or _b1_on("events")) else {})})
+    _b1_observe_ocr(d, _B1_CTX.get("request_id"))  # batch1 shadow+raw
+    # batch4: remember which frame this was (request_id) so a later
+    # unreadable count can tell an independent failure from a reread
+    # of the same frame (E7 refinement).
+    _frame = d.get("frame") or {}
+    _rid = (d.get("request_id") or _frame.get("request_id")
+            or _B1_CTX.get("request_id") or "seq:%d" % _ocr_seq[0])
+    _LAST_OCR_FRAME[0] = {"request_id": _rid, "ts": time.time()}
+    return d
 
 def ocr():
-    t0 = time.time(); last = None
+    t0 = time.time()
+    _b4 = batch4_module()
+    if _b4 is not None:
+        # batch4 4.3: one logical read = 2 requests total including
+        # the first (range(3) deleted); outer rereads in the same
+        # scope share the budget and cannot amplify a 502; failure
+        # is unknown, never a blind tap, never +1 unreadable.
+        try:
+            return _run_logical_read(_b4, lambda: _ocr_once(t0))
+        except Exception as e:
+            clog("ocr_fail", str(e))
+            raise
+    last = None
     for i in range(3):
         try:
-            d = _req("/ocr")
-            _ocr_seq[0] += 1
-            _append("ocr-raw", {"seq": _ocr_seq[0], "ts": iso(), "dur_ms": int((time.time()-t0)*1000),
-                                "lines": d.get("lines", []),
-                                "shot_ms": d.get("shot_ms"), "ocr_ms": d.get("ocr_ms")})
-            return d
+            return _ocr_once(t0)
         except Exception as e:
             last = e; _patrol_sleep(2)
     clog("ocr_fail", str(last))
@@ -1617,7 +4391,15 @@ def ocr_safe():
     except Exception: return None
 def ocr_region(region):
     """裁剪识图(2026-12-17提速): 只截左上角图标区轮询, 图标一弹出立刻点。"""
-    return _req(f"/ocr?region={region[0]},{region[1]},{region[2]},{region[3]}")
+    def _region_once():
+        d = _req(f"/ocr?region={region[0]},{region[1]},{region[2]},{region[3]}")
+        _b1_observe_ocr(d, _B1_CTX.get("request_id"))  # region frame, marked
+        return d
+    _b4 = batch4_module()
+    if _b4 is not None:
+        # region frames share the logical-read budget of their scope
+        return _run_logical_read(_b4, _region_once)
+    return _region_once()
 def ocr_region_safe(region):
     try: return ocr_region(region)
     except Exception: return None
@@ -1627,11 +4409,24 @@ def _action_req(path, data, retries=0):
     # 参加/付费), 返回ok=False交后续读屏核实真实状态; swipe只在列表/刷视频
     # 用, 有界重试1次。状态以读屏为准, 不以动作回执为准。
     last = None
+    _deadline = _DISPATCH_DEADLINE.get() \
+        if "_DISPATCH_DEADLINE" in globals() else None
+
+    def _dispatch(path_, data_):
+        if _deadline is not None and time.time() >= _deadline:
+            return {"ok": False, "err": "dispatch_deadline",
+                    "dispatched": False}
+        return _req(path_, data_)
+
     for i in range(retries + 1):
         try:
-            return _device_action(_req, path, data)
+            return _device_action(_dispatch, path, data)
         except GateBusy:
             return {"ok": False, "err": "gate_busy", "dispatched": False}
+        except TimeoutError as exc:
+            if str(exc) in ("gate_deadline", "action_lock_deadline", "http_deadline"):
+                return {"ok": False, "err": str(exc), "dispatched": False}
+            return {"ok": False, "err": str(exc)}
         except Exception as e:
             last = e
             clog("action_fail", f"{path} 第{i+1}次失败 {e}")
@@ -1695,18 +4490,75 @@ def popup_kind(txt):
         if any(k in txt for k in keys): return kind
     return None
 
-def close_popup(room, d, allow_back=False):
+def _foreground_popup_kind(d, room=None):
+    """Foreground-first popup kind (unresponsive > coupon > payment >
+    rest), regardless of background list/room text. Batch2 only."""
+    if batch2_module() is None or not d:
+        return None
+    _cat, kinds = _classify_frame(d, room)
+    for want in ("应用无响应", "优惠券", "支付/团购"):
+        if want in kinds:
+            return want
+    return kinds[0] if kinds else None
+
+def _foreground_handle(room, d, context):
+    """If a foreground unresponsive/coupon popup is present, handle it
+    once via close_popup and return the new frame; else None. This is
+    the entry-point funnel so list/room recognition never wins over a
+    foreground popup (557-frame + 00:11 scenes)."""
+    if batch2_module() is None or not d:
+        return None
+    kind = _foreground_popup_kind(d, room)
+    if kind in ("应用无响应", "优惠券"):
+        return close_popup(room, d, context=context)
+    return None
+
+def close_popup(room, d, allow_back=False, context="close_popup",
+                entry_point=None):
     """读屏有弹窗就按X关掉, 关完复读确认。返回新读屏; 无弹窗返回None。
-    返回键在直播间会退房(09:43实测), 默认不用, 只有allow_back(列表/刷视频)才用。"""
+    返回键在直播间会退房(09:43实测), 默认不用, 只有allow_back(列表/刷视频)才用。
+    batch2开: 无响应弹窗先过decide_force_stop(守房/停令只记录不关,
+    返回原帧不冒充无弹窗), 优惠券先过decide_coupon_handling(只关券
+    继续原动作, 失败只计数记录永不强停); 其余弹窗段不变。"""
     txt = " ".join(texts(d)); kind = popup_kind(txt)
+    _b2 = batch2_module()
+    if _b2 is not None:
+        _fgk = globals().get("_foreground_popup_kind")
+        if _fgk is not None:
+            kind = _fgk(d, room) or kind
     if not kind: return None
     t0 = time.time()
     if kind == "应用无响应":
-        if guarding_future(): return None
+        if _b2 is None:
+            if guarding_future(): return None
+        else:
+            _dec = _b2_decide(_b2, room=room, d=d,
+                              entry_point=entry_point or context,
+                              category="popup_unresponsive",
+                              popup_kinds=(kind,))
+            if not _dec["close_douyin"]:
+                _LAST_REOPEN[0] = _b2.make_reopen_result(
+                    False, stage="close_popup_unresponsive",
+                    detail=_dec["reason"])
+                alog(room, "关弹窗",
+                     f"应用无响应但强停判定不关({ _dec['reason']}), "
+                     f"只记录不点关闭应用", t0)
+                return d
         btn = find(d, ["关闭应用"])
-        if btn: tap(btn[0]["x"], btn[0]["y"])
-        else: tap(*tuple(geo("popup_unresponsive_xy")))  # 13:49实测坐标兜底
+        if _b2 is not None:
+            if not _dec.get("button_xy") or _is_guarding() or not _stop_snapshot(_b2)["can_launch"]:
+                return d
+            if not _fault_try_execute("unresponsive", entry_point or context,
+                                      lambda: tap(*_dec["button_xy"])):
+                _LAST_REOPEN[0] = _b2.make_reopen_result(False, detail="close_tap_unconfirmed_or_blocked")
+                return d
+        elif btn:
+            tap(btn[0]["x"], btn[0]["y"])
+        else:
+            tap(*tuple(geo("popup_unresponsive_xy")))
         _patrol_sleep(3)
+        if _b2 is not None and (_is_guarding() or not _stop_snapshot(_b2)["can_launch"]):
+            return d
         # 关闭后重开抖音, 后续navigate_to_list走我→关注→直播中回列表
         try:
             _device_run(["adb", "-s", CFG["device"], "shell", "monkey", "-p", "com.ss.android.ugc.aweme",
@@ -1714,12 +4566,37 @@ def close_popup(room, d, allow_back=False):
                            capture_output=True, timeout=20 if _patrol_remaining() is None else min(20, _patrol_remaining()))
         except Exception as e:
             alog(room, "关弹窗", f"应用无响应点关闭应用后重开抖音失败 {e}", t0)
-            return ocr_safe()
+            d2 = ocr_safe()
+            if _b2 is not None:
+                _LAST_REOPEN[0] = _b2.make_reopen_result(
+                    False, stage="close_popup_unresponsive",
+                    category_after=_classify_frame(d2, room)[0],
+                    detail=str(e))
+            return d2
         _patrol_sleep(8)
         d2 = ocr_safe()
         gone = d2 is not None and popup_kind(" ".join(texts(d2))) != kind
+        if _b2 is not None:
+            _LAST_REOPEN[0] = _b2.make_reopen_result(
+                gone, stage="close_popup_unresponsive",
+                category_after=_classify_frame(d2, room)[0])
         alog(room, "关弹窗", f"应用无响应点关闭应用重开抖音{'成功' if gone else '未确认'}, 不点等待", t0)
         return d2
+    if kind == "优惠券" and _b2 is not None:
+        _claim = globals().get("_coupon_claim_once")
+        if _claim is not None and not _claim(context, d):
+            alog(room, "关弹窗", "优惠券本帧已处理一次, 不重复关不增不清计数, 续原动作", t0)
+            return d
+        _cdec = _b2_coupon_decide(_b2, room, context)
+        if _cdec["action"] != "close_coupon_only":
+            alog(room, "关弹窗",
+                 f"优惠券判定不操作({_cdec['reason']}), 只记录", t0)
+            return d
+    if _b2 is not None and kind not in ("优惠券",):
+        _stop = _stop_snapshot(_b2)
+        if not _stop["can_launch"]:
+            alog(room, "关弹窗", f"停令生效不操作{kind}弹窗, 只记录", t0)
+            return d
     if kind == "智慧助手位置":
         btn = [l for l in d.get("lines", []) if l["text"].strip() == "禁止"]
         if btn: tap(btn[0]["x"], btn[0]["y"])
@@ -1751,6 +4628,9 @@ def close_popup(room, d, allow_back=False):
     if not gone and allow_back:
         key(4); _patrol_sleep(2); d2 = ocr_safe()
         gone = d2 is not None and popup_kind(" ".join(texts(d2))) != kind
+    if kind == "优惠券" and _b2 is not None:
+        # 券只处理一次续原动作: 不增不清任何计数, 永不升级强停。
+        pass
     _how = "点同意关闭" if kind == "隐私指引" else "按X关闭"
     alog(room, "关弹窗", f"{kind}弹窗{_how}{'成功' if gone else '未确认关掉'}, 不领取不支付", t0)
     return d2
@@ -1828,7 +4708,7 @@ def restore_original(reason):
     路径或watchdog在条件失效时恢复。"""
     if not CFG.get("display_profile"):
         return True
-    if guarding_future():
+    if _is_guarding():
         alog("通道", "显示配置",
              f"正在等开奖不恢复原版打断, reason={reason}, 开奖后再恢复")
         return False
@@ -1859,26 +4739,116 @@ def adb_reconnect():
     clog("adb_reconnect", out)
     return out
 
-def recover_app(room):
-    left = _patrol_remaining()
-    if left is not None and left < 45:
-        raise PatrolYield()  # 预算不够强停重开, 先返房, 不拖过返房时刻
-    t0 = time.time()
-    try:
-        _device_run(["adb", "-s", CFG["device"], "shell", "am", "force-stop", "com.ss.android.ugc.aweme"],
-                       capture_output=True, timeout=15 if left is None else min(15, left))
-        _patrol_sleep(2)
+def recover_app(room, decision=None):
+    """adb force-stop + monkey 重开。开关关: 旧行为原样(含巡房预算
+    PatrolYield)。开关开: 调用方必须先过decide_force_stop且
+    close_douyin=True才许调用, 函数内再复查守房+停令防竞态;
+    巡房预算不再拦强停(近轮不挡); 成功/失败都返回make_reopen_result
+    并存_LAST_REOPEN供上层取(旧坐标禁用判定靠它)。"""
+    _b2 = batch2_module()
+    if _b2 is None:
         left = _patrol_remaining()
+        if left is not None and left < 45:
+            raise PatrolYield()  # 预算不够强停重开, 先返房, 不拖过返房时刻
+        t0 = time.time()
+        try:
+            _device_run(["adb", "-s", CFG["device"], "shell", "am", "force-stop", "com.ss.android.ugc.aweme"],
+                           capture_output=True, timeout=15 if left is None else min(15, left))
+            _patrol_sleep(2)
+            left = _patrol_remaining()
+            _device_run(["adb", "-s", CFG["device"], "shell", "monkey", "-p", "com.ss.android.ugc.aweme",
+                            "-c", "android.intent.category.LAUNCHER", "1"],
+                           capture_output=True, timeout=20 if left is None else min(20, left))
+        except PatrolYield:
+            raise
+        except Exception as e:
+            alog(room, "通道断恢复", f"强制停止抖音重开异常 {e}, 交主循环读屏再判", t0)
+            return
+        _patrol_sleep(8)
+        alog(room, "通道断恢复", "强制停止抖音重开", t0)
+        return
+    t0 = time.time()
+    if not decision or not decision.get("close_douyin"):
+        _LAST_REOPEN[0] = _b2.make_reopen_result(
+            False, detail="blocked_no_force_stop_decision")
+        alog(room, "通道断恢复",
+             "recover_app未过强停判定(close_douyin非True), 不执行adb强停", t0)
+        return _LAST_REOPEN[0]
+    _guard, _guards, _load_err = _guard_snapshot()
+    if (_b2.guard_protection(_guard, _guards, _load_err)["protected"]
+            or not _stop_snapshot(_b2)["can_launch"]):
+        _LAST_REOPEN[0] = _b2.make_reopen_result(
+            False, detail="blocked_guard_or_stop")
+        alog(room, "通道断恢复",
+             "强停执行前复查守房/停令命中, 不执行adb强停只记录", t0)
+        return _LAST_REOPEN[0]
+    _method = decision.get("execution_method") or (
+        "tap_close_app" if decision.get("path") == "unresponsive"
+        else "force_stop")
+    if _method == "tap_close_app" and not decision.get("button_xy"):
+        _LAST_REOPEN[0] = _b2.make_reopen_result(
+            False, detail="unresponsive_button_not_locatable_no_force_stop")
+        alog(room, "通道断恢复",
+             "无响应但关闭应用按钮不可定位, 不点不force-stop只记录", t0)
+        return _LAST_REOPEN[0]
+    def close_action():
+        if _method == "tap_close_app":
+            return tap(*decision["button_xy"])
+        result = _device_run(["adb", "-s", CFG["device"], "shell", "am", "force-stop", "com.ss.android.ugc.aweme"],
+                             capture_output=True, timeout=15)
+        return {"ok": getattr(result,"returncode",0)==0,"dispatched":True}
+    try:
+        if not _fault_try_execute(decision.get("path"),decision.get("entry_point") or "recover_app",close_action):
+            _LAST_REOPEN[0] = _b2.make_reopen_result(False,detail="fault_limit_6th_execution_prohibited_or_unconfirmed")
+            return _LAST_REOPEN[0]
+        time.sleep(3 if _method=="tap_close_app" else 2)
+        if _is_guarding() or not _stop_snapshot(_b2)["can_launch"]:
+            raise RuntimeError("reopen_blocked_guard_or_stop")
         _device_run(["adb", "-s", CFG["device"], "shell", "monkey", "-p", "com.ss.android.ugc.aweme",
                         "-c", "android.intent.category.LAUNCHER", "1"],
-                       capture_output=True, timeout=20 if left is None else min(20, left))
-    except PatrolYield:
-        raise
+                       capture_output=True, timeout=20)
     except Exception as e:
-        alog(room, "通道断恢复", f"强制停止抖音重开异常 {e}, 交主循环读屏再判", t0)
-        return
-    _patrol_sleep(8)
-    alog(room, "通道断恢复", "强制停止抖音重开", t0)
+        alog(room, "通道断恢复", f"关闭抖音重开异常 {e}, 交主循环读屏再判", t0)
+        _LAST_REOPEN[0] = _b2.make_reopen_result(False, detail=str(e))
+        return _LAST_REOPEN[0]
+    time.sleep(8)
+    try:
+        _d2 = ocr_safe()
+    except BaseException as e:
+        # 巡房预算到期(PatrolYield)不吞: 先存reopen结果供上层
+        # 判定旧坐标禁用, 再上抛交返房逻辑。
+        _LAST_REOPEN[0] = _b2.make_reopen_result(
+            False, detail="reopen_read_interrupted:%s" % type(e).__name__)
+        raise
+    _cat_after = _classify_frame(_d2, room)[0]
+    # Reopen success requires navigating 我→关注→直播中 and proving
+    # the following-live list; feed/live alone is not proof, and
+    # failure forbids old coordinates (caller re-finds the card).
+    _nav = globals().get("navigate_to_list")
+    _nav_d = None
+    if _cat_after != "popup_unresponsive" and _nav is not None:
+        try:
+            _nav_d = _nav()
+        except Exception:
+            _nav_d = None
+    _ok = bool(_nav_d is not None and is_live_list(_nav_d))
+    _LAST_REOPEN[0] = _b2.make_reopen_result(
+        _ok, category_after=_classify_frame(_nav_d, room)[0]
+        if _nav_d is not None else _cat_after,
+        detail="navigated_me_following_live" if _ok
+        else "reopen_navigate_following_live_failed_old_coord_forbidden")
+    _fr = globals().get("_fault_record")
+    if _fr is not None:
+        _fr("close_douyin", "result", "recover_app",
+            category=decision.get("path"),
+            detail="reopen_ok=%s" % _ok)
+        if _ok:
+            _fr("close_douyin", "recovered", "recover_app",
+                category=decision.get("path"))
+    alog(room, "通道断恢复",
+         f"关闭抖音重开 reopen_success={_ok} category_after={_cat_after} "
+         f"method={_method}", t0)
+    return _LAST_REOPEN[0]
 
 DOUYIN_PKG = "com.ss.android.ugc.aweme"
 def foreground_pkg():
@@ -2063,6 +5033,28 @@ def navigate_to_list():
         # 复查, 页面恢复后自然继续, 不再连环强停。
         if _nav_fail_streak[0] >= 3:
             _nav_fail_streak[0] = 0
+            _b2 = batch2_module()
+            if _b2 is not None:
+                # batch2开: 导航失败本身不关抖音, 以当前帧分类过
+                # decide_force_stop(无响应/真读不清满3两条路径);
+                # 600秒限频删除(两条路径本身限频)。
+                _cur = ocr_safe()
+                _dec = _b2_decide(
+                    _b2, room="列表页", d=_cur, entry_point="navigate",
+                    unreadable_streak_before=ui_unresolved_streak[0],
+                    independent_failure=True)
+                ui_unresolved_streak[0] = _dec["unreadable_streak"]
+                if _dec["close_douyin"]:
+                    alog("列表页", "通道断恢复",
+                         f"连续回列表失败3次且强停判定命中({_dec['reason']}), "
+                         f"强制停止抖音重开")
+                    recover_app("列表页", decision=_dec)
+                    continue
+                alog("列表页", "通道断恢复",
+                     f"连续回列表失败3次但强停判定不关({_dec['reason']}), "
+                     f"退避45秒读屏复查")
+                _patrol_sleep(45)
+                return None
             if time.time() - _nav_last_force[0] < 600:
                 alog("列表页", "通道断恢复", "回列表仍失败且10分钟内已强停过, 不再强停, 退避45秒读屏复查")
                 _patrol_sleep(45)
@@ -2085,7 +5077,10 @@ def _navigate_once():
         d = ocr()
         if is_lock_screen(d): return d  # 交navigate_to_list停手等待解锁, 不输入密码
         if popup_kind(" ".join(texts(d))):
-            d = close_popup("列表页", d, allow_back=True)
+            d = close_popup("列表页", d, allow_back=True, context="navigate") or d
+            _fgk = globals().get("_foreground_popup_kind")
+            if _fgk is not None and _fgk(d, "列表页"):
+                continue
         tx = texts(d)
         if is_login_page(d): return d  # 交navigate_to_list停手等待登录, 不点按不按返回键
         if attempt == 2 and not is_live_list(d):
@@ -2149,7 +5144,7 @@ def list_rooms():
     if popup_kind(" ".join(texts(d))):
         # 弹窗盖在列表上时标题"正在直播"仍可读, is_live_list会误判正常
         # 列表空转(2026-12-26卡死54分钟)。先关弹窗再读列表。
-        d = close_popup("列表页", d, allow_back=True) or ocr()
+        d = close_popup("列表页", d, allow_back=True, context="navigate") or ocr()
         if not is_live_list(d):
             d = navigate_to_list()
             if d is None: return [], ocr()
@@ -2172,20 +5167,38 @@ def list_rooms():
             rooms.append((l["text"], ax, l["y"]))
     alog("列表页", "查房发现", f"列表房间{[r[0] for r in rooms]}")
     rooms = [r for r in rooms if not is_pseudo_room(r[0])]  # 伪房名不进候选/找房, 防绕冷却进真房
+    if batch4_module() is not None:
+        # First discovery: remember card titles as find-only
+        # candidates; authorization still needs the nameplate.
+        _load = globals().get("_load_list_aliases")
+        if _load is not None:
+            _load()
+        for _name, _ax, _ay in rooms:
+            _LAST_LIST_TITLE.setdefault(_name, _name)
     return rooms, d
 
 def exit_room(room):
     t0 = time.time()
     for i in range(2):
-        tap(*geo("exit_xy")); _patrol_sleep(1.2); d = ocr_safe()  # 退房X识图实测(677,168)
+        tap(*geo("exit_xy")); _patrol_sleep(1.2); d = ocr_safe()
+        _fh = globals().get("_foreground_handle")
+        if d is not None and _fh is not None:
+            _d2 = _fh(room, d, "exit_room")
+            if _d2 is not None:
+                d = _d2  # 退房X识图实测(677,168)
         if d is not None and is_live_list(d):
             alog(room, "退房", f"点退房X(677,168)第{i+1}次回列表", t0, tap={"x": 677, "y": 168}); return d
         if d is not None and popup_kind(" ".join(texts(d))):
             _pk = popup_kind(" ".join(texts(d)))
-            d = close_popup(room, d) or d  # 弹窗挡退房X先关弹窗
+            d = close_popup(room, d, context="exit_room") or d  # 弹窗挡退房X先关弹窗
             if is_live_list(d):
                 alog(room, "退房", "关弹窗后已回列表", t0); return d
-            if popup_kind(" ".join(texts(d))) == _pk:
+            if batch2_module() is not None:
+                # batch2开: 关券走decide_coupon_handling只关券继续退房
+                # 循环, 失败计数只记录永不强停(旧关2次失败强停删除);
+                # 无响应走close_popup内decide_force_stop。
+                pass
+            elif popup_kind(" ".join(texts(d))) == _pk:
                 _coupon_fails = globals().get("_exit_coupon_fails", 0) + 1
                 globals()["_exit_coupon_fails"] = _coupon_fails
                 if _coupon_fails >= 2:
@@ -2203,6 +5216,26 @@ def exit_room(room):
     d = navigate_to_list()
     if d is not None:
         alog(room, "退房", "返回键后经我→关注→直播回列表", t0); return d
+    _b2 = batch2_module()
+    if _b2 is not None:
+        # batch2开: 退房失败本身不关抖音, 分类当前帧过
+        # decide_force_stop, 命中两条路径才强停。
+        _cur = d if d is not None else ocr_safe()
+        _dec = _b2_decide(
+            _b2, room=room, d=_cur, entry_point="exit_fallback",
+            unreadable_streak_before=ui_unresolved_streak[0],
+            independent_failure=True)
+        ui_unresolved_streak[0] = _dec["unreadable_streak"]
+        if not _dec["close_douyin"]:
+            alog(room, "退房",
+                 f"返回键后仍未回列表但强停判定不关({_dec['reason']}), "
+                 f"交主循环读屏再判", t0)
+            return ocr()
+        alog(room, "退房", "返回键也无效且强停判定命中，强制停止抖音重开", t0)
+        recover_app(room, decision=_dec); d = navigate_to_list()
+        if d is not None:
+            alog(room, "退房", "强停重开后回列表", t0); return d
+        alog(room, "退房", "强停重开后仍未能回列表", t0); return ocr()
     alog(room, "退房", "返回键也无效，强制停止抖音重开", t0)
     recover_app(room); d = navigate_to_list()
     if d is not None:
@@ -2236,25 +5269,116 @@ class RoomLost(Exception):
     """本次进房作废。上层只可重新定位列表，不能使用旧坐标。"""
 
 _ENTRY_FROM_FOLLOWED_LIST = [False]  # 本次进房是否从关注->直播中列表点入
-def host_state(room, d):
-    """same=名片确属本房; other=名片确属他人/仿冒(立刻拦);
-    unknown=名片没读清。用户2026-12-21 17:46定: 从关注直播中列表
-    点进去就信是本人, 名字看不清不拦(身份太严曾拦掉三人5轮);
-    明确别人/同款旗舰店仿冒才拦; 非关注列表来源读不清仍unknown拦。"""
-    if not d or is_live_list(d) or is_lock_screen(d) or is_login_page(d):
-        return "other"
+def _host_nameplate(d):
+    """Nameplate name when exactly one readable name row, else None
+    (name not read clear).  Shared by old/new host_state paths."""
     offset = geo("exit_xy")[1] - GEO_DEFAULT["exit_xy"][1]
     names = [l for l in d.get("lines", []) if 100 <= l.get("x", 0) <= 320
              and 82 + offset <= l.get("y", 0) <= 102 + offset
              and re.search(r"[A-Za-z\u4e00-\u9fff]", l["text"])
              and not re.search(r"点赞|本场|人气第|^(已关注|关注|会员|小时榜)$", l["text"].strip())]
     if len(names) != 1 or names[0].get("score", 1) < .85:
-        # 名片没读清/被挡: 关注列表点入且目标在关注名单 -> 信是本人放行
-        if _ENTRY_FROM_FOLLOWED_LIST[0] and is_followed(room):
+        return None
+    return names[0]["text"].strip() or None
+
+def _save_list_alias(actual, title):
+    """First trustworthy nameplate: save host + card title.  The
+    title alias only finds the card later; it never authorizes."""
+    if not actual or not title or actual == title:
+        return
+    _LAST_LIST_TITLE[actual] = title
+    try:
+        path = os.path.join(STATE_DIR, "list_aliases.json")
+        data = {}
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh) or {}
+        except Exception:
+            data = {}
+        data[actual] = title
+        _atomic_json(path, data)
+    except Exception:
+        pass
+
+
+def _load_list_aliases():
+    try:
+        with open(os.path.join(STATE_DIR, "list_aliases.json"),
+                  encoding="utf-8") as fh:
+            data = json.load(fh) or {}
+        for k, v in data.items():
+            _LAST_LIST_TITLE.setdefault(k, v)
+    except Exception:
+        pass
+
+
+def host_state(room, d):
+    """same=名片确属本房; other=名片确属他人/仿冒(立刻拦);
+    unknown=名片没读清。用户2026-12-21 17:46定: 从关注直播中列表
+    点进去就信是本人, 名字看不清不拦(身份太严曾拦掉三人5轮);
+    明确别人/同款旗舰店仿冒才拦; 非关注列表来源读不清仍unknown拦。
+    batch4开: 改走 entry.identity_decision (四身份分开, 精确相等
+    不简化, 名不清补读不沿用旧身份, 资格未知 hold, 仿冒/未关注
+    拦, 串房按实际主播记账不继承), 映射回 same/other/unknown,
+    全部旧调用方签名不变; 关注列表来源信本人放行与 core_match/
+    canon 简化回落在本分支删除。"""
+    if not d or is_live_list(d) or is_lock_screen(d) or is_login_page(d):
+        return "other"
+
+    def _nameplate(frame):
+        offset = geo("exit_xy")[1] - GEO_DEFAULT["exit_xy"][1]
+        names = [l for l in frame.get("lines", [])
+                 if 100 <= l.get("x", 0) <= 320
+                 and 82 + offset <= l.get("y", 0) <= 102 + offset
+                 and re.search(r"[A-Za-z\u4e00-\u9fff]", l["text"])
+                 and not re.search(r"点赞|本场|人气第|^(已关注|关注|会员|小时榜)$",
+                                   l["text"].strip())]
+        if len(names) != 1 or names[0].get("score", 1) < .85:
+            return None
+        return names[0]["text"].strip() or None
+
+    _b4m = globals().get("batch4_module")
+    _b4 = _b4m() if _b4m else None
+    if _b4 is not None:
+        _actual = _nameplate(d)
+        _ctx = {}
+        try:
+            _ctx = _ROUND.get() or {}
+        except Exception:
+            _ctx = {}
+        _alias = (_ctx.get("list_alias")
+                  or (globals().get("_LAST_LIST_TITLE") or {}).get(room))
+        _dec = _b4.identity_decision(
+            _b4.IdentityContext(
+                queue_target=room, actual_host=_actual,
+                list_alias=_alias,
+                joined_identity=_ctx.get("joined_identity"),
+                paid_identity=_ctx.get("paid_identity")),
+            followed_status, phase=_identity_phase(),
+            in_live_room=True,
+            shared_queue=bool(_ctx.get("shared_queue")))
+        _dec = dict(_dec, frame_id=id(d), target_room=room)
+        if "_LAST_IDENTITY_DECISION" in globals():
+            _LAST_IDENTITY_DECISION[0] = _dec
+        if _dec["action"] in ("continue_same", "continue_actual"):
+            # Actual host travels with this action; the card title
+            # (queue target / list alias) is saved only now that a
+            # complete trustworthy nameplate authorized it.
+            if isinstance(_ctx, dict) and _ctx:
+                _ctx["actual_host"] = _dec["actual_host"]
+                _ctx["queue_target"] = room
+                if _alias:
+                    _ctx["list_alias"] = _alias
+            _save = globals().get("_save_list_alias")
+            if _save is not None:
+                _save(_dec["actual_host"], _alias or room)
             return "same"
-        return "unknown"
-    name = names[0]["text"].strip()
-    if not name:
+        if _dec["action"] in ("reread_name", "hold_followed_unknown"):
+            return "unknown"
+        return "other"  # block_impostor/block_unfollowed/block_no_transfer
+    name = _nameplate(d)
+    if name is None:
+        # 名片没读清/被挡: 关注列表点入且目标在关注名单 -> 信是本人放行
         if _ENTRY_FROM_FOLLOWED_LIST[0] and is_followed(room):
             return "same"
         return "unknown"
@@ -2272,6 +5396,26 @@ def same_host(room, d):
 def room_frame(room, d):
     # 名片没读清先复读2次(2026-12-21: 一帧OCR漏读就拦死进房/核验);
     # 名片确属他人/列表/锁屏/登录立刻拦,不复读不放宽跨房保护。
+    # batch4: 外层复读共用一个逻辑读预算 (总共2次请求, 502不放大,
+    # 不增真读不清); 名不清补读受预算/截止约束, 不沿用旧身份。
+    _b4m = globals().get("batch4_module")
+    if _b4m is not None and _b4m() is not None:
+        _dl = (globals().get("_LAST_ENTRY_DEADLINE") or [None])[0]
+        with _logical_read_scope("room_frame:%s:%s" % (room, id(d)),
+                                 deadline=_dl):
+            for _i in range(3):
+                st = host_state(room, d)
+                if st == "same":
+                    return d
+                if st == "other" or _i == 2:
+                    break
+                _patrol_sleep(1.2)
+                d2 = ocr_safe()
+                if d2 is not None:
+                    d = d2
+                else:
+                    break  # budget exhausted / 502: unknown, no blind tap
+        raise RoomLost("无法确认原主播，停止本次房内操作")
     for _i in range(3):
         st = host_state(room, d)
         if st == "same":
@@ -2300,9 +5444,43 @@ def comment_composer_ok(room, d):
              and not re.search(r"点赞|本场|人气第|^(已关注|关注|会员|小时榜)$", l["text"].strip())]
     if len(names) == 1 and names[0].get("score", 1) >= .85:
         nm = names[0]["text"].strip()
-        if is_followed(nm) and not (COORD is not None and hasattr(COORD, "core_match")
+        _b4m = globals().get("batch4_module")
+        _b4 = _b4m() if _b4m else None
+        if _b4 is not None:
+            # Batch4: comment passes the same identity veto --
+            # impostor (国岳同款店), unfollowed, unknown eligibility
+            # and no-transfer all block, composer evidence or not.
+            _ctx = {}
+            try:
+                _ctx = _ROUND.get() or {}
+            except Exception:
+                _ctx = {}
+            _dec = _b4.identity_decision(
+                _b4.IdentityContext(
+                    queue_target=room, actual_host=nm,
+                    joined_identity=_ctx.get("joined_identity"),
+                    paid_identity=_ctx.get("paid_identity")),
+                followed_status, phase=_identity_phase(),
+                in_live_room=True)
+            if _dec["action"] not in ("continue_same",):
+                return False
+        elif is_followed(nm) and not (COORD is not None and hasattr(COORD, "core_match")
                                      and COORD.core_match(nm, room)):
             return False  # 名片确属他人: 真跨房, 拦
+    _b4m = globals().get("batch4_module")
+    if _b4m is not None and _b4m() is not None and not (
+            len(names) == 1 and names[0].get("score", 1) >= .85):
+        # Nameplate hidden by the composer: only a host already
+        # confirmed for this round (actual/joined identity) may
+        # send; composer evidence alone never authorizes.
+        _ctx = {}
+        try:
+            _ctx = _ROUND.get() or {}
+        except Exception:
+            _ctx = {}
+        if room not in (_ctx.get("actual_host"),
+                        _ctx.get("joined_identity")):
+            return False
     lines = d.get("lines", [])
     has_send = any(l["text"].strip() == "发送" and l.get("y", 0) > 350 for l in lines)
     has_preset = any(("点点关注" in l["text"] or "大家说" in l["text"]) for l in lines)
@@ -2324,7 +5502,21 @@ def wait_icon(room, wait=30, selected_return=False):
     # 同房探针区域识图06:20命中、全屏命中, 裁剪没坏, 是图标渲染晚于30/32秒窗口。
     # 读到福袋卡片(福袋里有/福袋免费抢/左上角福袋)证明本房有福袋、倒计时未渲染时延长到65秒,
     # 真无福袋房不延长、不拖巡房。
+    _b6wait = batch6_module()
+    if _b6wait is not None:
+        wait = _b6wait.icon_wait_s()  # 30秒无延长, 旧延长分支隔离
     deadline = t0 + wait; _extended = False
+    _b4m = globals().get("batch4_module")
+    _read_scope = None
+    if _b4m is not None and _b4m() is not None:
+        _idec = (globals().get("_LAST_IDENTITY_DECISION")
+                 or [None])[0] or {}
+        _edl = (globals().get("_LAST_ENTRY_DEADLINE") or [None])[0]
+        if _edl and _idec.get("action") not in (
+                "continue_same", "continue_actual"):
+            deadline = min(deadline, _edl)  # 名片补读受25秒约束
+        _read_scope = _logical_read_scope(
+            "wait_icon:%s:%d" % (room, int(t0)), deadline=deadline)
     while time.time() < deadline:
         _stop, _nxt = (False, None) if selected_return else patrol_must_stop(room)
         if _stop and _nxt is not None:
@@ -2332,7 +5524,12 @@ def wait_icon(room, wait=30, selected_return=False):
             return None, last_d, {"icon_first_seen_s": None, "complete": False,
                                   "ui_unresolved": True, "reason": "patrol_deadline"}
         _poll += 1; _pt = time.time(); _full = (_poll == 1 or _poll % 5 == 0)
-        d = ocr_safe() if _full else ocr_region_safe((0, 170, 360, 260))
+        if _read_scope is not None:
+            _read_scope.deadline = deadline
+            with _read_scope:
+                d = ocr_safe() if _full else ocr_region_safe((0, 170, 360, 260))
+        else:
+            d = ocr_safe() if _full else ocr_region_safe((0, 170, 360, 260))
         _poll_ms.append(int((time.time() - _pt) * 1000))
         if d is None or (_full and not d.get("lines")):
             last_d = None
@@ -2348,6 +5545,11 @@ def wait_icon(room, wait=30, selected_return=False):
         empty_streak = 0
         if _full: last_d = d
         if _full:
+            _fh = globals().get("_foreground_handle")
+            if _fh is not None:
+                _d2 = _fh(room, d, "wait_icon")
+                if _d2 is not None:
+                    d = _d2; last_d = d
             last_kind = "list_page" if is_live_list(d) else ("loading" if any(k in " ".join(texts(d)) for k in ("加载中", "正在加载", "网络异常", "点击重试")) else ("in_room" if page_stable(d) else "unknown"))
             if last_kind == "in_room" and not same_host(room, d):
                 if host_state(room, d) == "other":
@@ -2368,14 +5570,14 @@ def wait_icon(room, wait=30, selected_return=False):
                      icon_wait_s=round(time.time()-t0), icon_complete=False, icon_reason="list_page")
                 return None, last_d, {"icon_first_seen_s": None, "complete": False,
                                       "ui_unresolved": True, "reason": "list_page"}
-        if not _extended and any(re.search(r"福袋.{0,3}有|福袋免费抢|左上角福袋", l["text"]) for l in d.get("lines", [])):
+        if _b6wait is None and not _extended and any(re.search(r"福袋.{0,3}有|福袋免费抢|左上角福袋", l["text"]) for l in d.get("lines", [])):
             _ext = float(CFG.get("icon_wait_extend_s", 0) or 0)
             if t0 + _ext > deadline:
                 deadline = t0 + _ext; _extended = True
                 alog(room, "等图标", f"已读到福袋卡片但倒计时未渲染, 等图标延长到{int(_ext)}秒", t0)
         if _full:
             if popup_kind(" ".join(texts(d))):
-                last_d = room_frame(room, close_popup(room, room_frame(room, d))); continue
+                last_d = room_frame(room, close_popup(room, room_frame(room, d), context="enter_room")); continue
         # y收窄240-320: 2026-12-15 17:01陈三废返房把时钟17:01(y225)误认倒计时点错丢iPhone轮;
         # 当天303次图标命中302次y264-276, 唯一y225即误认。时钟/时间叠字在y225一带, 不得当福袋图标。
         hits = [l for l in d["lines"] if geo("icon_y")[0] < l["y"] < geo("icon_y")[1] and l["x"] < 300 and
@@ -2492,12 +5694,16 @@ def open_panel(room, hit, prefer_slot=None):
         cx, cy = cands.pop(0)
         if any(abs(cx - tx) < 40 for tx, _ in tried):
             continue  # 同侧/同坐标不重复点
+        _gate = globals().get("_bag_tap_gate")
+        if _gate is not None and not _gate(room):
+            return None  # 合计6次已满, 拒绝第7下
         tried.append((cx, cy)); _taps[0] += 1
         t0 = time.time()
         tap(cx, cy); method = "tap"  # 去长按(四家P0, 实测长按打开0次), 全部普通点按
         _patrol_sleep(1.2); d = room_frame(room, ocr_safe()); _last_d[0] = d; txt, _ = panel(d)
         alltxt = " ".join(texts(d))
-        if is_live_list(d):
+        if is_live_list(d) and not (
+                batch2_module() is not None and popup_kind(alltxt)):
             alog(room, "点图标", f"{method}({cx},{cy})后已回直播列表，停止点图标防进错房", t0,
                  tap={"x": cx, "y": cy, "method": method})
             return None
@@ -2506,7 +5712,7 @@ def open_panel(room, hit, prefer_slot=None):
             COUPON_SLOTS.add(round(cx / 40))
             alog(room, "点图标", f"{method}({cx},{cy})误开{kind}弹窗，按X关闭不领取，关后换边", t0,
                  tap={"x": cx, "y": cy, "method": method})
-            d2 = room_frame(room, close_popup(room, d))  # 房内不用返回键, 会退房; 返回关后复读屏
+            d2 = room_frame(room, close_popup(room, d, context="open_panel"))  # 房内不用返回键, 会退房; 返回关后复读屏
             if d2 is None or popup_kind(" ".join(texts(d2))):
                 alog(room, "点图标", "关弹窗后复读仍有弹窗/读不到, 停止点图标不盲点", t0)
                 return None
@@ -2528,7 +5734,7 @@ def open_panel(room, hit, prefer_slot=None):
                 COUPON_SLOTS.add(round(cx / 40))
                 alog(room, "点图标", f"{method}({cx},{cy})复读误开{kind}弹窗，按X关闭不领取，关后换边", t0,
                      tap={"x": cx, "y": cy, "method": method})
-                d2 = room_frame(room, close_popup(room, d))
+                d2 = room_frame(room, close_popup(room, d, context="open_panel"))
                 if d2 is None or popup_kind(" ".join(texts(d2))):
                     return None
                 fresh = icon_candidates(icon_hits(d2))
@@ -2551,7 +5757,7 @@ def open_panel(room, hit, prefer_slot=None):
             # 陈泽/旭旭会员红包含iPhone, 会员页不在此关; 人气红包页三人房都关。
             alog(room, "点图标", f"({cx},{cy})打开的是红包页不是福袋页，关掉换下一个图标", t0)
             # 实测点上方空白关不掉, 返回键关页不退房(2026-12-14 22:58)
-            if guarding_future(): return None
+            if _is_guarding(): return None
             key(4); _patrol_sleep(3); d2 = ocr_safe()
             room_frame(room, d2)
             if d2 is None or is_live_list(d2):
@@ -2660,11 +5866,11 @@ def shot(room, confirmed=True):
     return None
 
 _diag_shot_at = {}
-def diag_shot(room, tag):
+def diag_shot(room, tag, force=False):
     """问题截图(进房/开袋/核验失败): 同房同类10分钟最多一张, 防刷屏;
     只作证据, 绝不作参加成功证据。"""
     k = (room_key(room), tag)
-    if time.time() - _diag_shot_at.get(k, 0) < 600:
+    if not force and time.time() - _diag_shot_at.get(k, 0) < 600:
         return None
     _diag_shot_at[k] = time.time()
     t0 = time.time()
@@ -2680,36 +5886,132 @@ def diag_shot(room, tag):
         alog(room, "问题截图", f"{tag} 失败 {e}", t0)
     return None
 
-def stay(room, draw_epoch, prize="", confirmed=False, passive=False):
+def _after_draw_read_next(room, draw_epoch, frame=None):
+    """开奖后读下一轮进原开奖..开奖+10秒窗口: 关结果弹窗/找图标/
+    开面板/读秒数奖品/分类/停巡记录嵌套共用同一截止; 未清按时
+    离开不推算。结果存_AFTER_DRAW_NEXT供_check_room专用路径。"""
+    _b5 = batch5_module()
+    deadline = draw_epoch + 10
+    info = {"room": room, "draw_epoch": draw_epoch, "deadline": deadline,
+            "read_clear": False, "decision": None, "frame": frame}
+    globals().setdefault("_AFTER_DRAW_NEXT", [None])[0] = info
+    if _b5 is None:
+        return info
+    d = frame
+    if d is None and time.time() < deadline:
+        d = ocr_safe()
+    info["frame"] = info["result_frame"] = d
+    if d is not None and same_host(room, d):
+        _txt = " ".join(texts(d))
+        if popup_kind(_txt) == "开奖结果" or "未中奖" in _txt:
+            try:
+                close_popup(room, d, context="stay")
+            except Exception:
+                pass
+            if time.time() < deadline:
+                d = ocr_safe() or d
+                info["frame"] = d
+    if time.time() > deadline or d is None or not same_host(room, d):
+        info["decision"] = _b5.next_round_decision(
+            draw_epoch, time.time(), read_clear=False)
+        return info
+    hits = icon_hits(d)
+    if not hits:
+        info["decision"] = _b5.next_round_decision(
+            draw_epoch, time.time(), read_clear=False)
+        return info
+    d2 = open_panel(room, hits)
+    if d2 is None or time.time() > deadline:
+        info["decision"] = _b5.next_round_decision(
+            draw_epoch, time.time(), read_clear=False)
+        return info
+    txt2, _ = panel(d2)
+    secs2 = find_cd(d2)
+    seg2 = ocr_fix(prize_segment(txt2))
+    prize2 = prize_of(seg2)
+    clean2 = clean_prize_name(seg2)
+    if clean2 and ("平板" in clean2 or explicit_non_target_product(seg2)):
+        prize2 = clean2
+    kind2 = classify_panel(txt2, seg2, room)
+    eligible = kind2 == "target"
+    # 读清下一轮入队/留房都记停巡(6.2旁路闭合)
+    if kind2 in ("target", "nontarget") and secs2 is not None:
+        _rg = globals().get("_record_non_iphone_gate")
+        if _rg is not None:
+            _rg(room, seg2, clean2 or prize2)
+    dec = _b5.next_round_decision(
+        draw_epoch, time.time(), next_secs=secs2,
+        prize_eligible=eligible, read_clear=secs2 is not None)
+    info.update({"read_clear": secs2 is not None, "secs": secs2,
+                 "prize": prize2, "seg": seg2, "kind": kind2,
+                 "eligible": eligible, "panel_frame": d2,
+                 "decision": dec, "read_at": time.time()})
+    alog(room, "查房发现",
+         f"开奖后窗口内读下一轮 {prize2} 剩余{secs2}秒 "
+         f"action={dec['action']} reason={dec['reason']}")
+    return info
+
+
+def stay(room, draw_epoch, prize="", confirmed=False, passive=False,
+         record_join=True):
     global GUARD
     _PATROL_CUTOFF[0] = None  # 已参加/可能参加守房不被巡房预算打断
     t0 = time.time()
     ctx = _ROUND.get()
     GUARD = dict(room=room, draw_epoch=draw_epoch, prize=prize, round_id=ctx["round_id"],
                  claim=ctx.get("claim"), state="joined" if confirmed else "unconfirmed")
+    if batch2_module() is not None:
+        GUARD["cleanup_done"] = False
     ctx["protected"] = True
-    if not save_possibly_joined(room, prize, draw_epoch, state=GUARD["state"]):
+    if not save_possibly_joined(room, prize, draw_epoch, state=GUARD["state"],
+                                cleanup_done=False):
         _guard_alert(room, "guard_write_failed", ctx)
     write_status(room, "守房等开奖", "参加成功" if confirmed else "已点参加未确认守房")
     if not passive: shot(room, confirmed)
     # 2026-12-21用户定: 点了参加记住当时倒计时, 确认不了也不提前退,
     # 守到开奖后10秒, 到点无论如何退房去下一间, 中没中事后查通知。
-    end = draw_epoch + 10
+    _b5stay = batch5_module()
+    end = draw_epoch if _b5stay is not None else draw_epoch + 10
     while time.time() < end:
         write_status(room, "守房等开奖", "参加成功" if confirmed else "已点参加未确认守房")
         if not passive: ensure_screen_awake(room)  # 守房中息屏只唤醒不退房, 亮屏不按键
         time.sleep(min(20, max(1, end - time.time())))
-    d = ocr_safe(); txt = " ".join(texts(d)) if same_host(room, d) else ""
+    if _b5stay is not None:
+        # 开奖..开奖+10窗口内读下一轮, 嵌套共用截止; 未清按时离开
+        deadline = draw_epoch + 10
+        token = _DISPATCH_DEADLINE.set(deadline)
+        try:
+            _info = _after_draw_read_next(room, draw_epoch)
+        finally:
+            _DISPATCH_DEADLINE.reset(token)
+        d = _info.get("result_frame") or _info.get("frame")
+        while time.time() < deadline:
+            time.sleep(max(0, min(1, deadline - time.time())))
+        if d is None:
+            d = ocr_safe()
+    else:
+        d = ocr_safe()
+    if "_LAST_STAY_FRAME" in globals():
+        _LAST_STAY_FRAME[0] = d
+    txt = " ".join(texts(d)) if same_host(room, d) else ""
+    if batch3_module() is not None and txt:
+        # 事后查通知定性: only an explicit payment notification
+        # determines the ledger; balance movement never does.
+        if any(k in txt for k in ("支付失败", "付款失败", "未支付成功")):
+            payment_notification_entry("not_paid", room, draw_epoch)
+        elif any(k in txt for k in ("支付成功", "付款成功", "已支付1")):
+            payment_notification_entry("paid", room, draw_epoch)
     if "未中奖" in txt:
         res = "未中奖（弹窗读到）"
         try:
-                if not passive: close_popup(room, d)  # 结果弹窗点X, 不点我知道了(会开商品页)
+                if not passive and _b5stay is None: close_popup(room, d, context="stay")  # 结果弹窗点X, 不点我知道了(会开商品页)
         except Exception as e: alog(room, "守房/开奖", f"开奖后关结果弹窗异常{e}, 已开奖记未中奖不退房重进")
     elif "中奖" in txt:
         res = f"弹窗含中奖字样需核实：{txt[:160]}"
     else:
         res = "开奖弹窗未读到结果，记待查"
     stay_s = int(time.time() - t0)
+    ctx["cleanup_observed"] = bool(d and same_host(room, d))
     _finish_guard(room, "draw_cleanup")
     stats["stay_secs"].append(stay_s)
     alog(room, "守房/开奖", res, t0, prize=prize, draw_at=iso(draw_epoch))
@@ -2754,7 +6056,7 @@ def panel_pending_tasks(panel_txt, line_texts):
     if any("参与抽奖" in t for t in line_texts):
         tasks.append("other")
     return tasks
-def task_buttons(d):
+def task_buttons(d, room=None):
     """按行匹配拆列 OCR。粉丝团未达成时，识别任务行下方独立的底部CTA。
     CTA金额不在此处放行；调用方必须再次确认它明确为1钻并先落盘额度。"""
     txt, rows = panel(d)
@@ -2777,7 +6079,16 @@ def task_buttons(d):
             buttons.append(row)
     if any(k in txt for k in ("已加入粉丝团", "已点亮", "粉丝团任务已完成")):
         states["fan"].add("已达成")
-    if "任务已完成" in txt or "等待开奖" in txt:
+    _b3 = batch3_module()
+    if _b3 is not None:
+        # batch3开: 单句(任务已完成或等待开奖)不算确认, 不吞待办
+        # 按钮; 任务区两句齐全(同行/相邻行)才无按钮可点。
+        _area = task_area_lines(d)
+        if _b3.decide_join_confirmation(
+                room, " ".join(l.get("text", "") for l in _area),
+                task_area_lines=_area)["confirmed"]:
+            return []
+    elif "任务已完成" in txt or "等待开奖" in txt:
         return []
 
     # 12-23实测：任务行“点亮粉丝团 未达成”与底部“加入粉丝团（1钻石）”
@@ -2819,6 +6130,33 @@ def task_buttons(d):
                 fan_cta_rows.append(
                     dict(row, text=label + "".join(_amt)) if _amt else row)
 
+    if _b3 is not None and "已达成" not in states["fan"]:
+        # CALIBERS 3.4购物大按钮标注: 全标签+无同行状态标记+
+        # (任务行下方>15px 或 居中底部|x-W/2|<=0.17W且y>=0.80H,
+        # W/H=720/1560实测几何)才标bottom_cta; 同行碎片先合并。
+        # 上方任务行(无并关注/并点亮后缀或带状态标记)永不标。
+        for row in rows:
+            if "加入购物粉丝团" not in row["text"]:
+                continue
+            _merged = "".join(
+                s["text"].strip() for s in sorted(
+                    (s for s in rows if abs(s["y"] - row["y"]) <= 15),
+                    key=lambda s: s["x"]))
+            if "并关注" not in _merged and "并点亮" not in _merged:
+                continue
+            if any(s["text"].strip() in ("已达成", "未达成")
+                   and s["x"] > row["x"] and abs(s["y"] - row["y"]) <= 15
+                   for s in rows):
+                continue
+            _below = bool(fan_pending_y) and row["y"] > max(fan_pending_y) + 15
+            _centered_bottom = (abs(row["x"] - 360) <= 0.17 * 720
+                                and row["y"] >= 0.80 * 1560)
+            if not (_below or _centered_bottom):
+                continue
+            _cand = dict(row, text=_merged)
+            if not any(abs(_cand["y"] - r["y"]) <= 15
+                       for r in shop_cta_rows):
+                shop_cta_rows.append(_cand)
     out = [b for b in buttons if states[btn_kind(b["text"])] == {"未达成"}
            or (btn_kind(b["text"]) == "other" and "待参与" in txt
                and not any(states.values()) and "达成" not in txt)]
@@ -2834,11 +6172,26 @@ def task_buttons(d):
         for i, existing in enumerate(out):
             if existing is row or (existing.get("x"), existing.get("y"), existing.get("text")) == \
                     (row.get("x"), row.get("y"), row.get("text")):
-                out[i] = dict(row, _join_kind=_kind)
+                out[i] = dict(row, _join_kind=_kind,
+                              **({"area": "bottom_cta", "is_button": True}
+                                 if _b3 is not None else {}))
                 replaced = True
                 break
         if not replaced:
-            out.append(dict(row, _join_kind=_kind))
+            out.append(dict(row, _join_kind=_kind,
+                            **({"area": "bottom_cta", "is_button": True}
+                               if _b3 is not None else {})))
+    if _b3 is not None:
+        # Shopping fan-team: the upper task row is never a button,
+        # with or without a bottom CTA (Codex 3.3 counterexample:
+        # upper 加入购物粉丝团 + right 未达成, no bottom button).
+        out = [b for b in out
+               if b.get("_join_kind") == "fan_shop"
+               or "加入购物粉丝团" not in b.get("text", "")]
+        # 任务行标注area=task_row(购物判定只认bottom_cta标注);
+        # 复制行不改OCR原dict。开关关返回形状与旧版相同。
+        out = [b if b.get("_join_kind") else dict(b, area="task_row")
+               for b in out]
     return out
 
 
@@ -2910,6 +6263,9 @@ def verification_view(d, room):
     other_popup/list/unknown/unreadable一律不算证实。"""
     if not d:
         return "unreadable"
+    _fgk = globals().get("_foreground_popup_kind")
+    if _fgk is not None and _fgk(d, room) in ("应用无响应", "优惠券"):
+        return "other_popup"
     if is_live_list(d):
         return "list"
     txt, _ = panel(d)
@@ -2950,11 +6306,26 @@ def reopen_panel_verify(room, d):
     _entry = verification_view(d, room)
     if not slot or _entry not in ("target_panel", "room_visible"):
         alog(room, "确认", f"核验未重开：入口未证实目标面板/直播界面 view={_entry}或缺原槽位，状态不明守房不记成功", t0)
+        _verify_fail_record(room, f"entry_view={_entry}")
         return None
 
     def _read_until_classified(current, delays=(1.2, 1.8)):
-        """动画/OCR过渡帧只复读；绝不把unknown升级成room_visible/target_panel。"""
+        """动画/OCR过渡帧只复读；绝不把unknown升级成room_visible/target_panel。
+        batch4: 复读共用一个逻辑读预算(总共2次请求, 外层不放大502)。"""
         view = verification_view(current, room)
+        _b4m = globals().get("batch4_module")
+        if _b4m is not None and _b4m() is not None:
+            with _logical_read_scope("verify:%s:%d" % (room, int(t0))):
+                for delay in delays:
+                    if view not in ("unknown", "unreadable"):
+                        break
+                    time.sleep(delay)
+                    _d = ocr_safe()
+                    if _d is None:
+                        break  # budget exhausted/502: unknown, no tap
+                    current = room_frame(room, _d)
+                    view = verification_view(current, room)
+            return current, view
         for delay in delays:
             if view not in ("unknown", "unreadable"):
                 break
@@ -2981,14 +6352,22 @@ def reopen_panel_verify(room, d):
     if view == "other_popup" and popup_kind(" ".join(texts(d2))):
         # 关面板后优惠券弹窗拦截(Astra保留): 关券后仍须正向证实回直播界面
         _kind = popup_kind(" ".join(texts(d2)))
-        d2 = room_frame(room, close_popup(room, d2))
+        d2 = room_frame(room, close_popup(room, d2, context="verify"))
         d2, view = _read_until_classified(d2)
         alog(room, "确认", f"再点开核验: 关面板后{_kind}弹窗已处理, view={view}", t0)
     if view != "room_visible":
         alog(room, "确认", f"核验未重开：关闭未正向证实回直播界面 view={view}，状态不明守房", t0)
+        _verify_fail_record(room, f"close_view={view}")
         return None
     opened = None; view = None
     for _open_try in range(2):
+        _gate = globals().get("_bag_tap_gate")
+        if _gate is not None and not _gate(room, expected and
+                                           time.time() + expected):
+            alog(room, "确认", "点福袋合计6次已满, 核验重开拒绝第7下, "
+                 "未确认守房不重参加不重付", t0)
+            _verify_fail_record(room, "bag_tap_limit_6")
+            return None
         tap(*slot)  # 只重开原槽位, 不巡其他卡片
         time.sleep(1.2)
         opened = room_frame(room, ocr_safe())
@@ -3013,6 +6392,7 @@ def reopen_panel_verify(room, d):
     if expected is None or cd is None or abs(cd + (time.time() - t0) - expected) >= 45:
         alog(room, "确认", f"重开未证实同一目标轮 view={view} cd={cd} expected={expected}，状态不明守房", t0)
         diag_shot(room, "verify-fail")
+        _verify_fail_record(room, f"reopen_view={view} cd={cd}")
         return None
     alog(room, "确认", f"再点开核验：已证实同一目标面板 cd={cd} {panel(opened)[0][:200]}", t0)
     return opened
@@ -3085,6 +6465,9 @@ def anchored_secs(secs2, anchor_draw, now, tol=45):
     return secs2, False
 
 def _join_panel_inner(room, d, secs, prize):
+    _ctx0 = globals().get("_ROUND")
+    if _ctx0 is not None and _ctx0.get() is not None:
+        _ctx0.get()["identity_phase"] = "joining"  # batch4 4.2 phase
     clicked_draw = None
     clicked_kinds = set()
     fan_payment_reserved = 0
@@ -3093,12 +6476,88 @@ def _join_panel_inner(room, d, secs, prize):
         raise RuntimeError("已有其他轮守房记录，停止新轮")
     paid_total = _pj.get("paid_total", 0)
     paid_coin = _pj.get("coin_paid_total", 0)
+    _b3 = batch3_module()
+    ledger = _payment_ledger(_b3, _pj, room,
+                             time.time() + secs if secs else None) \
+        if _b3 is not None else None
+    pending_pay = None
+    _cta_tap_state = [None]
+    if _b3 is not None and ledger.get("round_id") and \
+            _ctx0.get() is not None:
+        _ctx0.get()["stable_round_id"] = ledger["round_id"]
+
+    def _ledger_write(outcome, explicit=False):
+        """Write the tap outcome to the independent store (and pj)
+        before any next screen read; returns the ledger."""
+        nonlocal ledger
+        _trans = globals().get("_ledger_store_transition")
+        if _trans is not None:
+            _led, _ok = _trans(_b3, room, clicked_draw, outcome,
+                               explicit_evidence=explicit)
+            if _led is not None:
+                ledger = _led
+            if _ok:
+                save_possibly_joined(room, prize, clicked_draw,
+                                     paid_total=paid_total,
+                                     coin_paid_total=paid_coin,
+                                     payment_ledger=ledger)
+                return ledger
+        if outcome == "submitted":
+            ledger, _ = _b3.ledger_mark_submitted(ledger)
+        elif outcome == "unknown":
+            ledger, _ = _b3.ledger_mark_unknown(ledger)
+        elif outcome == "not_sent":
+            ledger, _ = _b3.ledger_mark_not_sent(
+                ledger, explicit_evidence=explicit)
+        save_possibly_joined(room, prize, clicked_draw,
+                             paid_total=paid_total,
+                             coin_paid_total=paid_coin,
+                             payment_ledger=ledger)
+        return ledger
+
+    def _payment_outcome_notify(state):
+        _unit = "钻石" if ledger.get("currency") == "diamond" else "抖币"
+        _amt = int(ledger.get("amount") or 1)
+        if state == "submitted":
+            _notify = (f"已提交支付：{room} {_amt}{_unit}"
+                       f"（已提交待核）")
+            _alert("payment_made", room=room, prize=prize,
+                   amount=ledger.get("amount"),
+                   currency=ledger.get("currency"),
+                   payment_status="submitted_pending_verify",
+                   notify_text=_notify)
+        elif state == "unknown":
+            _notify = (f"支付结果未知：{room} {_amt}{_unit}"
+                       f"（点按已发出结果未知, 不重复付, 待通知定性）")
+            _alert("payment_unknown", room=room, prize=prize,
+                   amount=ledger.get("amount"),
+                   currency=ledger.get("currency"),
+                   payment_status="unknown_result",
+                   notify_text=_notify)
+        else:
+            _notify = (f"支付未发出：{room} {_amt}{_unit}"
+                       f"（点按明确未发出, 未提交）")
+            _alert("payment_not_sent", room=room, prize=prize,
+                   amount=ledger.get("amount"),
+                   currency=ledger.get("currency"),
+                   payment_status="not_sent", notify_text=_notify)
+        alog(room, "参加", _notify + " 账本已回写")
+        return _notify
+
+    if _b3 is not None and ledger.get("state") == "reserved":
+        # Reserved by a previous attempt/crash: the tap outcome is
+        # unknown, never repay this round.
+        clicked_draw = _pj.get("draw_epoch") or time.time() + secs
+        _ledger_write("unknown")
+        _payment_outcome_notify("unknown")
+        clicked_draw = None
 
     def _stop_payment(alert_kind, detail, message):
         diag_shot(room, "payment-amount-unknown" if alert_kind == "payment_amount_unknown" else "payment-over-limit")
         _alert(alert_kind, room=room, prize=prize, **detail)
         alog(room, "参加", message)
         if clicked_draw:
+            _post_join_record(room, False, True, clicked_draw)
             res = stay(room, clicked_draw, prize)
             stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
                                      "join_remaining": None, "result": res, "confirmed": False})
@@ -3112,49 +6571,102 @@ def _join_panel_inner(room, d, secs, prize):
             alog(room, "参加", f"面板已翻下一轮剩余{secs}秒>{CFG['join_at_s']}，停止点击记队列，不锁房")
             draw = time.time() + secs
             if not any(room_key(q.get("room","")) == room_key(room) and q.get("prize") == prize and abs(q["draw"] - draw) < 90 for q in queue):
-                queue.append({"room": room, "prize": prize, "draw": draw, "found_at": iso()})
+                queue.append(_queue_entry(room, prize, draw))
                 queue.sort(key=lambda q: q["draw"]); save_queue()
             if clicked_draw and clicked_draw > time.time():
+                _post_join_record(room, False, True, clicked_draw)
                 res = stay(room, clicked_draw, prize)
                 stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
                                          "join_remaining": None, "result": res, "confirmed": False})
             return False
-        btn = task_buttons(d)
+        btn = task_buttons(d, room) if _b3 is not None else task_buttons(d)
         # 若同屏已识别到底部独立粉丝团付费CTA，先于任何任务行点击检查金额。
         # 否则金额看不清时可能先点免费条件行，再落入不可判断的付费入口。
         # 明确1钻允许继续；>1或不明一律零点击并告警。
-        fan_paid_candidates = [b for b in btn if join_button_kind(b) == "fan_paid"]
-        for _cta in fan_paid_candidates:
-            _cta_decision, _cta_amount = fan_paid_cta_decision(_cta, paid_total, paid_coin)
-            if _cta_decision in ("unknown", "stop"):
-                _alert_kind = "payment_amount_unknown" if _cta_decision == "unknown" else "payment_over_limit"
-                return _stop_payment(_alert_kind,
-                                     {"diamond": _cta_amount, "action": "fan_team_join"},
-                                     f"底部粉丝团付费按钮金额{_cta_amount if _cta_amount is not None else '不明'}，点击任何任务行前已拦截，不点不付：{_cta['text'][:100]}")
+        pending_pay = None
+        if _b3 is not None:
+            # batch3开(3-3): 点任何任务行前全文+按钮行一次
+            # decide_payment判清; 充值/密码页绝不点, 同屏应付额
+            # 判不清不点, 唯一1钻/1抖币对应按钮记待付。
+            # Foreground transaction area only: task area + payment
+            # dialog lines.  Prize 参考价值¥3799 / product prices /
+            # chat never block a free task (118/154 fix).
+            _fg0 = _foreground_lines(d)
+            _full0 = " ".join(l.get("text", "") for l in _fg0)
+            _dec0 = _b3.decide_payment(
+                _full0, _annotate_payment_buttons(btn), ledger=ledger,
+                room=room, lines=_fg0)
+            _bound0 = bool(_b3.extract_bound_amounts(
+                _full0, lines=_fg0)) or any(
+                _b3.extract_bound_amounts(b.get("text", "")) for b in btn)
+            if _dec0["action"] == "do_not_click_alert":
+                return _stop_payment(
+                    "payment_do_not_click",
+                    {"reason": _dec0["reason"], "action": "precheck"},
+                    f"充值/人民币/密码页绝不点, 已截图告警找用户: "
+                    f"{room} {_dec0['reason']} {_full0[:120]}")
+            if _dec0["action"] == "pay":
+                pending_pay = _dec0
+            elif _dec0["reason"].startswith("round_already"):
+                # Already reserved/submitted/unknown this round:
+                # never re-pay; drop the paid CTA and verify/guard.
+                btn = [b for b in btn
+                       if join_button_kind(b) != "fan_paid"]
+                alog(room, "参加",
+                     "本轮付款账已占用, 不重复付, 只核验守房")
+            elif _bound0 or any(join_button_kind(b) == "fan_paid"
+                                for b in btn):
+                _kind0 = ("payment_over_limit"
+                          if (_dec0.get("amount") or 0) > 1
+                          else "payment_amount_unknown")
+                return _stop_payment(
+                    _kind0,
+                    {"amount": _dec0.get("amount"),
+                     "currency": _dec0.get("currency"),
+                     "reason": _dec0["reason"], "action": "precheck"},
+                    f"同屏应付金额/按钮判不清({_dec0['reason']}), "
+                    f"点击任何任务行前已拦截, 不点不付: {_full0[:120]}")
+        else:
+            fan_paid_candidates = [b for b in btn if join_button_kind(b) == "fan_paid"]
+            for _cta in fan_paid_candidates:
+                _cta_decision, _cta_amount = fan_paid_cta_decision(_cta, paid_total, paid_coin)
+                if _cta_decision in ("unknown", "stop"):
+                    _alert_kind = "payment_amount_unknown" if _cta_decision == "unknown" else "payment_over_limit"
+                    return _stop_payment(_alert_kind,
+                                         {"diamond": _cta_amount, "action": "fan_team_join"},
+                                         f"底部粉丝团付费按钮金额{_cta_amount if _cta_amount is not None else '不明'}，点击任何任务行前已拦截，不点不付：{_cta['text'][:100]}")
         if attempt > 0 and clicked_draw and not btn:
             alog(room, "参加", "首次已点状态不明, 冻结不盲重, 留房守到开奖")
+            _post_join_record(room, False, True, clicked_draw)
             res = stay(room, clicked_draw, prize)
             stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
                                      "join_remaining": None, "result": res, "confirmed": False})
             return False
         _txt0, _ = panel(d)
-        if attempt == 0 and not clicked_kinds and secs and join_confirmed(_txt0, " ".join(texts(d)), texts(d), room):
+        if attempt == 0 and not clicked_kinds and secs and _join_confirmed_gate(room, d):
             # 进房面板已全部达成(此前已参加): 不再点任何任务, 直接确认守房截图
             draw_epoch = time.time() + secs
             save_possibly_joined(room, prize, draw_epoch, state="joined", paid_total=paid_total)
             stats["joined"] += 1; stats["join_remaining"].append(secs)
             alog(room, "确认", f"面板已全部达成, 参加成功 {prize}，真实开奖{iso(draw_epoch)}，守房到开奖",
                  countdown_s=secs, prize=prize, draw_at=iso(draw_epoch))
+            _post_join_record(room, True, True, draw_epoch)
             res = stay(room, draw_epoch, prize, confirmed=True)
             stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(draw_epoch),
                                      "join_remaining": secs, "result": res, "confirmed": True})
             return True
         # 粉丝团任务优先(2026-12-13 22:09用户定), 但每种任务只点一次:
         # 核验后只剩已点过的按钮就不重复点, 状态不明守房(choose_join_btn)
+        if _b3 is not None and ledger.get("state") in (
+                "submitted_pending_verify", "unknown_result",
+                "notification_determined"):
+            btn = [b for b in btn if join_button_kind(b) not in
+                   ("fan_paid", "fan_shop")]
         chosen = choose_join_btn(btn, clicked_kinds, secs)
         if btn and chosen is None:
             alog(room, "参加", f"核验后只剩已点过的{sorted(clicked_kinds)}按钮, 不重复点, 状态不明留房守到开奖")
             if clicked_draw:
+                _post_join_record(room, False, True, clicked_draw)
                 res = stay(room, clicked_draw, prize)
                 stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
                                          "join_remaining": None, "result": res, "confirmed": False})
@@ -3163,35 +6675,68 @@ def _join_panel_inner(room, d, secs, prize):
         if not btn:
             if clicked_draw:
                 alog(room, "参加", "已点参加未确认、面板无按钮，状态不明，留房守到开奖不退房")
+                _post_join_record(room, False, True, clicked_draw)
                 res = stay(room, clicked_draw, prize)
                 stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
                                          "join_remaining": None, "result": res, "confirmed": False})
                 return False
             alog(room, "参加", "面板无参加按钮，状态不明"); return False
-        # payment guard: 1钻石/1抖币内直接付, 超过停下找用户(2026-12-21用户定)
         txt, _ = panel(d)
-        _coin = coin_fee(" ".join(texts(d)))
-        dm = diamond_fee(txt)
         chosen_kind = join_button_kind(chosen)
-        cta_decision, cta_dm = fan_paid_cta_decision(chosen, paid_total, paid_coin)
-        if chosen_kind == "fan_paid" and cta_decision == "unknown":
-            return _stop_payment("payment_amount_unknown", {"action": "fan_team_join"},
-                                 f"底部粉丝团付费按钮金额看不清，不点不付，已截图告警找用户：{chosen['text'][:100]}")
-        if "任务已完成" not in txt:
-            _gate = payment_decision(dm, _coin, paid_diamond=paid_total, paid_coin=paid_coin)
-            if _gate == "stop":
-                _over = ((dm is not None and dm > 1) or (_coin is not None and _coin > 1)
-                         or paid_total > 0 or paid_coin > 0)
-                _kind = "payment_over_limit" if _over else "payment_amount_unknown"
-                return _stop_payment(_kind, {"diamond": dm, "coin": _coin},
-                                     f"支付金额超过本轮一次≤1钻/1抖币门槛或币种不明确，停下不付已截图告警找用户：{txt[:150]}")
-        if chosen_kind == "fan_paid":
-            # 底部“加入粉丝团（N钻）”本身就是一次付费动作；只允许明确1钻，
-            # 并在任何点击前把本轮额度持久化，崩溃/重启也不能再次扣款。
-            if cta_decision != "pay":
-                _kind = "payment_over_limit" if cta_decision == "stop" else "payment_amount_unknown"
-                return _stop_payment(_kind, {"diamond": cta_dm, "action": "fan_team_join"},
-                                     f"底部粉丝团按钮金额{cta_dm if cta_dm is not None else '不明'}，不满足单轮一次1钻门槛，不点不付：{chosen['text'][:100]}")
+        if _b3 is not None:
+            # batch3开: chosen门已由预检一次decide_payment判清;
+            # 底部付费CTA必须是待付的同一按钮, 购物大按钮只认标注。
+            if chosen_kind == "fan_shop":
+                _picked = _b3.decide_shopping_fan_click(btn)
+                if _picked is None:
+                    alog(room, "参加",
+                         "购物粉丝团无标注底部大按钮, 不点任务行, "
+                         "记未确认守房")
+                    if clicked_draw:
+                        _post_join_record(room, False, True, clicked_draw)
+                        res = stay(room, clicked_draw, prize)
+                        stats["rounds"].append(
+                            {"room": room, "prize": prize,
+                             "draw_at": iso(clicked_draw),
+                             "join_remaining": None, "result": res,
+                             "confirmed": False})
+                    return False
+                chosen = _picked; btn = [chosen]
+            if chosen_kind == "fan_paid" and (
+                    not pending_pay
+                    or pending_pay.get("button") != chosen.get("text")):
+                return _stop_payment(
+                    "payment_amount_unknown",
+                    {"action": "fan_team_join",
+                     "reason": (pending_pay or {}).get("reason")},
+                    f"底部粉丝团付费按钮与待付判定不对应, 不点不付: "
+                    f"{chosen['text'][:100]}")
+            cta_dm = pending_pay["amount"] if pending_pay else None
+        else:
+            # payment guard: 1钻石/1抖币内直接付, 超过停下找用户(2026-12-21用户定)
+            txt, _ = panel(d)
+            _coin = coin_fee(" ".join(texts(d)))
+            dm = diamond_fee(txt)
+            chosen_kind = join_button_kind(chosen)
+            cta_decision, cta_dm = fan_paid_cta_decision(chosen, paid_total, paid_coin)
+            if chosen_kind == "fan_paid" and cta_decision == "unknown":
+                return _stop_payment("payment_amount_unknown", {"action": "fan_team_join"},
+                                     f"底部粉丝团付费按钮金额看不清，不点不付，已截图告警找用户：{chosen['text'][:100]}")
+            if "任务已完成" not in txt:
+                _gate = payment_decision(dm, _coin, paid_diamond=paid_total, paid_coin=paid_coin)
+                if _gate == "stop":
+                    _over = ((dm is not None and dm > 1) or (_coin is not None and _coin > 1)
+                             or paid_total > 0 or paid_coin > 0)
+                    _kind = "payment_over_limit" if _over else "payment_amount_unknown"
+                    return _stop_payment(_kind, {"diamond": dm, "coin": _coin},
+                                         f"支付金额超过本轮一次≤1钻/1抖币门槛或币种不明确，停下不付已截图告警找用户：{txt[:150]}")
+            if chosen_kind == "fan_paid":
+                # 底部“加入粉丝团（N钻）”本身就是一次付费动作；只允许明确1钻，
+                # 并在任何点击前把本轮额度持久化，崩溃/重启也不能再次扣款。
+                if cta_decision != "pay":
+                    _kind = "payment_over_limit" if cta_decision == "stop" else "payment_amount_unknown"
+                    return _stop_payment(_kind, {"diamond": cta_dm, "action": "fan_team_join"},
+                                         f"底部粉丝团按钮金额{cta_dm if cta_dm is not None else '不明'}，不满足单轮一次1钻门槛，不点不付：{chosen['text'][:100]}")
         t0 = time.time(); delay = random.uniform(2, 4); _patrol_sleep(delay)
         _sample_draw = clicked_draw or (_ROUND.get().get("claim") or {}).get("claim_draw") or (t0 + secs)
         if not clicked_kinds:
@@ -3201,12 +6746,16 @@ def _join_panel_inner(room, d, secs, prize):
                 if _sample_draw > time.time() + 20 and not any(
                         room_key(q.get("room", "")) == room_key(room)
                         and abs(q.get("draw", 0) - _sample_draw) < 90 for q in queue):
-                    queue.append({"room": room, "prize": prize, "draw": _sample_draw, "found_at": iso()})
+                    queue.append(_queue_entry(room, prize, _sample_draw))
                     queue.sort(key=lambda q: q["draw"]); save_queue()
                 _ROUND.get()["deferred_prize"] = True
                 return False
         _patrol_remaining()
         clicked_draw = clicked_draw or time.time() + secs
+        if _b3 is not None:
+            _bind = globals().get("_bag_tap_bind")
+            if _bind is not None:
+                _bind(room, clicked_draw)
         if not clicked_kinds and not save_possibly_joined(room, prize, clicked_draw):
             alog(room, "参加", "可能已参加状态落盘失败, 不点参加防崩溃丢状态")
             if _ROUND.get().get("protected"):
@@ -3216,19 +6765,104 @@ def _join_panel_inner(room, d, secs, prize):
             if not save_possibly_joined(room, prize, clicked_draw):
                 stay(room, clicked_draw, prize)
                 return False
-        if chosen_kind == "fan_paid":
-            if not save_possibly_joined(room, prize, clicked_draw, paid_total=paid_total + cta_dm,
-                                        coin_paid_total=paid_coin):
-                alog(room, "参加", "粉丝团1钻额度预落盘失败，不点底部付费按钮；已点参加则继续守房")
+        if chosen_kind == "fan_paid" and _b3 is not None:
+            # batch3: 独立账本原子预留先落盘再点 (账号+稳定轮次,
+            # 钻石抖币共用额度), 预留失败不点。
+            _reserve = globals().get("_ledger_store_reserve")
+            if _reserve is not None:
+                ledger, _ok = _reserve(
+                    _b3, room, clicked_draw, pending_pay["amount"],
+                    pending_pay["currency"])
+                if ledger is None:
+                    ledger = _payment_ledger(_b3, _pj, room, clicked_draw)
+            else:
+                ledger, _ok = _b3.ledger_reserve(
+                    ledger, pending_pay["amount"],
+                    pending_pay["currency"])
+            if not _ok:
+                return _stop_payment(
+                    "payment_over_limit",
+                    {"reason": "ledger_reserve_refused",
+                     "action": "fan_team_join"},
+                    "本轮账本已占用, 不重复付款, 不点底部付费按钮")
+            if not save_possibly_joined(
+                    room, prize, clicked_draw,
+                    paid_total=paid_total + pending_pay["amount"],
+                    coin_paid_total=paid_coin, payment_ledger=ledger):
+                alog(room, "参加", "粉丝团账本预留落盘失败，不点底部付费按钮；已点参加则继续守房")
                 if clicked_draw:
                     stay(room, clicked_draw, prize)
                 return False
-            paid_total += cta_dm
-            fan_payment_reserved = cta_dm
+            paid_total += pending_pay["amount"]
+            fan_payment_reserved = pending_pay["amount"]
+        else:
+            if chosen_kind == "fan_paid":
+                if not save_possibly_joined(room, prize, clicked_draw, paid_total=paid_total + cta_dm,
+                                            coin_paid_total=paid_coin):
+                    alog(room, "参加", "粉丝团1钻额度预落盘失败，不点底部付费按钮；已点参加则继续守房")
+                    if clicked_draw:
+                        stay(room, clicked_draw, prize)
+                    return False
+                paid_total += cta_dm
+                fan_payment_reserved = cta_dm
         click_secs = secs
         if not clicked_kinds:
             _PATROL_CUTOFF[0] = None  # 首次点击前清巡房截止, 已可能参加不被预算打断
-        tap(btn[0]["x"], btn[0]["y"])
+        # Eligibility survives a failed dispatch. A transport timeout is
+        # not evidence that a tap reached the bridge or that the UI joined.
+        _event = globals().get("batch1_record") if CFG.get("batch1_events_enabled") is True else None
+        _rid = "%s@%d" % (room, int(clicked_draw))
+        if _event:
+            _event("record_eligible", _rid, room, action=chosen_kind)
+        _tap_res = tap(btn[0]["x"], btn[0]["y"])
+        _sent = isinstance(_tap_res, dict) and (
+                _tap_res.get("ok") is True or _tap_res.get("dispatched") is True
+        ) and _tap_res.get("dispatched") is not False and _tap_res.get("err") != "gate_busy"
+        if _event and _sent:
+            _event("record_dispatched", _rid, room, action="join_tap", button=chosen_kind)
+            if _ROUND.get().get("join_event") != (room, _rid):
+                _event("record_should_verify", _rid, room)
+                _ROUND.get()["join_event"] = (room, _rid)
+        if _b3 is not None:
+            _cta_tap_state[0] = _b3.tap_result_state(_tap_res)
+            if _cta_tap_state[0] == "not_sent":
+                # Explicitly not dispatched: never report submitted,
+                # write the ledger before any next read, do not count
+                # the task as clicked.
+                if ledger.get("state") == "reserved":
+                    _ledger_write("not_sent", explicit=True)
+                    _payment_outcome_notify("not_sent")
+                else:
+                    alog(room, "参加",
+                         f"点{btn[0]['text']}明确未发出(gate_busy), "
+                         f"不记已点不报已提交")
+                if clicked_kinds and clicked_draw:
+                    _post_join_record(room, False, True, clicked_draw)
+                    res = stay(room, clicked_draw, prize)
+                    stats["rounds"].append(
+                        {"room": room, "prize": prize,
+                         "draw_at": iso(clicked_draw),
+                         "join_remaining": None, "result": res,
+                         "confirmed": False})
+                return False
+            if _cta_tap_state[0] == "unknown" and \
+                    ledger.get("state") == "reserved":
+                _ledger_write("unknown")
+                _payment_outcome_notify("unknown")
+                _post_join_record(room, False, True, clicked_draw)
+                res = stay(room, clicked_draw, prize)
+                stats["rounds"].append(
+                    {"room": room, "prize": prize,
+                     "draw_at": iso(clicked_draw),
+                     "join_remaining": None, "result": res,
+                     "confirmed": False})
+                return False
+        if _ctx0.get() is not None:
+            _ctx0.get()["joined_identity"] = room
+            if ledger is not None and ledger.get("state") in (
+                    "reserved", "submitted_pending_verify",
+                    "unknown_result"):
+                _ctx0.get()["paid_identity"] = room
         clicked_kinds.add(chosen_kind)
         if chosen_kind in ("fan_paid", "fan_shop"):
             clicked_kinds.add("fan")
@@ -3237,104 +6871,268 @@ def _join_panel_inner(room, d, secs, prize):
         time.sleep(1.5); d = room_frame_after_comment_tap(room, ocr_safe()) if btn_kind(btn[0]["text"]) == "comment" else room_frame(room, ocr_safe())
         txt2, _ = panel(d)
         # 去发表评论形态(陈伯实测): 点按钮弹出评论框(预设"点点关注"), 还要点发送才算参加
+        if _event and _sent:
+            # A bridge acknowledgement alone says nothing about participation.
+            _feedback = "unknown"
+            if "参加失败" in txt2 or "参与失败" in txt2:
+                _feedback = "failure"
+            elif "参加成功" in txt2 or "参与成功" in txt2:
+                _feedback = "success"
+            _event("record_feedback", _rid, room, feedback=_feedback)
         snd = [l for l in d.get("lines", []) if l["text"].strip() == "发送"]
         if snd and btn_kind(btn[0]["text"]) == "comment":
             tap(snd[0]["x"], snd[0]["y"]); time.sleep(3); d = room_frame_after_comment_tap(room, ocr_safe()); txt2, _ = panel(d)
             alog(room, "参加", f"去发表评论后点发送({snd[0]['x']},{snd[0]['y']})")
-        # 粉丝团一键支付弹窗先认: 标题"确认支付"不是抖币按钮, 正文已读清
-        # N钻加入粉丝团时走下面钻石确认, 不被抖币分支判金额看不清拦截
-        # (2026-12-26 23:44陈伯/12-27 00:11旭旭宝宝两轮因此漏付)。
-        _dm_bound, _fan_cbtn = fan_diamond_confirm(panel(d)[1], txt2)
-        # 支付页抖币：金额必须明确、币种本轮只付一次；先落盘再点支付。
-        _coin = coin_fee(" ".join(texts(d)))
-        _pbtn_all = [l for l in d.get("lines", [])
-                     if l["text"].strip() in ("立即支付", "确认支付", "继续支付")]
-        # 同屏有立即/继续支付真按钮时, "确认支付"只当标题不点。
-        _pbtn = [l for l in _pbtn_all if l["text"].strip() != "确认支付"] or _pbtn_all
-        if _coin is not None and _dm_bound is not None and "任务已完成" not in txt2:
-            return _stop_payment("payment_amount_unknown",
-                                 {"coin": _coin, "diamond": _dm_bound},
-                                 f"同屏抖币{_coin}与粉丝团{_dm_bound}钻两种金额, 扣款路径不明确, 不点不付：{txt2[:150]}")
-        if _coin is not None and "任务已完成" not in txt2:
-            _coin_gate = payment_decision(None, _coin, paid_diamond=paid_total, paid_coin=paid_coin)
-            if _coin_gate == "stop":
-                _kind = "payment_over_limit" if _coin > 1 or paid_total > 0 or paid_coin > 0 else "payment_amount_unknown"
-                return _stop_payment(_kind, {"coin": _coin},
-                                     f"支付页{_coin}抖币超过本轮一次≤1钻/1抖币门槛，停下不付已截图告警；已点参加留房守到开奖")
-            if fan_payment_reserved:
-                return _stop_payment("payment_over_limit", {"coin": _coin, "diamond_reserved": fan_payment_reserved},
-                                     f"粉丝团1钻已预留，本轮不再触发第二笔抖币支付：{txt2[:150]}")
-            if len(_pbtn) == 1:
-                if not save_possibly_joined(room, prize, clicked_draw, paid_total=paid_total,
-                                            coin_paid_total=paid_coin + _coin):
-                    alog(room, "参加", "抖币额度落盘失败，不点支付；已点参加留房守到开奖")
+        if _b3 is not None:
+            # batch3开(3-4/3-5): 抖币/钻石/一键支付三处合并一次
+            # decide_payment; 账本reserve->落盘->点对应按钮->
+            # mark_submitted->回写+notify_text告诉用户房名金额;
+            # 已reserve同一笔直接点确认不重复reserve; 无二次
+            # 确认按钮则CTA点击即提交。旧confirmed记法删除。
+            _fg2 = _foreground_lines(d)
+            _full2 = " ".join(l.get("text", "") for l in _fg2)
+            _pay_rows = [l for l in _fg2
+                         if l["text"].strip() in (
+                             "立即支付", "继续支付", "确认付款",
+                             "确认并不再提醒", "确认", "支付",
+                             "确认点亮", "点亮", "确认支付")]
+            _real_rows = [l for l in _pay_rows
+                          if l["text"].strip() != "确认支付"]
+            _btn_rows = []
+            for _l in _pay_rows:
+                _row = dict(_l)
+                if _l["text"].strip() != "确认支付":
+                    _row["is_button"] = True  # 确认支付标题行不标按钮
+                _btn_rows.append(_row)
+            _bound2 = bool(_b3.extract_bound_amounts(_full2))
+            if ledger.get("state") == "reserved":
+                if _pay_rows and not _real_rows:
+                    return _stop_payment(
+                        "payment_amount_unknown",
+                        {"action": "fan_team_confirm",
+                         "reason": "confirm_dialog_title_only"},
+                        f"粉丝团确认弹窗只读到标题无确认按钮, 不点标题"
+                        f"不付已截图告警: {txt2[:150]}")
+                if _real_rows:
+                    _dec2 = _b3.decide_payment(
+                        _full2, _btn_rows, ledger=None, room=room,
+                        lines=_fg2)
+                    if (_dec2["action"] != "pay"
+                            or _dec2["amount"] != ledger.get("amount")
+                            or _dec2["currency"] != ledger.get("currency")):
+                        return _stop_payment(
+                            "payment_do_not_click"
+                            if _dec2["action"] == "do_not_click_alert"
+                            else "payment_amount_unknown",
+                            {"amount": _dec2.get("amount"),
+                             "currency": _dec2.get("currency"),
+                             "reason": _dec2["reason"],
+                             "action": "fan_team_confirm"},
+                            f"已预留同一笔但确认页判定不对应"
+                            f"({_dec2['reason']}), 不点不付: {txt2[:150]}")
+                    _target = next(
+                        l for l in _pay_rows
+                        if l["text"] == _dec2["button"])
+                    _ctx0.get()["identity_phase"] = "paying"
+                    try:
+                        _tres = tap(_target["x"], _target["y"])
+                    except Exception:
+                        _ledger_write("unknown")
+                        _payment_outcome_notify("unknown")
+                        raise
+                    _tstate = _b3.tap_result_state(_tres)
+                    # Outcome to the store + user notice BEFORE the
+                    # next screen read; not-sent/unknown never
+                    # reported as submitted.
+                    _ledger_write(_tstate, explicit=True)
+                    _payment_outcome_notify(_tstate)
+                    fan_payment_reserved = 0
+                    if _tstate != "submitted":
+                        _post_join_record(room, False, True,
+                                          clicked_draw)
+                        res = stay(room, clicked_draw, prize)
+                        stats["rounds"].append(
+                            {"room": room, "prize": prize,
+                             "draw_at": iso(clicked_draw),
+                             "join_remaining": None, "result": res,
+                             "confirmed": False})
+                        return False
+                    time.sleep(3)
+                    d = room_frame(room, ocr_safe()); txt2, _ = panel(d)
+                else:
+                    # 无二次确认按钮: CTA点击即提交 (tap result was
+                    # checked at dispatch; submitted only here)
+                    _ledger_write("submitted")
+                    _payment_outcome_notify("submitted")
+                    fan_payment_reserved = 0
+            elif _pay_rows or any(k in _full2 for k in (
+                    "充值", "购买抖币", "买抖币", "人民币", "微信支付",
+                    "支付宝", "银行卡", "输入支付密码", "请输入密码",
+                    "支付密码", "指纹支付", "面容支付", "刷脸支付")):
+                # 面板仍显示底部CTA应付额但无支付按钮: 不是支付页,
+                # 继续核验/下一attempt点CTA, 不在此误停。
+                _dec2 = _b3.decide_payment(
+                    _full2, _btn_rows, ledger=ledger, room=room,
+                    lines=_fg2)
+                if _dec2["action"] != "pay":
+                    return _stop_payment(
+                        "payment_do_not_click"
+                        if _dec2["action"] == "do_not_click_alert"
+                        else ("payment_over_limit"
+                              if (_dec2.get("amount") or 0) > 1
+                              else "payment_amount_unknown"),
+                        {"amount": _dec2.get("amount"),
+                         "currency": _dec2.get("currency"),
+                         "reason": _dec2["reason"],
+                         "action": "payment_screen"},
+                        f"支付页判定不付({_dec2['reason']}), 不点不付"
+                        f"已截图告警; 已点参加留房守到开奖: {txt2[:150]}")
+                _reserve = globals().get("_ledger_store_reserve")
+                if _reserve is not None:
+                    ledger, _ok = _reserve(
+                        _b3, room, clicked_draw, _dec2["amount"],
+                        _dec2["currency"])
+                    if ledger is None:
+                        ledger = _payment_ledger(_b3, _pj, room,
+                                                 clicked_draw)
+                else:
+                    ledger, _ok = _b3.ledger_reserve(
+                        ledger, _dec2["amount"], _dec2["currency"])
+                if not _ok:
+                    return _stop_payment(
+                        "payment_over_limit",
+                        {"reason": "ledger_reserve_refused",
+                         "action": "payment_screen"},
+                        "本轮账本已占用, 不重复付款")
+                _new_paid = paid_total + (
+                    _dec2["amount"] if _dec2["currency"] == "diamond" else 0)
+                _new_coin = paid_coin + (
+                    _dec2["amount"] if _dec2["currency"] == "coin" else 0)
+                if not save_possibly_joined(
+                        room, prize, clicked_draw, paid_total=_new_paid,
+                        coin_paid_total=_new_coin, payment_ledger=ledger):
+                    alog(room, "参加", "账本预留落盘失败，不点支付；已点参加留房守到开奖")
                     stay(room, clicked_draw, prize)
                     return False
-                paid_coin += _coin
-                tap(_pbtn[0]["x"], _pbtn[0]["y"]); time.sleep(3)
+                paid_total, paid_coin = _new_paid, _new_coin
+                _target = next(l for l in _pay_rows
+                               if l["text"] == _dec2["button"])
+                _ctx0.get()["identity_phase"] = "paying"
+                try:
+                    _tres = tap(_target["x"], _target["y"])
+                except Exception:
+                    _ledger_write("unknown")
+                    _payment_outcome_notify("unknown")
+                    raise
+                _tstate = _b3.tap_result_state(_tres)
+                _ledger_write(_tstate, explicit=True)
+                _payment_outcome_notify(_tstate)
+                if _tstate != "submitted":
+                    _post_join_record(room, False, True, clicked_draw)
+                    res = stay(room, clicked_draw, prize)
+                    stats["rounds"].append(
+                        {"room": room, "prize": prize,
+                         "draw_at": iso(clicked_draw),
+                         "join_remaining": None, "result": res,
+                         "confirmed": False})
+                    return False
+                time.sleep(3)
                 d = room_frame(room, ocr_safe()); txt2, _ = panel(d)
-                _alert("payment_made", room=room, coin=_coin, prize=prize, payment_status="submitted")
-                alog(room, "参加", f"支付{_coin}抖币已提交(额度已先落盘), 本轮累计{paid_coin}抖币")
-        elif _pbtn and _dm_bound is None and _fan_cbtn is None and "任务已完成" not in txt2:
-            # 支付按钮明确存在但币种/金额OCR没有读清：绝不点击。
-            # 粉丝团确认弹窗(正文或确认并不再提醒已读到)不走这里, 交钻石确认。
-            return _stop_payment("payment_amount_unknown", {"action": "coin_payment"},
-                                 f"识别到抖币支付按钮但金额看不清，不点不付已截图告警：{txt2[:150]}")
+        else:
+            # 粉丝团一键支付弹窗先认: 标题"确认支付"不是抖币按钮, 正文已读清
+            # N钻加入粉丝团时走下面钻石确认, 不被抖币分支判金额看不清拦截
+            # (2026-12-26 23:44陈伯/12-27 00:11旭旭宝宝两轮因此漏付)。
+            _dm_bound, _fan_cbtn = fan_diamond_confirm(panel(d)[1], txt2)
+            # 支付页抖币：金额必须明确、币种本轮只付一次；先落盘再点支付。
+            _coin = coin_fee(" ".join(texts(d)))
+            _pbtn_all = [l for l in d.get("lines", [])
+                         if l["text"].strip() in ("立即支付", "确认支付", "继续支付")]
+            # 同屏有立即/继续支付真按钮时, "确认支付"只当标题不点。
+            _pbtn = [l for l in _pbtn_all if l["text"].strip() != "确认支付"] or _pbtn_all
+            if _coin is not None and _dm_bound is not None and "任务已完成" not in txt2:
+                return _stop_payment("payment_amount_unknown",
+                                     {"coin": _coin, "diamond": _dm_bound},
+                                     f"同屏抖币{_coin}与粉丝团{_dm_bound}钻两种金额, 扣款路径不明确, 不点不付：{txt2[:150]}")
+            if _coin is not None and "任务已完成" not in txt2:
+                _coin_gate = payment_decision(None, _coin, paid_diamond=paid_total, paid_coin=paid_coin)
+                if _coin_gate == "stop":
+                    _kind = "payment_over_limit" if _coin > 1 or paid_total > 0 or paid_coin > 0 else "payment_amount_unknown"
+                    return _stop_payment(_kind, {"coin": _coin},
+                                         f"支付页{_coin}抖币超过本轮一次≤1钻/1抖币门槛，停下不付已截图告警；已点参加留房守到开奖")
+                if fan_payment_reserved:
+                    return _stop_payment("payment_over_limit", {"coin": _coin, "diamond_reserved": fan_payment_reserved},
+                                         f"粉丝团1钻已预留，本轮不再触发第二笔抖币支付：{txt2[:150]}")
+                if len(_pbtn) == 1:
+                    if not save_possibly_joined(room, prize, clicked_draw, paid_total=paid_total,
+                                                coin_paid_total=paid_coin + _coin):
+                        alog(room, "参加", "抖币额度落盘失败，不点支付；已点参加留房守到开奖")
+                        stay(room, clicked_draw, prize)
+                        return False
+                    paid_coin += _coin
+                    tap(_pbtn[0]["x"], _pbtn[0]["y"]); time.sleep(3)
+                    d = room_frame(room, ocr_safe()); txt2, _ = panel(d)
+                    _alert("payment_made", room=room, coin=_coin, prize=prize, payment_status="submitted")
+                    alog(room, "参加", f"支付{_coin}抖币已提交(额度已先落盘), 本轮累计{paid_coin}抖币")
+            elif _pbtn and _dm_bound is None and _fan_cbtn is None and "任务已完成" not in txt2:
+                # 支付按钮明确存在但币种/金额OCR没有读清：绝不点击。
+                # 粉丝团确认弹窗(正文或确认并不再提醒已读到)不走这里, 交钻石确认。
+                return _stop_payment("payment_amount_unknown", {"action": "coin_payment"},
+                                     f"识别到抖币支付按钮但金额看不清，不点不付已截图告警：{txt2[:150]}")
 
-        # 钻石支付确认：无金额、金额>1、币种重复或按钮不唯一均冻结；
-        # 粉丝团底部CTA已预留的同一笔1钻，可继续完成它弹出的唯一确认按钮。
-        dm = _dm_bound if _dm_bound is not None else diamond_fee(txt2)
-        if (_dm_bound is None) != (_fan_cbtn is None) and "任务已完成" not in txt2:
-            # 正文金额与确认按钮只读到一半: 金额/按钮不明确, 不点标题不付。
-            return _stop_payment("payment_amount_unknown",
-                                 {"diamond": _dm_bound, "action": "fan_team_join"},
-                                 f"粉丝团确认弹窗只读到一半(金额{_dm_bound}, 确认按钮{'有' if _fan_cbtn else '无'}), 不点不付已截图告警：{txt2[:150]}")
-        cbtn = [_fan_cbtn] if _fan_cbtn else [l for l in panel(d)[1]
-                if join_button_kind(btn[0]) != "comment"
-                and l["text"].strip() in ("确认", "支付", "确认点亮", "点亮",
-                                          "确认并不再提醒")]
-        if cbtn and "任务已完成" not in txt2:
-            if dm is None:
-                return _stop_payment("payment_amount_unknown", {"action": "diamond_payment"},
-                                     f"钻石确认按钮存在但金额看不清，不点不付已截图告警：{txt2[:150]}")
-            if len(cbtn) != 1:
-                return _stop_payment("payment_amount_unknown", {"diamond": dm, "confirm_buttons": len(cbtn)},
-                                     f"钻石金额可读但确认按钮不唯一，不点不付已截图告警：{txt2[:150]}")
-            if fan_payment_reserved:
-                if dm != fan_payment_reserved:
-                    return _stop_payment("payment_over_limit" if dm > 1 else "payment_amount_unknown",
-                                         {"diamond": dm, "diamond_reserved": fan_payment_reserved},
-                                         f"底部粉丝团按钮已预留{fan_payment_reserved}钻，但确认页金额为{dm}，不继续点：{txt2[:150]}")
-                # 同一底部CTA弹出的确认，不重复占额度；此前已预落盘1钻。
-                tap(cbtn[0]["x"], cbtn[0]["y"]); time.sleep(3)
-                d = room_frame(room, ocr_safe()); txt2, _ = panel(d)
-                _alert("payment_made", room=room, diamond=dm, prize=prize, payment_status="confirmed")
-                alog(room, "参加", f"粉丝团支付{dm}钻石已确认(额度在CTA点击前已落盘), 房间={room}，本轮累计{paid_total}钻")
+            # 钻石支付确认：无金额、金额>1、币种重复或按钮不唯一均冻结；
+            # 粉丝团底部CTA已预留的同一笔1钻，可继续完成它弹出的唯一确认按钮。
+            dm = _dm_bound if _dm_bound is not None else diamond_fee(txt2)
+            if (_dm_bound is None) != (_fan_cbtn is None) and "任务已完成" not in txt2:
+                # 正文金额与确认按钮只读到一半: 金额/按钮不明确, 不点标题不付。
+                return _stop_payment("payment_amount_unknown",
+                                     {"diamond": _dm_bound, "action": "fan_team_join"},
+                                     f"粉丝团确认弹窗只读到一半(金额{_dm_bound}, 确认按钮{'有' if _fan_cbtn else '无'}), 不点不付已截图告警：{txt2[:150]}")
+            cbtn = [_fan_cbtn] if _fan_cbtn else [l for l in panel(d)[1]
+                    if join_button_kind(btn[0]) != "comment"
+                    and l["text"].strip() in ("确认", "支付", "确认点亮", "点亮",
+                                              "确认并不再提醒")]
+            if cbtn and "任务已完成" not in txt2:
+                if dm is None:
+                    return _stop_payment("payment_amount_unknown", {"action": "diamond_payment"},
+                                         f"钻石确认按钮存在但金额看不清，不点不付已截图告警：{txt2[:150]}")
+                if len(cbtn) != 1:
+                    return _stop_payment("payment_amount_unknown", {"diamond": dm, "confirm_buttons": len(cbtn)},
+                                         f"钻石金额可读但确认按钮不唯一，不点不付已截图告警：{txt2[:150]}")
+                if fan_payment_reserved:
+                    if dm != fan_payment_reserved:
+                        return _stop_payment("payment_over_limit" if dm > 1 else "payment_amount_unknown",
+                                             {"diamond": dm, "diamond_reserved": fan_payment_reserved},
+                                             f"底部粉丝团按钮已预留{fan_payment_reserved}钻，但确认页金额为{dm}，不继续点：{txt2[:150]}")
+                    # 同一底部CTA弹出的确认，不重复占额度；此前已预落盘1钻。
+                    tap(cbtn[0]["x"], cbtn[0]["y"]); time.sleep(3)
+                    d = room_frame(room, ocr_safe()); txt2, _ = panel(d)
+                    _alert("payment_made", room=room, diamond=dm, prize=prize, payment_status="confirmed")
+                    alog(room, "参加", f"粉丝团支付{dm}钻石已确认(额度在CTA点击前已落盘), 房间={room}，本轮累计{paid_total}钻")
+                    fan_payment_reserved = 0
+                else:
+                    _diamond_gate = payment_decision(dm, None, paid_diamond=paid_total, paid_coin=paid_coin)
+                    if _diamond_gate != "pay":
+                        _kind = "payment_over_limit" if dm > 1 or paid_total > 0 or paid_coin > 0 else "payment_amount_unknown"
+                        return _stop_payment(_kind, {"diamond": dm},
+                                             f"付费确认{dm}钻石超过本轮一次≤1钻/1抖币门槛，停下不付已截图告警：{txt2[:150]}")
+                    # 额度先落盘再点确认，保存失败不付。三人房与普通房同一门槛。
+                    if not save_possibly_joined(room, prize, clicked_draw, paid_total=paid_total + dm,
+                                                coin_paid_total=paid_coin):
+                        alog(room, "参加", "付费额度落盘失败，不点确认不付；已点参加可能已参加，留房守到开奖")
+                        stay(room, clicked_draw, prize)
+                        return False
+                    paid_total += dm
+                    tap(cbtn[0]["x"], cbtn[0]["y"]); time.sleep(3)
+                    d = room_frame(room, ocr_safe()); txt2, _ = panel(d)
+                    _alert("payment_made", room=room, diamond=dm, prize=prize, payment_status="confirmed")
+                    alog(room, "参加", f"支付{dm}钻石已确认(额度已先落盘), 房间={room}，本轮累计{paid_total}钻")
+            elif fan_payment_reserved:
+                # 没有二次确认按钮：底部CTA点击就是提交动作。额度已先落盘，
+                # 报告房间和金额，随后仍必须完成原槽位重开核验。
+                _alert("payment_made", room=room, diamond=fan_payment_reserved, prize=prize,
+                       payment_status="submitted_by_fan_cta")
+                alog(room, "参加", f"底部粉丝团支付{fan_payment_reserved}钻石已提交，额度已在点击前落盘；房间={room}")
                 fan_payment_reserved = 0
-            else:
-                _diamond_gate = payment_decision(dm, None, paid_diamond=paid_total, paid_coin=paid_coin)
-                if _diamond_gate != "pay":
-                    _kind = "payment_over_limit" if dm > 1 or paid_total > 0 or paid_coin > 0 else "payment_amount_unknown"
-                    return _stop_payment(_kind, {"diamond": dm},
-                                         f"付费确认{dm}钻石超过本轮一次≤1钻/1抖币门槛，停下不付已截图告警：{txt2[:150]}")
-                # 额度先落盘再点确认，保存失败不付。三人房与普通房同一门槛。
-                if not save_possibly_joined(room, prize, clicked_draw, paid_total=paid_total + dm,
-                                            coin_paid_total=paid_coin):
-                    alog(room, "参加", "付费额度落盘失败，不点确认不付；已点参加可能已参加，留房守到开奖")
-                    stay(room, clicked_draw, prize)
-                    return False
-                paid_total += dm
-                tap(cbtn[0]["x"], cbtn[0]["y"]); time.sleep(3)
-                d = room_frame(room, ocr_safe()); txt2, _ = panel(d)
-                _alert("payment_made", room=room, diamond=dm, prize=prize, payment_status="confirmed")
-                alog(room, "参加", f"支付{dm}钻石已确认(额度已先落盘), 房间={room}，本轮累计{paid_total}钻")
-        elif fan_payment_reserved:
-            # 没有二次确认按钮：底部CTA点击就是提交动作。额度已先落盘，
-            # 报告房间和金额，随后仍必须完成原槽位重开核验。
-            _alert("payment_made", room=room, diamond=fan_payment_reserved, prize=prize,
-                   payment_status="submitted_by_fan_cta")
-            alog(room, "参加", f"底部粉丝团支付{fan_payment_reserved}钻石已提交，额度已在点击前落盘；房间={room}")
-            fan_payment_reserved = 0
         # 每次点参加后必须再点开福袋核验(2026-12-17用户重申), 面板开着也要关掉重开
         d = reopen_panel_verify(room, d)
         if d is None and secs and secs > 40:
@@ -3345,6 +7143,7 @@ def _join_panel_inner(room, d, secs, prize):
                 d = reopen_panel_verify(room, _d)
         if d is None:
             alog(room, "确认", "核验重开失败, 状态不明冻结守房不确认成功")
+            _post_join_record(room, False, False, clicked_draw)
             res = stay(room, clicked_draw, prize)
             stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
                                      "join_remaining": None, "result": res, "confirmed": False})
@@ -3355,8 +7154,8 @@ def _join_panel_inner(room, d, secs, prize):
         secs, cd_bad = anchored_secs(secs2, clicked_draw, time.time())
         if cd_bad:
             alog(room, "确认", f"确认重读倒计时{secs2}秒与参加时开奖时间{iso(clicked_draw)}差超过45秒, 判定误读, 按参加时倒计时剩余{secs}秒守房不提前退房", countdown_s=secs, prize=prize)
-        full2 = " ".join(texts(d))  # 确认看全屏: 图标区(y150-350)可能显示已参与/等待开奖, panel只取y>350会漏
-        if join_confirmed(txt2, full2, texts(d), room):
+        full2 = " ".join(texts(d))  # 旧口径确认看全屏; batch3开只看任务区锚点行以下, full2只作日志
+        if _join_confirmed_gate(room, d):
             draw_epoch = max(clicked_draw, time.time() + secs)
             save_possibly_joined(room, prize, draw_epoch, state="joined", paid_total=paid_total)
             stats["joined"] += 1; stats["join_remaining"].append(click_secs)  # 参加时剩余非核验时(Codex统计失真)
@@ -3369,18 +7168,29 @@ def _join_panel_inner(room, d, secs, prize):
                 elif q.get("draw") == (_ROUND.get().get("claim") or {}).get("claim_draw") and canon_room(q.get("room","")) == canon_room(room):
                     queue.remove(q)  # 同房同批次重复队列(OCR变体), 不是错过; 他房同时间不删, 留给撞时间记错过
             save_queue()
+            _post_join_record(room, True, True, draw_epoch)
             res = stay(room, draw_epoch, prize, confirmed=True)
             stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(draw_epoch),
                                      "join_remaining": click_secs, "result": res, "confirmed": True})
             alog(room, "轮次汇总", f"{prize} 开奖{iso(draw_epoch)} 参加时剩余{secs}秒 结果:{res}",
                  prize=prize, draw_at=iso(draw_epoch), countdown_s=secs)
             return True
-        alog(room, "确认", f"第{attempt+1}次再点开核验未确认, 待办{panel_pending_tasks(txt2, texts(d))}(全屏)：{full2[:300]}")
+        if _b3 is not None:
+            _area = task_area_lines(d)
+            _cdec = _b3.decide_join_confirmation(
+                room, " ".join(l.get("text", "") for l in _area),
+                task_area_lines=_area)
+            alog(room, "确认",
+                 f"第{attempt+1}次再点开核验未确认, 任务区判定"
+                 f"reason={_cdec['reason']} 任务区:{task_area_text(d)[:300]}")
+        else:
+            alog(room, "确认", f"第{attempt+1}次再点开核验未确认, 待办{panel_pending_tasks(txt2, texts(d))}(全屏)：{full2[:300]}")
         if secs and secs < 20: break
     # 不再盲输固定评论；缺少同帧未完成证据时只守房。
     if clicked_draw:
         # 已点参加无法排除已参加: 绝不退房让位(四家P0), 守到开奖
         alog(room, "参加", "已点参加多次未确认，状态不明，留房守到开奖不退房")
+        _post_join_record(room, False, True, clicked_draw)
         res = stay(room, clicked_draw, prize)
         stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
                                  "join_remaining": None, "result": res, "confirmed": False})
@@ -3415,7 +7225,7 @@ def join_panel(room, d, secs, prize):
         if pj.get("round_id") != _ROUND.get()["round_id"] or not draw or draw <= time.time() or room_key(pj.get("room", "")) != room_key(room):
             raise
         alog(room, "参加", f"已点参加后通信异常{e}, 统一出口状态不明守房到开奖不退房不回列表不重复点")
-        res = stay(room, draw, pj.get("prize", prize), confirmed=pj.get("state") == "joined")
+        res = stay(room, draw, pj.get("prize", prize), confirmed=pj.get("state") == "joined", record_join=False)
         stats["rounds"].append({"room": room, "prize": pj.get("prize", prize),
                                  "draw_at": iso(draw), "join_remaining": None,
                                  "result": res, "confirmed": pj.get("state") == "joined"})
@@ -3442,7 +7252,10 @@ def stay_unknown(room, prize, max_s=1800):
     ctx["protected"] = True
     GUARD = dict(room=room, prize=prize, state="unknown", draw_epoch=0,
                  round_id=ctx["round_id"], claim=ctx.get("claim"))
-    if not save_possibly_joined(room, prize, 0, state="unknown"):
+    if batch2_module() is not None:
+        GUARD["cleanup_done"] = False
+    if not save_possibly_joined(room, prize, 0, state="unknown",
+                                cleanup_done=False):
         _guard_alert(room, "guard_write_failed", ctx)
     write_status(room, "守房等开奖", "倒计时未知，等待结束证据")
     alog(room, "守房", "已参加但倒计时未读到，留房轮询不退房(状态不明绝不自动退房)")
@@ -3463,12 +7276,12 @@ def stay_unknown(room, prize, max_s=1800):
         if not same_host(room, d): continue
         secs = find_cd(d)
         if secs and any(t in panel(d)[0] for t in ("超级福袋", "福袋奖品", "等待开奖", "任务已完成")):
-            return stay(room, time.time() + secs, prize)
+            return stay(room, time.time() + secs, prize, record_join=False)
         txt = " ".join(texts(d))
         popup = popup_kind(txt) == "开奖结果" or any(
             l["y"] > 350 and l["text"].strip() in ("开奖结果", "中奖结果", "我知道了") for l in d["lines"])
         if popup and any(l["y"] > 350 and re.fullmatch(r"(很遗憾[，, ]*)?(本轮)?未中奖([，,]好运在路上)?[！!]?", l["text"].strip()) for l in d["lines"]):
-            try: close_popup(room, d)
+            try: close_popup(room, d, context="stay_unknown")
             except Exception as e: alog(room, "守房/开奖", f"开奖后关结果弹窗异常{e}, 已开奖记未中奖")
             _finish_guard(room, "result_popup")
             alog(room, "守房/开奖", "未中奖（弹窗读到）", t0, prize=prize)
@@ -3486,9 +7299,50 @@ def handle_panel(room, d, _retry=0, expected=None):
         except RoomLost:
             alog(room, "身份保护", "主播变化或名片不明，本轮停手")
             return "room_blocked"
+    _b4 = batch4_module()
+    if _b4 is not None:
+        _idec = _LAST_IDENTITY_DECISION[0] or {}
+        if _idec.get("target_room") not in (None, room):
+            _idec = {}
+        if _idec.get("action") == "continue_actual":
+            # batch4 4.2串房: account by the actual host; the
+            # original round is missed/refind and inherits no draw/
+            # claim/join/pay.  A queued return round keeps its claim
+            # for the original host (retry_queue); a patrol round
+            # proceeds under the actual host and claims afresh.
+            _actual = _idec.get("accounting_room")
+            alog(room, "身份保护",
+                 f"串房实际主播{_actual}, 按实际记账, 原轮"
+                 f"{_idec.get('original_disposition')}, 不继承"
+                 f"开奖/认领/参加/付款")
+            if expected is not None:
+                return "retry_queue"
+            # Patrol switch to a confirmed followed host: brand-new
+            # round context; claim/join/pay of the original round
+            # are never carried over, original handled separately.
+            _ctx = _ROUND.get() or {}
+            _orig = room
+            _ctx["round_id"] = uuid.uuid4().hex
+            _ctx["claim"] = None
+            for field in ("stable_round_id","join_event","guard_draw","cleanup_observed"):
+                _ctx.pop(field,None)
+            _ctx["protected"] = False
+            _ctx["joined_identity"] = None
+            _ctx["paid_identity"] = None
+            _ctx["actual_host"] = _actual
+            _ctx["queue_target"] = _actual
+            _ctx["identity_phase"] = "patrol"
+            stats["missed"].append(_orig)
+            alog(_orig, "身份保护",
+                 "原轮单独记错过/再找, 新轮次按实际主播重新认领")
+            room = _actual
     if not is_followed(room):  # 参加函数入口守名单, 仿冒/未关注不进参加(Codex三轮)
         alog(room, "跳过", "本账号未关注, 只抽已关注, 面板不参加"); return "skip"
     t0 = time.time(); txt, _ = panel(d); secs = find_cd(d)
+    if (globals().get("_SAME_ROOM_NEXT") or [False])[0]:
+        prior = (globals().get("_AFTER_DRAW_NEXT") or [None])[0] or {}
+        if prior.get("panel_frame") is d and prior.get("room")==room and prior.get("read_at") and secs:
+            secs = max(0, int(prior["read_at"]+secs-t0))
     seg = ocr_fix(prize_segment(txt))
     prize = prize_of(seg)
     _clean = clean_prize_name(seg)
@@ -3498,12 +7352,54 @@ def handle_panel(room, d, _retry=0, expected=None):
     alog(room, "读奖品倒计时", f"{txt[:150]}；倒计时约{secs}秒，真实开奖{drawt}，决策={join_decision(secs, CFG['join_at_s'], CFG['return_lead_s'])}", t0,
          countdown_s=secs, prize=prize, draw_at=drawt if secs else None,
          ocr_ms=d.get("ocr_ms"), shot_ms=d.get("shot_ms"))
-    if expected and secs and abs(t0 + secs - expected["draw"]) > 5 and (
-            "任务已完成" in txt or "等待开奖" in txt) and not panel_pending_tasks(txt, texts(d)) and not find(d, ["参与抽奖", "一键发表评论", "去发表评论"]):
+    _b6m = globals().get("batch6_module")
+    if _b6m is not None and _b6m() is not None:
+        # batch6 6.2: trigger the moment the prize segment is read
+        # clear (panel only, never list titles).  Discount and
+        # uncertain pages are not prize readings and never trigger;
+        # MacBook/other-phone/tablet trigger the hour stop too,
+        # while their drawable rounds queue/return as before.
+        _kind0 = classify_panel(txt, seg, room)
+        _rk0, _st0 = _rstate(room)
+        _st0["_last_secs"] = secs
+        if _kind0 in ("target", "nontarget") and secs:
+            _st0["last_draw_at"] = time.time() + secs
+            _st0["last_prize_type"] = clean_prize_name(seg) or prize
+            _st0["last_host"] = room
+            _st0["last_prize_seen_at"] = time.time()
+        if _kind0 in ("target", "nontarget"):
+            _record_gate = globals().get("_record_non_iphone_gate")
+            if _record_gate is not None:
+                _record_gate(room, seg, clean_prize_name(seg) or prize)
+    # 已参加确认入口: batch3开走任务区确认门(单句/聊天/图标区不算,
+    # panel_pending_tasks否决不叠加); 开关关旧单句口径原样。
+    if batch3_module() is not None:
+        _already = (_join_confirmed_gate(room, d)
+                    and not find(d, ["参与抽奖", "一键发表评论", "去发表评论"]))
+    else:
+        _already = (("任务已完成" in txt or "等待开奖" in txt)
+                    and not panel_pending_tasks(txt, texts(d))
+                    and not find(d, ["参与抽奖", "一键发表评论", "去发表评论"]))
+    observation = {"secs":secs,"at":t0,"prize":prize,
+                   "switch":any(word in txt for word in ("新一轮福袋","上轮已结束","上一轮开奖"))}
+    evidence = list((expected or {}).get("frames") or [])[-2:] + [observation]
+    if expected and secs and abs(t0 + secs - expected["draw"]) > 5 and _already:
         # 另一轮已参加仍须守，但不能把旧认领转绑给它。
+        _b5 = batch5_module()
+        if _b5 is not None:
+            _sdec = _b5.same_round_decision(
+                expected["draw"], secs, t0, same_host=True,
+                same_prize=_same_prize_for_round(expected, prize),
+                expected_prize=expected.get("prize"), page_prize=prize,
+                frames=evidence)
+            alog(room, "返房",
+                 f"已参加轮与队列开奖差{_sdec['diff_s']:.0f}秒 "
+                 f"action={_sdec['action']}, 按页面倒计时守房, "
+                 f"不继承已付/已参加资格")
         return handle_panel(room, d, _retry=1)
-    if ("任务已完成" in txt or "等待开奖" in txt) and not find(d, ["参与抽奖", "一键发表评论", "去发表评论"]) and not panel_pending_tasks(txt, texts(d)):
+    if _already:
         if CFG.get("mode") == "live" and secs:
+            _post_join_record(room, True, True, time.time() + secs)
             res = stay(room, time.time() + secs, prize, confirmed=True)
             stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(time.time() + secs),
                                      "join_remaining": None, "result": res, "confirmed": True})
@@ -3519,9 +7415,42 @@ def handle_panel(room, d, _retry=0, expected=None):
         alog(room, "跳过", "页面分类=折扣会员/满减页, 不参加不入队不点送礼/粉丝团, 不冷却")
         return "skip"
     if expected and secs and (canon_room(expected["room"]) != canon_room(room)
-                              or abs(t0 + secs - expected["draw"]) > 5):
-        alog(room, "返房", "面板与原队列开奖不符，不转用认领或点名资格")
-        return "retry_queue"
+                              or abs(t0 + secs - expected["draw"]) > 5
+                              or (batch5_module() is not None and (observation["switch"]
+                                  or expected.get("frames") or _same_prize_for_round(expected,prize) is False))):
+        _b5 = batch5_module()
+        if _b5 is not None:
+            # batch5 5.4差8秒: same host/prize, continuous countdown,
+            # no explicit switch -> join by the page countdown (the
+            # >5s one-cut deletion); never inherit paid/joined/claim,
+            # re-claim for the page draw.  Explicit switch / other
+            # host / other prize -> treat as a new round, re-evaluate
+            # (original queue entry retained via retry_queue).
+            _sdec = _b5.same_round_decision(
+                expected["draw"], secs, t0,
+                same_host=canon_room(expected["room"]) == canon_room(room),
+                same_prize=_same_prize_for_round(expected, prize),
+                expected_prize=expected.get("prize"), page_prize=prize,
+                frames=evidence)
+            alog(room, "返房",
+                 f"面板与原队列开奖差{_sdec['diff_s']:.0f}秒 "
+                 f"action={_sdec['action']} reason={_sdec.get('reason')}")
+            if _sdec["action"] == "treat_as_new_round_reevaluate":
+                return "retry_queue"  # 明确换轮保留原队列条目
+            if _sdec["action"] != "join_by_page_countdown":
+                # 模糊不继承资格: 清认领/expected按新轮重新判定参加
+                _ctx0 = _ROUND.get() or {}
+                _ctx0["claim"] = None
+                for key in ("stable_round_id","joined_identity","paid_identity","join_event"):
+                    _ctx0.pop(key,None)
+                expected = None
+            _ctx = _ROUND.get() or {}
+            if (_ctx.get("claim") or {}).get("claim_draw") != t0 + secs:
+                _ctx["claim"] = None  # no claim inheritance
+            expected = None
+        else:
+            alog(room, "返房", "面板与原队列开奖不符，不转用认领或点名资格")
+            return "retry_queue"
     is_target = (_kind == "target")
     if is_target:
         record_target_prize(room, prize)
@@ -3546,11 +7475,65 @@ def handle_panel(room, d, _retry=0, expected=None):
             _product = explicit_non_target_product(seg)
             wait_s, streak = record_non_target(room, prize, product=_product)
             if _product and not _is_trio_room(room):
-                alog(room, "跳过", f"奖品明确变成{_product}(不抽的产品), 只取消1小时到{iso(time.time() + 3600)}, 双台共享, 1小时后再看; 面板原文{prize}")
+                _b5 = batch5_module()
+                _until = (_b5.next_clock_hour(time.time())
+                          if _b5 is not None else time.time() + 3600)
+                alog(room, "跳过", f"奖品明确变成{_product}(不抽的产品), 只取消当前时钟小时到{iso(_until)}, 双台共享, 整点后再看; 面板原文{prize}")
             else:
                 alog(room, "跳过", f"非目标奖品{prize}，统一冷却{wait_s//60}分钟(连续{streak}批, 统一15/30/45)")
             return "skip"
-    if re.search(r"观看直播\s*\d+\s*分钟", txt) and "已达成" not in txt:
+    _b5 = batch5_module()
+    if _b5 is not None and _b5.is_tablet_prize(prize):
+        # batch5 5.2: tablet only when iPhone-bag rooms < 5 (dual
+        # device deduped count from queue + peer shadow); >=5 skip
+        # with reason, no whole-period cooldown.
+        _seen_rooms = []
+        _b6m = globals().get("batch6_module")
+        if _b6m is not None and _b6m() is not None:
+            # batch6 checklist seen rooms supply the iPhone-room
+            # count too (dual-device dedup inside count_iphone_rooms)
+            _seen_rooms = [{"room": _e.room, "prize": _e.prize,
+                            "host": getattr(_e, "host", "") or _e.room,
+                            "draw": getattr(_e, "draw", 0),
+                            "prize_seen_at": getattr(_e, "prize_seen_at", 0)
+                            or getattr(_e, "updated_at", 0)}
+                           for _e in _patrol_checklist().entries
+                           if _e.state == "seen" and _e.prize]
+        # 以证明身份+有效期计当前iPhone房, 双台去重; 标题/无开奖/
+        # 已过期不计(潮爸+日期标题不算两间)
+        _iphone_rooms = _b5.count_iphone_rooms(
+            list(queue) + list(COORD_SHADOW) + _seen_rooms,
+            now=time.time())
+        _tdec = _b5.tablet_decision(prize, _iphone_rooms)
+        if not _tdec["allow"]:
+            alog(room, "跳过",
+                 f"平板奖品{prize}: 当前iPhone福袋房{_iphone_rooms}间"
+                 f">=5, 跳过记原因({_tdec['reason']}), 不冷却整时段")
+            return "skip"
+    if _b5 is not None:
+        # batch5 5.2 watch duration: required vs watched (this room
+        # stay since entry; unknown never assumed enough) vs
+        # remaining, operation time included.
+        _wtask = _b5.parse_watch_task(txt, texts(d))
+        _required = _wtask["required_min"]
+        if _required is not None:
+            # 只认观看任务自身进度+实际停留操作耗时; 评论等其他
+            # 任务"已达成"不填观看秒数
+            if _wtask["watched_s"] is not None:
+                _watched = _wtask["watched_s"]
+            elif _ENTERED_AT.get(room):
+                _watched = time.time() - _ENTERED_AT[room]
+            else:
+                _watched = None
+            _wdec = _b5.watch_duration_decision(
+                _required, _watched, secs, operation_s=30)
+            if not _wdec["allow"]:
+                alog(room, "跳过",
+                     f"观看时长要求{_required}分钟 已看{_watched} "
+                     f"剩余{secs}秒不够/未知, 跳过记原因"
+                     f"({_wdec['reason']})")
+                return "skip"
+    elif re.search(r"观看直播\s*\d+\s*分钟", txt) and "已达成" not in txt:
         alog(room, "跳过", "有观看时长要求"); return "skip"
     if secs is None:
         alog(room, "跳过", "倒计时未读到，不参加"); return "fail"
@@ -3563,11 +7546,14 @@ def handle_panel(room, d, _retry=0, expected=None):
             return handle_panel(room, d2, _retry=1)
         return "fail"
     stats["discovered"] += 1
-    if secs > CFG["return_lead_s"]:
+    _same_room_next = bool((globals().get("_SAME_ROOM_NEXT") or [False])[0]
+                           and secs is not None
+                           and secs <= 180)
+    if secs > CFG["return_lead_s"] and not _same_room_next:
         if any(room_key(q.get("room","")) == room_key(room) and q.get("prize") == prize and abs(q["draw"] - (time.time() + secs)) < 90 for q in queue):
             alog(room, "查房发现", f"{prize} 与队列同房同奖品同批次，去重")
             return "queued"
-        queue.append({"room": room, "prize": prize, "draw": time.time() + secs, "found_at": iso(), "page_kind": _kind})
+        queue.append(_queue_entry(room, prize, time.time() + secs, page_kind=_kind, observation=observation))
         queue.sort(key=lambda q: q["draw"]); save_queue()
         alog(room, "查房发现", f"{prize} 真实开奖{drawt}（剩余{secs}秒>{CFG['return_lead_s']}）记队列离开",
              countdown_s=secs, prize=prize, draw_at=drawt)
@@ -3576,14 +7562,14 @@ def handle_panel(room, d, _retry=0, expected=None):
         alog(room, "查房发现", f"[只读]{prize} 剩余{secs}秒真实开奖{drawt}，只读模式不参加",
              countdown_s=secs, prize=prize, draw_at=drawt)
         if not any(room_key(q.get("room","")) == room_key(room) and q.get("prize") == prize and abs(q["draw"] - (time.time() + secs)) < 90 for q in queue):
-            queue.append({"room": room, "prize": prize, "draw": time.time() + secs, "found_at": iso(), "page_kind": _kind})
+            queue.append(_queue_entry(room, prize, time.time() + secs, page_kind=_kind, observation=observation))
             queue.sort(key=lambda q: q["draw"]); save_queue()
         return "readonly"
     _low_block = xiaomi_low_gate_block(room, prize, secs)
     if _low_block:
         _draw = time.time() + secs
         if not any(room_key(q.get("room","")) == room_key(room) and abs(q["draw"] - _draw) < 90 for q in queue):
-            queue.append({"room": room, "prize": prize, "draw": _draw, "found_at": iso(), "page_kind": _kind})
+            queue.append(_queue_entry(room, prize, _draw, page_kind=_kind, observation=observation))
             queue.sort(key=lambda q: q["draw"]); save_queue()
         alog(room, "跳过", f"低价值门禁(iPhone优先): {_low_block}", countdown_s=secs, prize=prize, draw_at=drawt)
         return "queued"
@@ -3620,7 +7606,7 @@ def handle_panel(room, d, _retry=0, expected=None):
                     YIELD_EVENTS.append({"ts": time.time(), "room": room, "draw": _draw,
                                          "target": _takeover})
                     if _act == "redirect_near" and not any(room_key(q.get("room", "")) == room_key(room) and abs(q["draw"] - _draw) < 90 for q in queue):
-                        queue.append({"room": room, "prize": prize, "draw": _draw, "found_at": iso()})
+                        queue.append(_queue_entry(room, prize, _draw, observation=observation))
                     if _takeover and not any(room_key(q.get("room", "")) == room_key(_takeover["room"]) and abs(q["draw"] - _takeover["draw"]) < 90 for q in queue):
                         queue.append(_takeover)
                         alog(_takeover["room"], "协同", f"让位接管任务已建 {iso(_takeover['draw'])}开奖, 才退本轮")
@@ -3650,11 +7636,12 @@ def handle_panel(room, d, _retry=0, expected=None):
         YIELD_EVENTS.append({"ts": time.time(), "room": room, "draw": time.time() + secs,
                              "target": {"room": cq["room"], "prize": cq.get("prize"), "draw": cq["draw"]}})
         return "skip"
-    if secs > CFG["join_at_s"]:
+    if secs > CFG["join_at_s"] and not _same_room_next:
         # 未参加不房内干等(Codex P1 165秒空等): 记队列离开巡未覆盖, 临近返房
+        # 同房下一轮<=180专用路径不走此入队分支(小米121/180留房)
         _draw = time.time() + secs
         if not any(room_key(q.get("room","")) == room_key(room) and abs(q["draw"] - _draw) < 90 for q in queue):
-            queue.append({"room": room, "prize": prize, "draw": _draw, "found_at": iso()})
+            queue.append(_queue_entry(room, prize, _draw, observation=observation))
             queue.sort(key=lambda q: q["draw"]); save_queue()
         alog(room, "查房发现", f"剩余{secs}秒>{CFG['join_at_s']}记队列离开巡房, 不房内干等")
         return "queued"
@@ -3665,6 +7652,10 @@ def handle_panel(room, d, _retry=0, expected=None):
 
 def icon_wait_for(room):
     # 2026-12-21用户定: 所有直播间等图标统一30秒, 取消30/32/42分档, 延长0。
+    _b6m = globals().get("batch6_module")
+    _b6 = _b6m() if _b6m is not None else None
+    if _b6 is not None:
+        return _b6.icon_wait_s()  # 30s, extension 0, every room
     return int(CFG.get("icon_wait_s", 30))
 
 # 读清清零名单(2026-12-25华为12:14误触发教训): 记队列(queued)、
@@ -3688,6 +7679,80 @@ def note_room_read_result(room, result, expected=None):
         ui_unresolved_streak[0] = 0
         _entry_fail_streak[0] = 0
         alog(room, "探活", "进错房/标题卡页面读得清, 不计连续读不到")
+        return False
+    _b2 = batch2_module()
+    if _b2 is not None:
+        # batch2开: 明确列表永不关不计数(E6, 旧列表3次强停/60秒/
+        # 近轮延后/600秒限频全删); 真读不清3个独立失败才关(E7,
+        # 剩30秒返房轮照关, 守房中不关); 计数用dec回写。
+        if result == "ui_unresolved_list":
+            _dec = _b2_decide(_b2, room=room, entry_point="list_entry_fail_3",
+                              category="still_on_list",
+                              unreadable_streak_before=ui_unresolved_streak[0])
+            ui_unresolved_streak[0] = _dec["unreadable_streak"]
+            _entry_fail_streak[0] = 0
+            alog(room, "探活", "明确还在列表, 不关抖音不计数, 去下一间")
+            return False
+        if result in _READ_OK_RESULTS:
+            ui_unresolved_streak[0] = 0
+            _entry_fail_streak[0] = 0
+            _last_business_progress[0] = time.time()
+            _mark = globals().get("_probe_mark_progress")
+            if _mark is not None:
+                _mark()  # batch4 4.4: read-clear = business progress
+            _last_unread = globals().get("_LAST_UNREADABLE_FRAME")
+            if _last_unread is not None:
+                _last_unread[0] = None
+            return False
+        if result != "ui_unresolved":
+            return False
+        # batch4 refinement of the batch2 leftover: an independent
+        # failure is a different frame (request_id) than the one
+        # already counted; a reread of the same frame, and a 502 at
+        # the entry deadline (count_unreadable=0), do not count.
+        _b4m = globals().get("batch4_module")
+        _b4_on = _b4m is not None and _b4m() is not None
+        _sup = globals().get("_SUPPRESS_UNREADABLE_COUNT")
+        if _b4_on and _sup is not None and _sup[0]:
+            _sup[0] = False
+            alog(room, "读不到计数",
+                 "本次为识图失败(502/超时)记未知, 不增真读不清计数")
+            return False
+        _frame = (globals().get("_LAST_OCR_FRAME") or [None])[0] or {}
+        _frame_key = (room, _frame.get("request_id"))
+        _last_unread = globals().get("_LAST_UNREADABLE_FRAME")
+        _independent = True
+        if _b4_on and _frame.get("request_id") and _last_unread is not None:
+            _independent = _last_unread[0] != _frame_key
+            if _independent:
+                _last_unread[0] = _frame_key
+        _dec = _b2_decide(
+            _b2, room=room, entry_point="unreadable_3",
+            category="unreadable",
+            unreadable_streak_before=ui_unresolved_streak[0],
+            independent_failure=_independent,
+            expected_draw=(expected or {}).get("draw"),
+            queue_draws=tuple(q.get("draw", 0) for q in queue),
+            is_return_round=expected is not None)
+        ui_unresolved_streak[0] = _dec["unreadable_streak"]
+        alog(room, "读不到计数",
+             f"真读不清计数{ui_unresolved_streak[0]}/3次 "
+             f"action={_dec['action']} reason={_dec['reason']}")
+        if not _dec["close_douyin"]:
+            return False
+        alog(room, "通道断恢复",
+             "真读不清满3个独立失败, 关闭抖音进程再开(不清缓存不注销)")
+        _alert("UI_UNRESOLVED_3_RESTART", room=room)
+        recover_app(room, decision=_dec)
+        navigate_to_list()
+        return True
+    _b4m = globals().get("batch4_module")
+    if (result == "ui_unresolved_list"
+            and _b4m is not None and _b4m() is not None
+            and (_LAST_ENTRY_DECISION[0] or {}).get("reason")
+            == "blur_then_list_next"
+            and (_LAST_ENTRY_DECISION[0] or {}).get("room") == room):
+        alog(room, "探活", "首次模糊后明确回列表, 直接换下一间, 不计失败")
         return False
     if result == "ui_unresolved_list":
         # 点4次12秒仍在列表没进房: 列表读得清但进不去, 可能是无响应
@@ -3716,7 +7781,7 @@ def note_room_read_result(room, result, expected=None):
         if d is not None and popup_kind(" ".join(texts(d))) == "应用无响应":
             alog(room, "探活", "认出抖音无响应弹窗, 点关闭应用重开")
             _alert("UNRESPONSIVE_POPUP_RESTART", room=room)
-            close_popup(room, d, allow_back=True)
+            close_popup(room, d, allow_back=True, context="probe_no_progress")
         else:
             alog(room, "探活", "连续3间进不去且没认出弹窗, 关闭抖音进程再开(不清缓存不注销)")
             _alert("ENTRY_FAIL_3_RESTART", room=room)
@@ -3761,7 +7826,26 @@ def check_room(room, ax, ay, claimed=False, expected=None):
         result = _check_room_entry(room, ax, ay, claimed, expected)
     finally:
         _ENTRY_FROM_FOLLOWED_LIST[0] = _prev_entry
+    _b1_outcome = {"joined": "entered", "already": "entered",
+                   "queued": "entered", "wrong_room": "identity_mismatch",
+                   "ui_unresolved": "entry_failed",
+                   "ui_unresolved_list": "entry_failed_list",
+                   "room_blocked": "identity_unknown",
+                   "panelfail": "panel_failed", "fail": "join_failed",
+                   "skip": "skipped"}.get(result)
+    if _b1_outcome and _B1_CTX.get("round_id"):
+        batch1_record("record_entry", _B1_CTX["round_id"], room,
+                      _b1_outcome, action="check_room")
     note_room_read_result(room, result, expected=expected)
+    if expected is None:
+        _mark = globals().get("_patrol_mark_result")
+        if _mark is not None:
+            _mark(room, result)
+    if (batch2_module() is not None and _LAST_REOPEN[0] is not None
+            and _LAST_REOPEN_LOGGED[0] is not _LAST_REOPEN[0]):
+        _LAST_REOPEN_LOGGED[0] = _LAST_REOPEN[0]
+        alog(room, "强停重开结果",
+             f"result={result} reopen={_LAST_REOPEN[0]}")
     return result
 
 def _check_room_entry(room, ax, ay, claimed=False, expected=None):
@@ -3794,12 +7878,17 @@ def _check_room_entry(room, ax, ay, claimed=False, expected=None):
             _PATROL_CUTOFF[0] = previous
 
 
-def _entry_frame_state(room, d):
+def _entry_frame_state(room, d, *, foreground_checked=False):
     """进房点按后这一帧算什么: entered=已进目标房(或已在房内待身份复读,
     停点交wait_icon身份保护), list=仍在直播列表可再点, wrong=抽屉/主页/
     锁屏/登录/别人直播间(停点不乱点), unknown=没读清/加载中(停点复读)。"""
     if not d or not d.get("lines"):
         return "unknown"
+    _b2m = globals().get("batch2_module")
+    if not foreground_checked and _b2m is not None and _b2m() is not None:
+        _fgk = globals().get("_foreground_popup_kind")
+        if _fgk is not None and _fgk(d, room) in ("应用无响应", "优惠券"):
+            return "unknown"
     if is_live_list(d):
         return "list"
     if is_drawer(d) or is_lock_screen(d) or is_login_page(d):
@@ -3809,9 +7898,21 @@ def _entry_frame_state(room, d):
     tx = " ".join(texts(d))
     if any(k in tx for k in ("编辑主页", "编辑资料", "我的关注", "通知消息", "超级福袋助手")):
         return "wrong"
+    _b4m = globals().get("batch4_module")
+    _b4 = _b4m() if _b4m else None
+    if _b4 is not None:
+        # batch4 4.1 + CALIBERS 1.4: blur/loading states, judged only
+        # after list/wrong/entered above (fixed precedence); blur =
+        # status bar present + zero readable content lines (empty
+        # frame is unknown, never blur); loading text alone is not
+        # blur and a loading frame is never entered.
+        if _b4.is_blur_loading_frame(d):
+            return "blur"
+        if any(k in tx for k in ("加载中", "正在加载", "网络异常", "点击重试")):
+            return "loading"
     return "unknown"
 
-def try_enter_room(room, ax, ay):
+def _try_enter_room_legacy(room, ax, ay):
     """用户2026-12-21 17:41定: 列表点直播间没进去不傻等12秒。
     0/3/6/9秒共点4次(卡片中心与房名落点交替, 每次用新一帧列表
     重新定位房名防列表重排点错房), 12秒仍在列表就走; 哪次进去了
@@ -3876,7 +7977,195 @@ def try_enter_room(room, ax, ay):
         alog(room, "进房", f"点4次12秒仍在直播列表未进房, 离开去看别的", t0)
     return state, d
 
+
+def _try_enter_room_b4(mod, room, ax, ay):
+    """batch4 4.1: whole entry driven by entry.EntrySession.
+    Taps at 0/3/6/9s, at most 4, emit-check right before each tap
+    (nothing at/after 12s, missed slots never caught up); unknown/
+    loading reread to 25s total; blur dual limit
+    min(first_blur+10, t0+25) exits counting unreadable once;
+    a result arriving after the reread deadline is stale and does
+    not drive the old action.  Returns (state, d) as before, with
+    count_unreadable in _LAST_ENTRY_COUNT for the caller."""
+    t0 = time.time()
+    session = mod.EntrySession(t0)
+    _probe_mark_first_jump()
+    cx = 180 if ax < 360 else 540
+    cy = max(300, ay - 150)
+    name_hit = None
+    d = None
+    state = "unknown"
+    need_tap = True
+    last_read_failed = False
+    saw_valid_unreadable = False
+    # One logical-read scope for the whole entry attempt: a failed
+    # read (502/timeout x2 incl. first) is never rebuilt by the
+    # outer loop; only a valid new frame starts a fresh budget.
+    read_scope = _logical_read_scope(
+        "entry:%s:%d" % (room, int(t0)),
+        deadline=session.reread_deadline())
+    _LAST_ENTRY_DEADLINE[0] = session.reread_deadline()
+
+    def _finish(result_state, count):
+        _LAST_ENTRY_COUNT[0] = count
+        if result_state == "entered":
+            _ENTERED_AT[room] = time.time()
+        return result_state, d
+
+    while True:
+        if need_tap:
+            dec = session.tap_decision(time.time())
+            if dec["action"] == "wait":
+                _patrol_sleep(dec["wait_s"])
+                continue
+            if dec["action"] == "missed_no_catchup":
+                session.consume_slot(tapped=False)
+                alog(room, "进房",
+                     f"{dec['offset']}秒格已错过不补点, t+{dec['elapsed']:.1f}秒",
+                     t0)
+                continue
+            if dec["action"] in ("stop_12s", "no_slots_left"):
+                # 12s stop / slots exhausted: one final frame decides
+                # list-next vs reread-to-25 vs entered, no more taps.
+                need_tap = False
+            else:  # tap
+                i = session.taps_done
+                if i == 0 or name_hit is None:
+                    x, y = cx, cy
+                elif i % 2 == 1:
+                    x, y = name_hit["x"], name_hit["y"]
+                else:
+                    x, y = cx, max(300, name_hit["y"] - 150)
+                if not session.can_emit_tap(time.time()):
+                    continue  # emit-check: missed/stop handled above
+                _tok = _DISPATCH_DEADLINE.set(t0 + 12) \
+                    if "_DISPATCH_DEADLINE" in globals() else None
+                try:
+                    _tres = tap(x, y)
+                finally:
+                    if _tok is not None:
+                        _DISPATCH_DEADLINE.reset(_tok)
+                if isinstance(_tres, dict) and \
+                        _tres.get("dispatched") is False:
+                    session.consume_slot(tapped=False)
+                    alog(room, "进房",
+                         f"点按未发出({_tres.get('err')}), "
+                         f"不计已点 t+{time.time() - t0:.1f}秒", t0)
+                    need_tap = time.time() - t0 < 12
+                    continue
+                session.consume_slot(tapped=True)
+                alog(room, "进房",
+                     f"点直播间第{session.taps_done}/4次({x},{y}) "
+                     f"t+{time.time() - t0:.1f}秒", t0,
+                     tap={"x": x, "y": y})
+                # read at the next 3s grid point (4th tap: at 12s),
+                # never past the reread deadline
+                nxt = min(t0 + dec["offset"] + 3,
+                          session.reread_deadline()) - time.time()
+                if nxt > 0:
+                    _patrol_sleep(nxt)
+                need_tap = False
+                continue
+        # --- read one frame under the shared budget + deadline
+        read_scope.deadline = session.reread_deadline()
+        with read_scope:
+            d = ocr_safe()
+        last_read_failed = d is None
+        fg = globals().get("_foreground_popup_kind")
+        if d and fg and time.time() < session.reread_deadline():
+            kind = fg(d, room)
+            if kind in ("应用无响应", "优惠券"):
+                with read_scope:
+                    d = close_popup(room, d, context="entry")
+                if kind == "应用无响应" or not d or fg(d,room) in ("应用无响应","优惠券"):
+                    return _finish("unknown", 0)
+        now = time.time()
+        state = _entry_frame_state(room, d)
+        if d is not None and state in ("unknown", "blur", "loading"):
+            saw_valid_unreadable = True
+        _LAST_ENTRY_DEADLINE[0] = session.reread_deadline()
+        card_present = True
+        if state == "list" and d:
+            hits = [l for l in d.get("lines", [])
+                    if room_key(l["text"]) == room_key(room)
+                    and l["y"] >= geo("room_min_y")]
+            name_hit = hits[0] if hits else None
+            card_present = name_hit is not None
+        fdec = session.frame_decision(state, now,
+                                      card_present=card_present)
+        _LAST_ENTRY_DEADLINE[0] = session.reread_deadline()
+        _LAST_ENTRY_DECISION[0] = dict(fdec, room=room)
+        action = fdec["action"]
+        if action == "continue_entered":
+            alog(room, "进房",
+                 f"已进房停点等图标 t+{now - t0:.1f}秒", t0)
+            return _finish("entered", 0)
+        if action == "exit_wrong":
+            alog(room, "进房", "点按后不在列表也不在目标房, 停点不乱点", t0)
+            return _finish("wrong", 0)
+        if action == "exit_list_next":
+            alog(room, "进房",
+                 f"明确还在列表去下一间({fdec.get('reason')}), "
+                 f"不计真读不清 t+{now - t0:.1f}秒", t0)
+            return _finish("list", 0)
+        if action == "exit_unreadable":
+            count = fdec.get("count_unreadable", 1)
+            if last_read_failed and not saw_valid_unreadable:
+                # 502/timeout at the deadline: unknown, count delta 0
+                count = 0
+                alog(room, "进房",
+                     "补读截止时识图失败(502/超时), 记未知不盲点, "
+                     "不增真读不清计数", t0)
+            else:
+                alog(room, "进房",
+                     f"补读到上限({fdec.get('reason')})记一次真读不清"
+                     f"去下一间 t+{now - t0:.1f}秒", t0)
+            return _finish("unknown", count)
+        if action == "stale_no_action":
+            # late result past the deadline must not drive the old
+            # action; the dual limit already expired: count once.
+            count = 0 if session.unreadable_recorded or (last_read_failed and not saw_valid_unreadable) else 1
+            session.unreadable_recorded = True
+            alog(room, "进房",
+                 "迟到识图结果已过补读截止, 不驱动旧动作, "
+                 "按上限记一次真读不清去下一间", t0)
+            return _finish("unknown", count)
+        if action == "reread":
+            budget = session.remaining_budget(time.time())
+            if budget <= 0:
+                continue  # next frame decision exits at the deadline
+            _patrol_sleep(min(1.2, budget))
+            need_tap = False
+            continue
+        # list frame before 12s: tap/wait/missed/stop from tap rhythm
+        if action in ("tap", "wait", "missed_no_catchup"):
+            need_tap = True
+            continue
+        # stop_12s / no_slots_left on a list frame
+        alog(room, "进房", "点4次12秒仍在直播列表未进房, 离开去看别的", t0)
+        return _finish("list", 0)
+
+
+def try_enter_room(room, ax, ay):
+    """进房点按入口: batch4开走 EntrySession 整体驱动 (4.1),
+    关走旧 0/3/6/9 手工循环原样。返回 (state, d)。"""
+    _b4m = globals().get("batch4_module")
+    _b4 = _b4m() if _b4m else None
+    if _b4 is None:
+        return _try_enter_room_legacy(room, ax, ay)
+    token = _ENTRY_DEADLINE.set(time.time()+25) if "_ENTRY_DEADLINE" in globals() else None
+    try:
+        return _try_enter_room_b4(_b4, room, ax, ay)
+    finally:
+        if token is not None:
+            _ENTRY_DEADLINE.reset(token)
+
+
 def _check_room(room, ax, ay, claimed=False, expected=None):
+    # batch1 record-only: one layer1 entry attempt + step context
+    batch1_set_context(room=room, expected="entered_live_room",
+                       round_id="entry:%s:%d" % (room, int(time.time())))
+    batch1_record("record_entry", _B1_CTX["round_id"], room, "attempt")
     if expected is None and not claimed:
         _peer = refresh_patrol_peer()
         _blocked, _nxt, _to = patrol_deadline(
@@ -3889,11 +8178,21 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
         return "gap_pause"
     # 所有进房入口先扫描认领(P0-4); return_to已参加认领时claimed=True不重复拦
     if COORD is not None and not claimed and hasattr(COORD, "try_scan_claim"):
-        _within = 300
+        _b6m = globals().get("batch6_module")
+        _within = 120 if (_b6m is not None and _b6m() is not None) else 300
         _ok, _cd = COORD.try_scan_claim(COORD_ID, room_key, room, _within, bypass_peer_guard=is_double_room(room) or any(q.get("shared_from") == "user" and room_key(q.get("room","")) == room_key(room) for q in queue))
         alog(room, "协同", f"claim_attempt scan result={_ok} reason={_cd.get('reason')} owner={_cd.get('owner')} peer_age={_cd.get('peer_age')} within_used={_cd.get('within_used')}")
         if not _ok:
             return "skip_claimed"
+        _b6m = globals().get("batch6_module")
+        if _b6m is not None and _b6m() is not None and \
+                hasattr(COORD, "mark_patrol_claimed"):
+            # claim time published separately from seen-clear time
+            try:
+                COORD.mark_patrol_claimed(COORD_ID, room_key, room,
+                                          now=time.time())
+            except Exception:
+                pass
     COORD_RECENT[room] = time.time(); coord_publish("查房认领", force=True)
     globals()["LAST_PANEL_SLOT"] = None; COUPON_SLOTS.clear()
     write_status(room, "进房查福袋", "见记录")
@@ -3901,8 +8200,41 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
     # 列表就走, 进去了立刻停点。主落点卡片中心(ax=65/405为列标记,
     # 中心180/540, 房名y-150为卡片中部), 与房名落点交替。
     t0 = time.time()
+    _mark_jump = globals().get("_probe_mark_first_jump")
+    if _mark_jump is not None:
+        _mark_jump()  # batch4 4.4: probe anchor = first jump
     _estate, d = try_enter_room(room, ax, ay)
+    _b4m = globals().get("batch4_module")
+    if _estate == "entered" and _b4m is not None and _b4m() is not None:
+        _idec = _LAST_IDENTITY_DECISION[0] or {}
+        if _idec.get("action") == "continue_actual" and \
+                _idec.get("target_room") == room:
+            _actual = _idec.get("accounting_room")
+            if expected is not None:
+                alog(room, "身份保护",
+                     f"返房实际主播{_actual}非原目标, 不沿用认领/"
+                     f"开奖/参加/付款, 退房按原轮重试")
+                exit_room(room)
+                return "retry_queue"
+            _ctx = _ROUND.get() or {}
+            _ctx["round_id"] = uuid.uuid4().hex
+            _ctx["claim"] = None
+            for field in ("stable_round_id","join_event","guard_draw","cleanup_observed"):
+                _ctx.pop(field,None)
+            _ctx["protected"] = False
+            _ctx["joined_identity"] = None
+            _ctx["paid_identity"] = None
+            _ctx["actual_host"] = _actual
+            _ctx["identity_phase"] = "patrol"
+            stats["missed"].append(room)
+            alog(room, "身份保护",
+                 f"巡房串到已确认关注的{_actual}, 新建轮次, "
+                 f"原轮单独记错过/再找")
+            room = _actual
     if _estate == "entered":
+        _entered_at = globals().get("_ENTERED_AT")
+        if _entered_at is not None:
+            _entered_at[room] = time.time()
         hit, d, wm = wait_icon(room, icon_wait_for(room), selected_return=expected is not None)
     elif _estate == "list":
         hit, wm = None, {"reason": "list_page", "complete": False, "ui_unresolved": True}
@@ -3911,7 +8243,14 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
         alog(room, "进房", f"进房点按后页面状态={_estate}, 不计无图标, 回列表", t0)
         navigate_to_list()
         # wrong=已读清但进错房/标题卡/抽屉等, 不是页面读不到;
-        # unknown=真没读清, 仍计连续读不到。
+        # unknown=真没读清, 仍计连续读不到。batch4: EntrySession
+        # count_unreadable=0 (502 at deadline) must not count once
+        # more in note_room_read_result.
+        if _estate != "wrong":
+            _cnt = globals().get("_LAST_ENTRY_COUNT")
+            _sup = globals().get("_SUPPRESS_UNREADABLE_COUNT")
+            if _cnt is not None and _sup is not None and _cnt[0] == 0:
+                _sup[0] = True
         return "wrong_room" if _estate == "wrong" else "ui_unresolved"
     if not hit and wm.get("reason") == "list_page":
         diag_shot(room, "entry-list")
@@ -3929,19 +8268,72 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
     if not hit and wm.get("reason") == "patrol_deadline":
         exit_room(room); return "patrol_deadline"  # 不计无图标不冷却, 立刻返队列轮
     if not hit:
+        _b5m = globals().get("batch5_module")
+        _b5 = _b5m() if _b5m else None
+        if _b5 is not None:
+            # batch5 5.5: complete 30s no-icon first exits/reenters
+            # once (shared quota with return-retry, no cooldown, no
+            # double seen-count); second time records cooldown.
+            # Incomplete observation never counts.
+            _key, _tracker = _no_icon_reentry(room, expected)
+            _dec = _tracker.observe_no_icon(
+                complete_30s=bool(wm.get("complete", True)))
+            _save_no_icon_reentry(_key, _tracker)
+            if _dec["action"] == "exit_reenter_once":
+                alog(room, "无图标",
+                     "完整观察30秒无图标, 退房重找卡重进一次(与返房"
+                     "重试共用额度), 不记冷却不提前清额度不复用旧坐标")
+                exit_room(room)
+                _find = globals().get("find_in_list")
+                _fresh = _find(room, record=expected) if _find else None
+                if not _fresh:
+                    alog(room, "无图标",
+                         "重找卡未找到, 不复用旧坐标, 额度已用保留")
+                    return "ui_unresolved_list"
+                return _check_room(room, _fresh[0], _fresh[1],
+                                   claimed=True, expected=expected)
+            if _dec["action"] == "record_cooldown":
+                pass  # 第二次完整无图标记冷却后才清episode(下方)
         wait_s, streak = record_no_icon(room, complete=wm.get("complete", True), reason=wm.get("reason"))
         if not wm.get("complete", True):
             alog(room, "跳过", f"等图标原因={wm.get('reason','unknown')}, 不计无图标次数, 2分钟后复查")
             exit_room(room); return "ui_unresolved"
         kind = "琦儿每小时最多查1次" if wait_s >= 3600 else "无图标冷却"
         alog(room, "跳过", f"完整观察无福袋图标(连续{streak}次), {kind}, {wait_s//60}分钟后再查")
+        if _b5 is not None:
+            _clear_no_icon_episode(room, expected)  # 冷却已记才清额度
         exit_room(room); return "nobag"
     record_icon_found(room)
+    _clear = globals().get("_clear_no_icon_episode")
+    if _clear is not None:
+        _clear(room, expected)
     d = open_panel(room, hit)
     if d is None:
         diag_shot(room, "panel-fail")
         panelfail_streak[0] += 1
         alog(room, "点图标", f"福袋页面连续打开失败{panelfail_streak[0]}次")
+        _pf = globals().get("_record_panel_fail_b4")
+        _pf_dec = _pf(room) if _pf is not None else None
+        if panelfail_streak[0] >= 2 and _pf_dec is not None \
+                and batch2_module() is None:
+            # batch4 4.4 alone: panel fail x2 check+alert only,
+            # never close Douyin (old force-stop segment not run).
+            diag_shot(room, "panel-fail-2")
+            _alert("PANEL_FAIL_2", room=room,
+                   action=_pf_dec["action"], close_app=False)
+            alog(room, "点图标",
+                 "福袋页面连续打开失败, 只检查报警不关抖音, 退房巡房")
+            exit_room(room); return "panelfail"
+        if panelfail_streak[0] >= 2 and batch2_module() is not None:
+            # batch2开(E8): 开袋失败永不强停, 只检查报警退房;
+            # 计数不清零, 成功打开才清(下方panelfail_streak=0)。
+            _dec = _b2_decide(batch2_module(), room=room, d=d,
+                              entry_point="panel_fail_2",
+                              panel_fail_streak=panelfail_streak[0])
+            _alert("PANEL_FAIL_2", room=room, action=_dec["action"],
+                   reason=_dec["reason"])
+            alog(room, "点图标", "福袋页面连续打开失败, 强停判定只检查报警不关抖音, 退房巡房")
+            exit_room(room); return "panelfail"
         if panelfail_streak[0] >= 2:
             # 房内点按连续失效强停一次; 10分钟内不重复强停(2026-12-21:
             # 强停重开落推荐页回不了列表, 连环强停比开不了袋损失更大)
@@ -3956,6 +8348,58 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
     if r == "room_blocked": return r
     coord_publish("守房变化" if r == "joined" else "查房结束", force=True)
     if r == "joined":
+        _b5m = globals().get("batch5_module")
+        _b5 = _b5m() if _b5m else None
+        if _b5 is not None:
+            # batch5 5.4: after-draw next round decided by
+            # next_round_decision -- read within draw+10s (stay has
+            # just consumed it; its final frame is the read), no
+            # 240s queue restriction, no fresh 30s icon wait
+            # (icon_wait_s("after_draw_next")=0), no extrapolation:
+            # <=180s eligible stays to join, >180s queues and
+            # leaves, unread/ineligible leaves at the deadline.
+            # 下一轮已在原开奖..+10窗口内读清(stay内), 这里只按
+            # 已存决策执行, 不重造开奖时刻不窗口外重读。
+            _info = (globals().get("_AFTER_DRAW_NEXT") or [None])[0] or {}
+            _dec = _info.get("decision") or {}
+            if _info.get("room") != room or not _dec:
+                alog(room, "查房发现",
+                     "开奖后窗口内未读清下一轮, 按时离开不推算")
+            elif _dec["action"] == "stay_join":
+                # <=180同房专用路径: 小米121/180留房参加, 不被
+                # return_lead/join_at入队分支打回队列
+                globals().setdefault("_SAME_ROOM_NEXT", [False])[0] = True
+                try:
+                    _r2 = handle_panel(room, _info["panel_frame"])
+                finally:
+                    globals()["_SAME_ROOM_NEXT"][0] = False
+                if _r2 == "room_blocked":
+                    return _r2
+                alog(room, "查房发现", f"同房下一轮专用路径结果{_r2}")
+            elif _dec["action"] == "leave_queue_return" \
+                    and _dec.get("record_queue"):
+                # >180存队列普通返房(华为180/小米120提前量)
+                _draw2 = _info["read_at"] + _info["secs"]
+                if not any(room_key(q.get("room", "")) == room_key(room)
+                           and abs(q["draw"] - _draw2) < 90
+                           for q in queue):
+                    queue.append(_queue_entry(room, _info["prize"], _draw2, observation=dict(at=_info["read_at"],secs=_info["secs"],prize=_info["prize"])))
+                    queue.sort(key=lambda q: q["draw"]); save_queue()
+                alog(room, "查房发现",
+                     f"下一轮{_info['prize']}剩余{_info['secs']}秒>180"
+                     "存队列普通返房, 停巡已记")
+            else:
+                if not _info.get("eligible"):
+                    _product = explicit_non_target_product(
+                        _info.get("seg") or "")
+                    if _product:
+                        record_non_target(room, _info.get("prize"),
+                                          product=_product)
+                alog(room, "查房发现",
+                     f"开奖后下一轮未清/不参加 action={_dec.get('action')}"
+                     " 按时离开")
+            globals().setdefault("_AFTER_DRAW_NEXT", [None])[0] = None
+            exit_room(room); return "joined"
         # 开奖后退房前读下一轮真实倒计时记队列(2026-12-17孙铱下一轮没记录教训):
         # 不推算, 读到才记; 队列有240秒内轮次则不耽误返房。最多连读2轮。
         for _next in range(2):
@@ -3998,23 +8442,38 @@ def scroll_to_top(deadline=None):
         swipe(360, 500, 360, 1300); _patrol_sleep(2)
     return list_rooms()
 
-def find_in_list(room, deadline=None):
+def find_in_list(room, deadline=None, record=None):
     previous = _PATROL_CUTOFF[0]
     if deadline is not None:
         _PATROL_CUTOFF[0] = deadline if previous is None else min(previous, deadline)
     try:
-        return _find_in_list_inner(room, deadline)
+        return _find_in_list_inner(room, deadline, record=record)
     except PatrolYield:
         return None
     finally:
         _PATROL_CUTOFF[0] = previous
 
-def _find_in_list_inner(room, deadline=None):
+def _find_in_list_inner(room, deadline=None, record=None):
     # 关注主播在列表顶部「直播中」区(2026-12-16小米实测), 下面是推荐服装店:
     # 先回顶部, 只在顶部2屏找, 没找到回顶部下拉刷新再找一遍, 不往下翻进推荐区。
     def past(): return deadline is not None and time.time() > deadline
     def match(rooms):
+        _b4 = batch4_module()
         for name, ax, ay in rooms:
+            if _b4 is not None:
+                # batch4 4.2: card finding by exact host name or the
+                # stored list-title alias (both complete-equal, no
+                # simplification/substring; room_key fallback deleted
+                # in this branch).  Identity still recognises the
+                # host name on the nameplate after entry.
+                _rec = record or {"room": room,
+                                  "list_alias": _LAST_LIST_TITLE.get(room)}
+                if _b4.return_card_matches(name, _rec) and \
+                        (is_followed(name) or
+                         _b4.exact_name_match(name, _rec.get("list_alias"))):
+                    _LAST_LIST_TITLE[room] = name
+                    return ax, ay
+                continue
             # 列表实际候选严格匹配(Codex三轮): 国岳同款店在国岳前行也不点仿冒行
             if COORD is not None and hasattr(COORD, "same_room_strict"):
                 if COORD.same_room_strict(name, room) and is_followed(name): return ax, ay
@@ -4068,6 +8527,45 @@ def scan_for_trio():
     navigate_to_list()
     return None
 
+def _user_reminder_probe(now=None):
+    """未到期尝试找关注卡: 点名票600秒内、非守房、每120秒预找
+    一次; 找房截止不用开奖-40秒; 找不到显式通知去重, 票保留
+    到开奖, 不自搜不自关注; 过期显式通知去重。"""
+    _b5 = batch5_module()
+    if _b5 is None or GUARD:
+        return None
+    now = time.time() if now is None else now
+    for q in list(queue):
+        if q.get("shared_from") != "user":
+            continue
+        draw = q.get("draw", 0)
+        if draw <= now:
+            globals().get("_user_reminder_notify", lambda *a: alog(a[0], "用户提醒通知", a[3]))(q["room"], draw, "expired",
+                                  f"用户提醒{q['room']}已过期没赶上")
+            continue
+        if draw - now > 600 or q.get("card_found_at"):
+            continue
+        if now - q.get("_card_probe_at", 0) < 120:
+            continue
+        q["_card_probe_at"] = now
+        hit = find_in_list(q["room"],
+                           deadline=_b5.find_card_deadline(draw, now),
+                           record=q)
+        if hit:
+            q["card_found_at"] = now
+            q["card_coords"] = hit
+            alog(q["room"], "用户提醒", "未到期已找到关注卡, 票保留到返房")
+            save_queue()
+            return q
+        globals().get("_user_reminder_notify", lambda *a: alog(a[0], "用户提醒通知", a[3]))(
+            q["room"], draw, "not_found",
+            f"关注列表暂找不到{q['room']}的卡, 票保留到开奖, "
+            "不自搜不自关注")
+        save_queue()
+        return q
+    return None
+
+
 @_round_scope
 def return_to(q):
     room = q["room"]
@@ -4075,6 +8573,13 @@ def return_to(q):
         alog(room, "中间时段", "15:00-20:00不返房参加新轮, 队列轮次作废")
         return
     if not is_followed(room):
+        _b4m = globals().get("batch4_module")
+        if _b4m is not None and _b4m() is not None and \
+                followed_status(room) is None:
+            # batch4: eligibility unknown holds the round, it is
+            # neither followed (proceed) nor unfollowed (missed)
+            alog(room, "协同", "队列房关注资格未知, hold保留队列不记错过")
+            return "retain"
         alog(room, "协同", "队列房本账号未关注, 不返房参加(只抽已关注名单, 2026-12-17用户)")
         stats["missed"].append(room); return
     if q.get("followed_known") is False:
@@ -4082,7 +8587,24 @@ def return_to(q):
         return
     if q["draw"] - time.time() > CFG["return_lead_s"]:
         return "retain"  # 未到返房时间不认领不空等, 主循环巡房(Codex二轮: 原先认领后retain, 重选时自拦丢轮)
-    if q.get("shared_from") != "user" and not q.get("_recover_guard") and not _is_trio_room(room):
+    _b5m = globals().get("batch5_module")
+    _b5_on = _b5m is not None and _b5m() is not None
+    _b6m = globals().get("batch6_module")
+    _b6_on = _b6m is not None and _b6m() is not None
+    if _b6_on:
+        # batch6 6.2: the hour stop only stops new patrol; an
+        # already-queued round returns as planned and a joined
+        # round guards to the finish, whatever the prize category.
+        _gate_fn = globals().get("_non_iphone_gate")
+        if _gate_fn is not None:
+            _action = _gate_fn().queue_action(q, time.time())
+            if _gate_stop_until(room, time.time()):
+                alog(room, "返房",
+                     f"本小时非iPhone停巡中, 已排队轮不作废照常返房"
+                     f"(queue_action={_action})")
+    # batch5 5.6/6.2: an already-queued round is never voided by the
+    # clock-hour prize skip (only new patrol stops); switch off old.
+    if not _b5_on and not _b6_on and q.get("shared_from") != "user" and not q.get("_recover_guard") and not _is_trio_room(room):
         _skip_to = 0
         if period_skip_active(room):
             _skip_to = max(room_state.get(room_key(room), {}).get("period_skip_until") or 0,
@@ -4106,6 +8628,11 @@ def return_to(q):
             return "skip_claimed"
         coord_publish("返房认领", force=True)
     _ROUND.get()["user_round"] = q.get("shared_from") == "user"
+    _ROUND.get()["identity_phase"] = "return"  # batch4 4.2 phase
+    if q.get("list_alias"):
+        _ROUND.get()["list_alias"] = q["list_alias"]
+        if "_LAST_LIST_TITLE" in globals():
+            _LAST_LIST_TITLE[room] = q["list_alias"]
     write_status(room, "返房参加", "队列到时")
     alog(room, "返房", f"开始找房，剩余{int(q['draw'] - time.time())}秒")
     if _PATROL_NEEDS_LIST[0]:
@@ -4115,7 +8642,14 @@ def return_to(q):
         _PATROL_NEEDS_LIST[0] = False
     # 找房总时限: 开奖前40秒还没找到就放弃本轮, 主循环立刻取队列下一轮,
     # 不许一轮找房拖死后面撞时间的轮次(2026-12-14 12:29两轮一起过期)
-    coords = find_in_list(room, deadline=q["draw"] - 40)
+    _b4m = globals().get("batch4_module")
+    _b5m2 = globals().get("batch5_module")
+    _find_deadline = (_b5m2().find_card_deadline(q["draw"], time.time())
+                      if _b5m2 is not None and _b5m2() is not None
+                      else q["draw"] - 40)
+    coords = (find_in_list(room, deadline=_find_deadline, record=q)
+              if _b4m is not None and _b4m() is not None
+              else find_in_list(room, deadline=_find_deadline))
     if not coords:
         # find_in_list只翻4屏约37秒就返回, 远未到deadline(开奖前40秒); 列表会重排/刷新,
         # 2026-12-15 19:17澳版阴购剩余252秒被记错过, 10秒后房间就出现在列表里。
@@ -4125,6 +8659,9 @@ def return_to(q):
             alog(room, "返房", f"列表4屏未找到房间但剩余{int(remaining)}秒, 保留队列再找一次")
             return "retain"
         alog(room, "返房", "列表未找到房间或找房超时，记错过继续队列"); stats["missed"].append(room)
+        if q.get("shared_from") == "user" and _b5_on:
+            globals().get("_user_reminder_notify", lambda *a: alog(a[0], "用户提醒通知", a[3]))(room, q["draw"], "not_found",
+                                  f"返房找卡未找到{room}, 不自搜不自关注")
         return
     if q["draw"] - time.time() < 35:
         alog(room, "返房", f"剩余{int(q['draw']-time.time())}秒太紧，仍尝试进房")
@@ -4147,8 +8684,39 @@ def return_to(q):
             return
         # 页面稳定没图标不盲目重进; 页面异常/等更早批次后没读到面板/剩余很足才重进一次
         if attempt == 0 and (r in ("ui_unresolved", "ui_unresolved_list", "wrong_room", "retry_queue") and remaining > 60 or remaining > CFG["join_at_s"] + 60):
+            _use_retry = globals().get("_no_icon_use_return_retry")
+            if _use_retry is not None and not _use_retry(room, q):
+                # batch5 5.5: shared quota already used by no-icon
+                # reentry; no second retry on the same quota.
+                alog(room, "返房",
+                     "无图标重进/返房重试共用额度已用完, 不再重试")
+                break
             alog(room, "返房", f"{'页面异常' if r.startswith('ui_unresolved') else '进错房重新读列表定位' if r=='wrong_room' else '等更早批次后重读' if r=='retry_queue' else '剩余时间很足'}，退房重进一次（剩余{int(remaining)}秒）")
-            c2 = find_in_list(room, deadline=q["draw"] - 40)
+            _b4m = globals().get("batch4_module")
+            _fd2 = (_b5m2().find_card_deadline(q["draw"], time.time())
+                    if _b5m2 is not None and _b5m2() is not None
+                    else q["draw"] - 40)
+            c2 = (find_in_list(room, deadline=_fd2, record=q)
+                  if _b4m is not None and _b4m() is not None
+                  else find_in_list(room, deadline=_fd2))
+            _b2 = batch2_module()
+            if _b2 is not None:
+                # batch2开(2-13): 重试前过decide_return_retry;
+                # 无新坐标绝不沿用旧coords点按(旧回落删除)。
+                _rdec = _b2.decide_return_retry(
+                    True, force_stop_decision=_LAST_FORCE_DECISION[0],
+                    reopen_result=_LAST_REOPEN[0], old_coord=coords,
+                    fresh_coord=c2,
+                    fresh_coord_from_post_reopen_frame=bool(c2))
+                alog(room, "返房",
+                     f"返房重试判定 action={_rdec['action']} "
+                     f"reason={_rdec['reason']} fresh={c2}")
+                if not c2:
+                    if remaining > 120:
+                        return "retain"
+                    break
+                coords = c2
+                continue
             if c2: coords = c2
             continue
         break
@@ -4183,7 +8751,7 @@ def is_douyin_recommend_page(d):
     if is_drawer(d): return False
     return ("推荐" in tx or "热点" in tx) and "正在直播" not in tx
 
-def browse_one():
+def _browse_one_inner(on_watched=None):
     """抽满1小时刷1个主页推荐短视频(2026-12-13 18:15用户定): 只看不点赞不评论, 偶尔看评论区; 守房中不调用, 开奖后由主循环执行"""
     t0 = time.time(); watched = False
     try:
@@ -4191,7 +8759,7 @@ def browse_one():
         for attempt in range(6):  # 2026-12-15实测: 直播间->列表->关注->我 需3次返回才见首页, 3次不够
             d = ocr(); tx = texts(d); alltxt = " ".join(tx)
             if popup_kind(alltxt):
-                d = close_popup("主页推荐", d, allow_back=True) or d
+                d = close_popup("主页推荐", d, allow_back=True, context="browse") or d
                 tx = texts(d); alltxt = " ".join(tx)
             if any(k in alltxt for k in PAY_KEYS):
                 key(4); time.sleep(1); continue
@@ -4230,6 +8798,8 @@ def browse_one():
             else:
                 watched = True
                 save_last_browse_at()  # 2026-12-15 21:56刷完回列表识图502崩溃,计时未落盘;确认在抖音页后立刻落盘
+                if on_watched is not None:
+                    on_watched(1)  # 实际观看逐条落盘, 评论/导航前已保存
             if watched and random.random() < 0.25:
                 d = ocr(); alltxt = " ".join(texts(d))
                 if "首页" in alltxt and not any(k in alltxt for k in PAY_KEYS):
@@ -4248,18 +8818,21 @@ def browse_one():
     alog("主页推荐", "刷视频", f"{'刷成' if watched else '未刷成'}回直播列表{'成功' if d is not None else '未确认，主循环继续恢复'}", t0)
     return watched
 
-def browse_gap_three():
+def _browse_gap_three_inner(count=None, deadline=None, on_watched=None):
     """中间时段华为每半小时刷3个主页推荐短视频, 每个打开评论看一下。
-    只看不点赞不评论不关注; 小米不刷(母亲账号)。返回刷成个数。"""
+    只看不点赞不评论不关注; 小米不刷(母亲账号)。返回刷成个数。
+    batch7开: count=本槽剩余只补剩余, deadline=槽截止(20:00停),
+    夜窗/整理时段绝不开始。"""
     if not CFG.get("gap_browse"):
         return 0
+    _target = 3 if count is None else max(0, int(count))
     t0 = time.time(); watched = 0
     try:
         ensure_douyin_foreground("主页推荐")
         for attempt in range(6):
             d = ocr(); tx = texts(d); alltxt = " ".join(tx)
             if popup_kind(alltxt):
-                d = close_popup("主页推荐", d, allow_back=True) or d
+                d = close_popup("主页推荐", d, allow_back=True, context="browse") or d
                 tx = texts(d); alltxt = " ".join(tx)
             if any(k in alltxt for k in PAY_KEYS):
                 key(4); time.sleep(1); continue
@@ -4277,8 +8850,16 @@ def browse_gap_three():
             alog("主页推荐", "刷视频", f"中间时段未到推荐页(前台={foreground_pkg()}), 本组未刷成; 页面:{alltxt[:100]}", t0)
             return 0
         _attempt = 0
-        while watched < 3 and _attempt < 6:
+        while watched < _target and _attempt < max(6, _target * 2):
             _attempt += 1
+            _b7m = globals().get("batch7_module")
+            _b7 = _b7m() if _b7m is not None else None
+            if _b7 is not None and _b7.period_mode(now_dt()) != "afternoon":
+                alog("主页推荐", "刷视频", f"非下午刷视频时段({_b7.period_mode(now_dt())}), 本组刷了{watched}个停下", t0)
+                break
+            if deadline is not None and time.time() >= deadline:
+                alog("主页推荐", "刷视频", f"本半小时槽已截止, 本组刷了{watched}个停下, 旧槽不堆积", t0)
+                break
             if not in_gap_window():
                 alog("主页推荐", "刷视频", f"中间时段已结束, 本组刷了{watched}个停下恢复抽奖", t0)
                 break
@@ -4288,28 +8869,77 @@ def browse_gap_three():
                 swipe(360, 1200, 360, 500); time.sleep(2); continue
             i = watched + 1
             dwell = random.uniform(12, 18)
+            if deadline is not None and time.time() + dwell > deadline:
+                alog("主页推荐", "刷视频", "本槽剩余不够完整观看一条, 不开始不跨槽记")
+                break
             alog("主页推荐", "刷视频", f"中间时段第{i}个推荐短视频约{dwell:.0f}秒, 只看不点赞不评论")
             time.sleep(dwell)
-            tap(660, 905); time.sleep(random.uniform(4, 7))  # 评论图标(2026-12-19华为720x1560实测, 旧1040是收藏)
-            d2 = ocr_safe()
-            _ct = " ".join(texts(d2)) if d2 is not None else ""
-            _seen = any(k in _ct for k in ("评论", "说点什么", "全部评论", "条评论", "留下你的精彩评论"))
-            alog("主页推荐", "刷视频", f"中间时段第{i}个{'已打开评论看一下' if _seen else '点评论后未确认评论页'}; 页面:{_ct[:80]}")
-            # 点评论误入别人主页/别页也要返回推荐页, 不留在陌生页面等20:00
-            key(4); time.sleep(2)
-            d3 = ocr_safe()
-            if d3 is None or not is_douyin_page(d3):
-                alog("主页推荐", "刷视频", f"中间时段第{i}个看完评论复核不在抖音页, 本组停", t0)
+            if deadline is not None and time.time() >= deadline:
+                alog("主页推荐", "刷视频", "观看中本槽截止, 本条不跨槽记入新槽")
                 break
-            if _seen:
-                watched += 1
-                save_last_browse_at()
-            if watched < 3:
+            # 实际观看完成即逐条落盘(崩溃不重复), 评论只是偶尔只读
+            watched += 1
+            save_last_browse_at()
+            if on_watched is not None:
+                on_watched(watched)
+            if (random.random() < 0.25 if _b7 is not None else i % 4 == 0) and (deadline is None or time.time() + 7 < deadline):
+                tap(660, 905); time.sleep(random.uniform(4, 7))  # 评论图标只读看
+                d2 = ocr_safe()
+                _ct = " ".join(texts(d2)) if d2 is not None else ""
+                _seen = any(k in _ct for k in ("评论", "说点什么", "全部评论", "条评论", "留下你的精彩评论"))
+                alog("主页推荐", "刷视频", f"中间时段第{i}个偶尔只读评论{'已打开' if _seen else '未确认'}; 页面:{_ct[:80]}")
+                if deadline is not None and time.time() >= deadline: break
+                key(4); time.sleep(2)
+                d3 = ocr_safe()
+                if d3 is None or not is_douyin_page(d3):
+                    alog("主页推荐", "刷视频", f"中间时段第{i}个看完评论复核不在抖音页, 本组停", t0)
+                    break
+            if watched < _target:
+                if deadline is not None and time.time() >= deadline:
+                    break
                 swipe(360, 1200, 360, 500); time.sleep(2)
     except Exception as e:
         alog("主页推荐", "刷视频", f"中间时段刷视频异常 {e}, 已刷{watched}个", t0)
-    alog("主页推荐", "刷视频", f"中间时段本组刷成{watched}/3个短视频并看评论, 回待命", t0)
+    alog("主页推荐", "刷视频", f"中间时段本组刷成{watched}/{_target}个短视频并看评论, 回待命", t0)
     return watched
+
+
+def browse_one(on_watched=None):
+    lock = None
+    if batch7_module() is not None:
+        if COORD is None or _is_guarding(): return False
+        lock = COORD.acquire_browse(COORD_ID,time.time())
+        if lock is None: return False
+    try:
+        _probe_legit_begin("browse")
+        return _browse_one_inner(on_watched=on_watched)
+    finally:
+        if lock is not None: lock.close()
+        _probe_legit_end()
+
+
+def browse_gap_three(count=None, deadline=None, on_watched=None):
+    lock = token = None
+    mod = batch7_module()
+    if mod is not None:
+        if _brush_device() != "huawei" or mod.period_mode(now_dt())!="afternoon":
+            return 0
+        stop = mod.afternoon_slot_end_epoch(now_dt())
+        deadline = min(stop,deadline) if deadline is not None else stop
+        if COORD is None or time.time() >= deadline or _is_guarding():
+            return 0
+        lock=COORD.acquire_browse(COORD_ID,time.time())
+        if lock is None:return 0
+        token=_DISPATCH_DEADLINE.set(deadline)
+    try:
+        _probe_legit_begin("browse")
+        return _browse_gap_three_inner(count=count, deadline=deadline,
+                                       on_watched=on_watched)
+    finally:
+        if token is not None:_DISPATCH_DEADLINE.reset(token)
+        if lock is not None:lock.close()
+        _probe_legit_end()
+
 
 def _load_status_snapshot():
     try:
@@ -4358,6 +8988,28 @@ def recover_possibly_joined(status_snapshot=None):
         if pj.get("state") == "unknown" or not pj.get("draw_epoch"):
             return stay_unknown(room, pj.get("prize", ""))
         if pj["draw_epoch"] <= time.time():
+            _b2 = batch2_module()
+            if _b2 is not None:
+                _rows = [pj]
+                try:
+                    _st = _load_status_snapshot() or {}
+                    if isinstance(_st.get("guard"), dict) and _st["guard"]:
+                        _rows.append(_st["guard"])
+                except Exception:
+                    pass
+                _gdec = _b2.guard_recovery_decision(
+                    _rows, cleanup_evidence=bool(pj.get("cleanup_evidence")))
+                alog(room, "守房",
+                     f"重启读回原轮开奖已过, 守房恢复判定 action={_gdec['action']} "
+                     f"reason={_gdec['reason']}, 不提前解除守房")
+                if _gdec["action"] == "cleanup":
+                    _finish_guard(room, "draw_cleanup")
+                    return
+                if _gdec["action"] == "stay_unknown":
+                    return stay_unknown(room, pj.get("prize", ""))
+                return stay(room, pj["draw_epoch"], pj.get("prize", ""),
+                            confirmed=pj.get("state") == "joined",
+                            record_join=False)
             alog(room, "守房", "重启读回原轮开奖已过，记待查")
             _finish_guard(room, "draw_cleanup")
             return
@@ -4371,7 +9023,7 @@ def recover_possibly_joined(status_snapshot=None):
                 else: _guard_alert(room, "guard_return_failed", ctx)
             except Exception:
                 _guard_alert(room, "guard_return_failed", ctx)
-        return stay(room, pj["draw_epoch"], pj.get("prize", ""), confirmed=pj.get("state") == "joined")
+        return stay(room, pj["draw_epoch"], pj.get("prize", ""), confirmed=pj.get("state") == "joined", record_join=False)
     finally:
         _ENTRY_FROM_FOLLOWED_LIST[0] = False
         _ROUND.reset(token)
@@ -4383,7 +9035,96 @@ def probe_no_progress(rooms, now=None, legit_wait=False):
     不是合法等待且5分钟没真进房读清/参加才强停重开一次。
     守房/队列近轮不触发; 10分钟内不重复强停。"""
     now = now or time.time()
+    _b4m = globals().get("batch4_module")
+    _b4 = _b4m() if _b4m else None
+    if _b4 is not None:
+        # batch4 4.4: ProbeTimer anchors at the first jump into a
+        # live room (process-start anchor deleted), legitimate waits
+        # (browse/queue/cooldown) are deducted, 5min no-progress is
+        # a check event only; closing still needs the unresponsive
+        # popup path (and batch2 guard/stop decision when batch2 on).
+        _timer = _probe_timer()
+        if now - _last_probe_check[0] < 300:
+            return False
+        _eff = _timer.effective_no_progress_s(now)
+        if _eff is None or _eff < _b4.PROBE_INTERVAL_S:
+            return False
+        if rooms is not None and \
+                not any(is_followed(n) for n, _x, _y in rooms):
+            return False
+        d = ocr_safe()
+        _unresp = bool(d is not None and
+                       popup_kind(" ".join(texts(d))) == "应用无响应")
+        _guarding = _is_guarding()
+        _pdec = _b4.probe_decision(
+            _timer, now, unresponsive_popup=_unresp,
+            guarding=_guarding,
+            legit_wait_now=bool(legit_wait) or _timer.in_legit_wait(now))
+        if _pdec["action"] == "close_app_unresponsive":
+            _b2 = batch2_module()
+            if _b2 is None:
+                return False
+            if _b2 is not None:
+                _dec = _b2_decide(
+                    _b2, room="列表页", d=d,
+                    entry_point="probe_no_progress",
+                    unreadable_streak_before=ui_unresolved_streak[0],
+                    independent_failure=False, legit_wait=legit_wait)
+                if not _dec["close_douyin"]:
+                    _last_probe_check[0] = now
+                    alog("列表页", "探活",
+                         f"认出无响应弹窗但强停判定不关 "
+                         f"action={_dec['action']} reason={_dec['reason']}")
+                    return False
+            _last_probe_restart[0] = now
+            _timer.mark_progress(now)
+            alog("列表页", "探活",
+                 "5分钟无业务进展, 认出抖音无响应弹窗, 点关闭应用重开")
+            _alert("UNRESPONSIVE_POPUP_RESTART", room="列表页")
+            _d2 = close_popup("列表页", d, allow_back=True,
+                              context="probe_no_progress")
+            if _d2 is not None and \
+                    popup_kind(" ".join(texts(_d2))) == "应用无响应":
+                _last_probe_check[0] = now
+                return False
+            navigate_to_list()
+            return True
+        _last_probe_check[0] = now
+        alog("列表页", "探活",
+             f"5分钟无进展只检查不强停 action={_pdec['action']} "
+             f"effective={_eff:.0f}秒 legit_wait={_pdec['legit_wait']} "
+             f"guarding={_guarding}")
+        return False
     if now - max(_last_business_progress[0], _last_probe_check[0]) < 300:
+        return False
+    _b2 = batch2_module()
+    if _b2 is not None:
+        # batch2开(E9/E10): 5分钟只触发检查; 无响应弹窗走路径一关,
+        # 无弹窗/合法等待/守房/停令只检查记录, 永不因5分钟本身强停;
+        # 近轮不触发与600秒限频删除。
+        if not any(is_followed(n) for n, _x, _y in rooms):
+            return False
+        d = ocr_safe()
+        _dec = _b2_decide(_b2, room="列表页", d=d,
+                          entry_point="probe_no_progress",
+                          unreadable_streak_before=ui_unresolved_streak[0],
+                          independent_failure=False, legit_wait=legit_wait)
+        if _dec["close_douyin"]:
+            _last_probe_restart[0] = now
+            _last_business_progress[0] = now
+            alog("列表页", "探活", "5分钟无业务进展, 认出抖音无响应弹窗, 点关闭应用重开")
+            _alert("UNRESPONSIVE_POPUP_RESTART", room="列表页")
+            _d2 = close_popup("列表页", d, allow_back=True,
+                              context="probe_no_progress")
+            if _d2 is not None and popup_kind(" ".join(texts(_d2))) == "应用无响应":
+                _last_probe_check[0] = now
+                return False
+            navigate_to_list()
+            return True
+        _last_probe_check[0] = now
+        alog("列表页", "探活",
+             f"5分钟无新参加只检查不强停 action={_dec['action']} "
+             f"reason={_dec['reason']} legit_wait={legit_wait}")
         return False
     if guarding_future() or load_possibly_joined():
         return False
@@ -4402,7 +9143,7 @@ def probe_no_progress(rooms, now=None, legit_wait=False):
         _entry_fail_streak[0] = 0
         alog("列表页", "探活", "5分钟无业务进展, 认出抖音无响应弹窗, 点关闭应用重开")
         _alert("UNRESPONSIVE_POPUP_RESTART", room="列表页")
-        close_popup("列表页", d, allow_back=True)
+        close_popup("列表页", d, allow_back=True, context="probe_no_progress")
         navigate_to_list()
         return True
     if legit_wait:
@@ -4445,6 +9186,16 @@ def main():
             _alert("BRIDGE_TOKEN_UNAVAILABLE")
         return
     _status_snapshot = _load_status_snapshot()  # 首次启动日志前保存原快照供恢复(Codex五轮)
+    try:
+        from config_check import write_process_status as _wps
+        _wps(STATE_DIR, "runner",
+             [os.path.abspath(__file__), "stopguard.py", "shadow.py",
+              "events.py", "config_check.py", "batch012.py"],
+             raw_config=CFG, started_at=_PROCESS_STARTED_AT)
+        if COORD is not None and hasattr(COORD, "process_status"):
+            COORD.process_status(STATE_DIR)
+    except Exception:
+        pass
     lock = os.path.join(STATE_DIR, "runner.lock")
     if os.path.exists(lock):
         try:
@@ -4456,7 +9207,22 @@ def main():
             pass
     with open(lock, "w") as pid_file:
         pid_file.write(str(os.getpid()))
-    if os.path.exists(os.path.join(STATE_DIR, "stop")):
+    _b2 = batch2_module()
+    if _b2 is not None:
+        # batch2开: 双停令文件判定(用户停令优先, 损坏默认不启动)
+        _stop = _stop_snapshot(_b2)
+        if not _stop["can_launch"]:
+            clog("runner_stopped",
+                 f"停令生效 blocking={_stop['blocking_kind']} "
+                 f"corrupt={_stop['corrupt']} reason={_stop['reason']}, "
+                 f"runner不启动live")
+            if _stop["corrupt"]:
+                _alert("STOP_FILE_CORRUPT", blocking_kind=_stop["blocking_kind"],
+                       reason=_stop["reason"])
+            _cleanup_locks(lock)
+            return
+    elif any(os.path.exists(os.path.join(STATE_DIR, f))
+             for f in ("stop", "stop_user.json", "stop_maintenance.json")):
         clog("runner_stopped", "stop文件存在(停抽/刷视频), runner不启动live")
         # No display writes before ownership. Watchdog restores under its maintenance lock.
         _cleanup_locks(lock)
@@ -4487,7 +9253,7 @@ def main():
     h = health()
     eff = {k: CFG.get(k) for k in ("mode", "run_minutes", "max_joins", "all_prizes", "join_at_s", "return_lead_s", "icon_wait_s", "skip_rooms", "device", "browse_interval_s", "organize_start", "organize_end", "gap_start", "gap_end")}
     eff["icon_wait"] = {"s": CFG.get("icon_wait_s", 30), "extend": CFG.get("icon_wait_extend_s", 0)}
-    eff["qier_max_per_hour"] = 1
+    eff["qier_max_per_hour"] = 0 if batch6_module() is not None else 1
     eff["non_target_cooldown_min"] = [15, 30, 45]
     eff["display_draw"] = "720x1600/293/60Hz/anim0"
     eff["display_original_on_stop"] = "1080x2400/440/120Hz/anim1.0"
@@ -4552,18 +9318,54 @@ def main():
     last_trio_scan = 0
     _last_browse = load_last_browse_at()
     next_browse_at = next_browse_time(_last_browse, time.time(), CFG.get("browse_interval_s", 3600))
-    if browse_due(_last_browse, time.time(), CFG.get("browse_interval_s", 3600)) and organize_gate(pj=load_possibly_joined()) != "organize_wait":
+    if batch7_module() is not None:
+        # batch7: BrushState persisted across restarts; overdue
+        # golden brush is decided by decide_brush, not wall timers
+        _brush_tick()
+        _bdec = _brush_decide(guarding=bool(GUARD))
+        if _bdec and _bdec["action"] in ("brush_golden", "defer_guard"):
+            alog("主页推荐", "刷视频", f"重启读回黄金刷视频待刷({_bdec['reason']}), 安全空档补刷1个(守房/临近队列不打断)")
+    elif browse_due(_last_browse, time.time(), CFG.get("browse_interval_s", 3600)) and organize_gate(pj=load_possibly_joined()) != "organize_wait":
         alog("主页推荐", "刷视频", "重启读回上次刷视频已逾期, 安全空档补刷1个(守房/临近队列不打断)")
     _last_gate=0
     _exit_reason="crash_or_unknown"
     try:
-        while time.time() < deadline and not os.path.exists(stop_file):
+        while time.time() < deadline and (
+                batch2_module() is not None
+                or not os.path.exists(stop_file)):
             if CFG.get("four_conditions") and _GATE_GUARD is not None:
                 _gate_checkpoint()
             if DEVICE_LOCK is not None and DEVICE_LOCK.held:
                 _check_ownership()
             CFG = load_config()
+            if CFG.get("batch2_enabled") is not True and any(
+                    os.path.exists(os.path.join(STATE_DIR, f))
+                    for f in ("stop_user.json", "stop_maintenance.json")):
+                _alert("ROLLBACK_STOP_MIGRATION_REQUIRED")
+                _exit_reason = "deadline_or_stop_file"
+                break
+            if batch6_module() is not None:
+                CFG.pop("a" + "_rooms", None)  # tier list deleted
+            if batch7_module() is not None:
+                _brush_tick()
+            _b2 = batch2_module()
+            if _b2 is not None:
+                # batch2开: 每轮停令快照, can_launch为准(旧stop_file
+                # exists条件在开路径删除); 损坏同样停并报警。
+                _stop = _stop_snapshot(_b2)
+                if not _stop["can_launch"]:
+                    clog("runner_stopped",
+                         f"停令生效 blocking={_stop['blocking_kind']} "
+                         f"corrupt={_stop['corrupt']} "
+                         f"reason={_stop['reason']}, 主循环退出")
+                    if _stop["corrupt"]:
+                        _alert("STOP_FILE_CORRUPT",
+                               blocking_kind=_stop["blocking_kind"],
+                               reason=_stop["reason"])
+                    _exit_reason = "deadline_or_stop_file"
+                    break
             if GUARD or load_possibly_joined():
+                _patrol_interrupt_for_guard()
                 recover_possibly_joined()
                 continue
             _og = organize_gate(guard=GUARD, pj=load_possibly_joined())
@@ -4599,7 +9401,40 @@ def main():
                 queue[:] = [q for q in queue if q["draw"] > time.time() + 20]
                 save_queue(); coord_publish("中间时段停抽待命")
                 write_status("主页推荐" if CFG.get("gap_browse") else "列表页", "中间时段停抽待命", f"{gap_label()}不抽待命")
-                if CFG.get("gap_browse") and gap_browse_due(load_gap_browse_state()):
+                if CFG.get("gap_browse") and batch7_module() is not None:
+                    # batch7 7.1: decide_brush is the only afternoon/
+                    # night decision -- 01:30/02:00/02:30 never brush,
+                    # 15:00-20:00 Huawei 3 per half hour, fill only
+                    # the remainder, 20:00 stops, state persisted.
+                    _bdec = _brush_decide()
+                    if _bdec["action"] == "brush_afternoon" and \
+                            time.time() >= _BRUSH_FAIL_UNTIL[0]:
+                        _slot_dt = now_dt()
+                        _persisted = [0]
+                        def _aft_each(_n2, _slot_dt=_slot_dt):
+                            _brush_state().record_afternoon_done(_slot_dt, 1)
+                            _persisted[0] += 1
+                            _save_brush_state()
+                        _n = browse_gap_three(
+                            count=_bdec["count"],
+                            deadline=batch7_module()
+                            .afternoon_slot_end_epoch(_slot_dt),
+                            on_watched=_aft_each)
+                        _bst = _brush_state()
+                        if _n > _persisted[0]:
+                            _bst.record_afternoon_done(
+                                _slot_dt, _n - _persisted[0])
+                        if _n < _bdec["count"]:
+                            _bst.record_afternoon_failure(_slot_dt)
+                            _BRUSH_FAIL_UNTIL[0] = time.time() + 300
+                            alog("主页推荐", "刷视频", f"下午槽{_bdec.get('slot')}只刷成{_n}/{_bdec['count']}, 已刷数落盘下次只补剩余, 旧槽不堆积")
+                        _save_brush_state()
+                    elif _bdec["mode"] == "night_standby":
+                        _night_key = now_dt().strftime("%Y-%m-%d %H")
+                        if _BRUSH_NIGHT_LOGGED[0] != _night_key:
+                            _BRUSH_NIGHT_LOGGED[0] = _night_key
+                            alog("主页推荐", "刷视频", "01:30-03:00待命不刷视频(01:30/02:00/02:30都不开始)")
+                elif CFG.get("gap_browse") and gap_browse_due(load_gap_browse_state()):
                     _slot = gap_browse_slot(); _st = load_gap_browse_state()
                     _n = browse_gap_three()
                     if _n >= 3:
@@ -4641,7 +9476,8 @@ def main():
                         alog("中间时段", "停抽", "恢复开抽抽奖显示配置未切成/读回不符, 恢复原版待重试")
                         _exit_reason = "gate_fail: gap_resume_display_fail"; return
                 _gap_waiting = False
-                next_browse_at = time.time() + CFG.get("browse_interval_s", 3600)
+                if batch7_module() is None:
+                    next_browse_at = time.time() + CFG.get("browse_interval_s", 3600)
                 alog("中间时段", "恢复抽奖", "中间时段结束, 恢复巡房参加")
             if _organize_waiting:
                 if DEVICE_LOCK is not None and not DEVICE_LOCK.held:
@@ -4661,8 +9497,9 @@ def main():
                     alog("整理阶段", "停抽", "恢复开抽抽奖显示配置未切成/读回不符, 恢复原版待重试")
                     _exit_reason = "gate_fail: organize_resume_display_fail"; return
                 _organize_waiting = False
-                if not _organize_browse_reset and next_browse_at <= time.time():
+                if batch7_module() is None and not _organize_browse_reset and next_browse_at <= time.time():
                     # 整理阶段不刷视频; 恢复后重新计抽满1小时再刷, 不一开抽先刷
+                    # (batch7开: BrushState计时跨重启落盘, 不重置)
                     next_browse_at = time.time() + CFG.get("browse_interval_s", 3600)
                     _organize_browse_reset = True
                 alog("整理阶段", "恢复抽奖", "整理阶段结束且两条标准满足, 已切抽奖配置恢复巡房参加")
@@ -4671,13 +9508,26 @@ def main():
                 _exit_reason="max_joins"
                 break
             import_user_queue()
-            queue[:] = [q for q in queue if q["draw"] > time.time() + 20]
+            # batch5: +20s early-void deleted (draw>now kept)
+            _keep_after = (time.time() if batch5_module() is not None
+                           else time.time() + 20)
+            queue[:] = [q for q in queue if q["draw"] > _keep_after]
             save_queue()
-            COORD_BROWSE_DUE[0] = next_browse_at
+            COORD_BROWSE_DUE[0] = (_brush_state().golden_due_at
+                                   if batch7_module() is not None
+                                   else next_browse_at)
             coord_sync(); coord_publish()
             _pick_now = time.time()
+            if batch5_module() is not None and not GUARD:
+                _user_reminder_probe()
             _pick_queue = [x for x in queue
                            if x.get("draw", 0) - _pick_now <= effective_return_lead(x, CFG["return_lead_s"])]
+            if batch5_module() is not None:
+                # eligible three-state + peer_claimed supply for
+                # coord pick_divided / pick_queue (in place: the
+                # picked object must stay the queue object)
+                _known_rounds(_pick_queue, peer=COORD_PEER[0],
+                              in_place=True)
             q = (COORD.pick_divided(room_key, _pick_queue, COORD_PEER[0], _pick_now, CFG["return_lead_s"], prio=lambda x: prize_priority(x.get("prize"), x.get("room")), double_rooms=DOUBLE_ROOMS) if COORD is not None and hasattr(COORD, "pick_divided") else pick_queue(_pick_queue, _pick_now, CFG["return_lead_s"]))
             if q and CFG.get("low_value_gate") and not q.get("_recover_guard"):
                 _low_block = xiaomi_low_gate_block(q.get("room"), q.get("prize"), int(q["draw"] - time.time()))
@@ -4688,6 +9538,7 @@ def main():
                         alog(q["room"], "队列取舍", f"低价值门禁(iPhone优先)不返房: {_low_block}, 条目保留巡房找iPhone")
                     save_queue(); q = None
             if q:
+                _patrol_interrupt_for_guard()
                 if q is not queue[0]:
                     alog(q["room"], "队列取舍", f"撞时间优先(iPhone>MacBook>其他): 先返{q['room']} {q.get('prize')}, {queue[0]['room']} {queue[0].get('prize')}让位")
                 # 2026-12-15 13:23/13:25实测: 先remove落盘再返房, 进程死在返房途中
@@ -4719,11 +9570,46 @@ def main():
                         alog(q["room"], "返房", "返房异常保留队列条目, 下一轮重返一次不丢轮")
                     save_queue()
                 continue
-            if time.time() >= next_browse_at and not GUARD and queue and min(x["draw"] for x in queue) - time.time() <= browse_queue_threshold(next_browse_at, time.time()):
+            if batch7_module() is not None:
+                # batch7 7.1 golden brush: decide_brush + BrushState
+                # persisted; guarding defers without interrupting,
+                # queue-near defers, dual-device stagger is in the
+                # due time, failure keeps the pending brush.
+                _bdec = _brush_decide(guarding=bool(GUARD))
+                if _bdec["action"] in ("defer_guard", "defer_peer"):
+                    if time.time() - _BIZ_ALERTED.get("browse_defer", 0) > 600:
+                        _BIZ_ALERTED["browse_defer"] = time.time()
+                        alog("主页推荐", "刷视频", f"黄金刷视频延后({_bdec['reason']}), 守完/对方刷完再执行")
+                elif _bdec["action"] == "brush_golden" and \
+                        time.time() >= _BRUSH_FAIL_UNTIL[0]:
+                    _due = _brush_state().golden_due_at or time.time()
+                    if queue and min(x["draw"] for x in queue) - time.time() <= browse_queue_threshold(_due, time.time()):
+                        if time.time() - _BIZ_ALERTED.get("browse_defer", 0) > 600:
+                            _BIZ_ALERTED["browse_defer"] = time.time()
+                            alog("主页推荐", "刷视频", f"补刷延后: 队列下一轮{min(x['draw'] for x in queue) - time.time():.0f}秒后开奖, 开奖后补刷不静默")
+                    else:
+                        _persisted = [0]
+                        def _gold_each(_n2):
+                            _brush_state().record_golden_done(time.time())
+                            _persisted[0] += 1
+                            _save_brush_state()
+                        try:
+                            _browsed = browse_one(on_watched=_gold_each)
+                        except Exception as e:
+                            _browsed = False
+                            alog("主页推荐", "刷视频", f"刷视频执行异常 {e}，不崩溃，稍后补刷")
+                        if _browsed and not _persisted[0]:
+                            _brush_state().record_golden_done(time.time())
+                            _save_brush_state()
+                        else:
+                            _BRUSH_FAIL_UNTIL[0] = time.time() + 600
+                            alog("主页推荐", "刷视频", "本次没刷成, 待刷数落盘保留, 10分钟后安全空档再补")
+                        continue
+            elif time.time() >= next_browse_at and not GUARD and queue and min(x["draw"] for x in queue) - time.time() <= browse_queue_threshold(next_browse_at, time.time()):
                 if time.time() - _BIZ_ALERTED.get("browse_defer", 0) > 600:
                     _BIZ_ALERTED["browse_defer"] = time.time()
                     alog("主页推荐", "刷视频", f"补刷延后: 队列下一轮{min(x['draw'] for x in queue) - time.time():.0f}秒后开奖<=门槛{browse_queue_threshold(next_browse_at, time.time())}秒, 开奖后补刷不静默")
-            if time.time() >= next_browse_at and not GUARD and (not queue or min(x["draw"] for x in queue) - time.time() > browse_queue_threshold(next_browse_at, time.time())):
+            if batch7_module() is None and time.time() >= next_browse_at and not GUARD and (not queue or min(x["draw"] for x in queue) - time.time() > browse_queue_threshold(next_browse_at, time.time())):
                 if COORD is not None:
                     _stag = COORD.browse_stagger(COORD_PEER[0], time.time(), next_browse_at)
                     if _stag:
@@ -4775,6 +9661,14 @@ def main():
                     time.sleep(10)
                 continue
             if any("你关注的人暂未开播" in t for t in texts(d)):
+                if batch6_module() is not None:
+                    # batch6: nobody live is an empty-scan reason,
+                    # no special evening flip-scan in this branch
+                    alog("列表页", "巡房清单",
+                         "无人在播 empty_reason=nobody_live "
+                         f"{_patrol_counts_text(_patrol_checklist())} "
+                         "等60秒刷新")
+                    time.sleep(60); navigate_to_list(); continue
                 if trio_scan_due(now_dt().hour, last_trio_scan, time.time(), queue[0]["draw"] if queue else None):
                     last_trio_scan = time.time()
                     try: scan_for_trio()
@@ -4787,6 +9681,10 @@ def main():
                 alog("列表页", "查房", "正在直播列表为空，等60秒刷新")
                 time.sleep(60); navigate_to_list(); continue
             if not is_live_list(d):
+                if batch6_module() is not None:
+                    alog("列表页", "巡房清单",
+                         "列表没读清 empty_reason=not_read_clear "
+                         f"{_patrol_counts_text(_patrol_checklist())}")
                 alog("列表页", "查房", "未在列表页，回列表")
                 if navigate_to_list() is None:
                     time.sleep(10)
@@ -4796,7 +9694,18 @@ def main():
             _iblocked, _inxt, _ito = patrol_deadline(
                 queue, time.time(), CFG["return_lead_s"], peer=_patrol_peer)
             if _iblocked:
+                _patrol_interrupt_for_guard()
                 continue  # 新导入轮次只按统一有效提前量/低价值门禁/对方认领判断
+            if batch6_module() is not None:
+                # batch6 6.1/6.3: checklist selection replaces the
+                # one-screen first-room filter, tier cooldowns and
+                # the special evening flip-scan in this branch;
+                # rooms below the fold are merged by flipping.
+                rooms = [r for r in rooms if not is_pseudo_room(r[0])
+                         and len(r[0]) >= 2 and "没有更多" not in r[0]]
+                biz_alert_check()
+                _patrol_main_b6(rooms, d)
+                continue
             A = CFG["a_rooms"]
             rooms = [r for r in rooms if not is_pseudo_room(r[0]) and len(r[0]) >= 2 and "没有更多" not in r[0]]
             if trio_all_present([r[0] for r in rooms]):
@@ -4959,3 +9868,4 @@ def run_owned():
 
 if __name__ == "__main__":
     run_owned()
+
