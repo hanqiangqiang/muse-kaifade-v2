@@ -6538,13 +6538,29 @@ def reopen_panel_verify(room, d):
                  "未确认守房不重参加不重付", t0)
             _verify_fail_record(room, "bag_tap_limit_6")
             return None
-        # 2026-12-29 xiaoxiao101: slot is icon left-bottom edge, taps swallowed 4x;
-        # retry at icon center offset, 3rd try 120ms press. Gate still caps total 6.
-        _dx,_dy=((6,-35),(15,-45),(35,-30))[_open_try]  # center first: slot(129,265)=icon bottom edge, center~(135,230)
-        if _open_try>=1:
-            _action_req("/swipe", {"x1": int(slot[0]+_dx), "y1": int(slot[1]+_dy), "x2": int(slot[0]+_dx), "y2": int(slot[1]+_dy), "ms": 120})
+        # 2026-12-29 xuxu verify: stale slot(215,267) was an empty 3rd slot in
+        # diag-verify-fail-220803 (only 2 icons on screen, bag center ~(135,235));
+        # icons shift as redpacket icons expire. Re-pick from the CURRENT frame
+        # by countdown closest to expected, tap graphic center (countdown y-37).
+        # Independent verify budget (phase="verify", max 3) already in gate.
+        _src = d2 if _open_try == 0 else opened
+        _hits = []
+        for _h in icon_hits(_src or {}):
+            _m = re.fullmatch(r"(\d{1,2})[:：](\d{2})", str(_h.get("text","")).strip())
+            if _m:
+                _hits.append((int(_m.group(1))*60+int(_m.group(2)), _h))
+        if _hits:
+            _exp = expected - (time.time() - t0) if expected else None
+            _best = min(_hits, key=lambda z: abs(z[0]-_exp)) if _exp else max(_hits, key=lambda z: z[0])
+            _cx, _cy = int(_best[1]["x"]), int(_best[1]["y"]) - 37
         else:
-            tap(slot[0]+_dx, slot[1]+_dy)  # 只重开原槽位, 不巡其他卡片
+            _cx, _cy = int(slot[0]) + 12, int(slot[1]) - 32
+        _dx,_dy=((0,0),(0,-10),(-15,0))[_open_try]
+        alog(room, "确认", f"核验重开第{_open_try+1}次点图标中心({_cx+_dx},{_cy+_dy}) 独立预算", t0)
+        if _open_try>=1:
+            _action_req("/swipe", {"x1": _cx+_dx, "y1": _cy+_dy, "x2": _cx+_dx, "y2": _cy+_dy, "ms": 120})
+        else:
+            tap(_cx+_dx, _cy+_dy)
         time.sleep(1.2)
         opened = room_frame(room, ocr_safe())
         view = verification_view(opened, room)
