@@ -3163,6 +3163,18 @@ def record_target_prize(room, prize):
                    "period_skip_product", "period_skip_at"):
             st.pop(_f, None)
     save_room_state()
+
+def _panel_owner_mismatch(room, txt):
+    """Panel owner tag (【X专属】) naming another followed host proves
+    the tap landed in a different room than `room` (2026-12-29 20:25:
+    tapped 潮爸老刘 card, panel read 【琦儿专属】FreeBuds, hour-skip
+    was booked under 潮爸老刘). Return owner name or None."""
+    for m in re.finditer(r"【([^】]{1,16}?)专属】", txt or ""):
+        owner = m.group(1).strip()
+        if owner and canon_room(owner) != canon_room(room) and is_followed(owner):
+            return owner
+    return None
+
 def record_non_target(room, prize, product=None):
     # batch1: non-compliant prize -> layer1 only, never layer2/3
     batch1_record("record_entry", _B1_CTX.get("round_id")
@@ -7449,6 +7461,12 @@ def handle_panel(room, d, _retry=0, expected=None):
         if prior.get("panel_frame") is d and prior.get("room")==room and prior.get("read_at") and secs:
             secs = max(0, int(prior["read_at"]+secs-t0))
     seg = ocr_fix(prize_segment(txt))
+    _owner_mismatch = _panel_owner_mismatch(room, txt)
+    if _owner_mismatch and "等待开奖" not in txt:
+        alog(room, "身份保护",
+             f"落点与记账不一致: 点{room}卡面板却是【{_owner_mismatch}专属】,"
+             "不记跳过/冷却/队列, 按进错房重试")
+        return "wrong_room"
     prize = prize_of(seg)
     _clean = clean_prize_name(seg)
     if _clean and ("平板" in _clean or explicit_non_target_product(seg)):
