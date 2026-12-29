@@ -446,7 +446,15 @@ class ThreeLayerTracker:
                     hour) is None,
                 "unconfirmed": h["unconfirmed"],
                 "unconfirmed_reasons": h["unconfirmed_reasons"],
+                "confirmed_per_online_hour": (
+                    round(h["confirmed_device_rounds"] * 60.0 / om, 2)
+                    if isinstance((om := (online_minutes or {}).get(hour)), (int, float)) and om > 0
+                    else UNKNOWN),
                 "target_30_met": h["confirmed_device_rounds"] >= 30,
+                "target_30_met_online": (
+                    h["confirmed_device_rounds"] * 60.0 / om >= 30
+                    if isinstance((om := (online_minutes or {}).get(hour)), (int, float)) and om > 0
+                    else UNKNOWN),
             })
         return out
 
