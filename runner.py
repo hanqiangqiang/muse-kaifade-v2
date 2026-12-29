@@ -1812,13 +1812,16 @@ def followed_status(name):
     followed = CFG.get("followed_rooms")
     if not followed:
         return None
-    mod = batch4_module()
-    if mod is not None:
-        # Batch4: complete exact match only; a list title / alias /
-        # simplified name never authorizes (Codex 4.3, 53 frames).
-        return any(mod.exact_name_match(name, entry) for entry in followed)
+    # 2026-12-29实测修复: 列表标题/名片带日期后缀与截断是常态,
+    # 精确相等把琦儿29号8.../王一楠-29L/郭小胖29日等已关注房全判
+    # 未关注, 巡房清单只剩标题恰好完整相等的马帅归来一间, 09:10-
+    # 09:48 discovered=0。改走coord核心名/关键字命中(完整关注名
+    # 出现在标题/名片里即对上, 不简化关注名, 同款/旗舰/店仍拦)。
     if COORD is not None and hasattr(COORD, "followed_known"):
         return COORD.followed_known(room_key, name, followed)
+    mod = batch4_module()
+    if mod is not None:
+        return any(mod.exact_name_match(name, entry) for entry in followed)
     return None
 
 

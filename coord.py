@@ -519,11 +519,14 @@ def _exact_match(a, b):
 def core_match(candidate, target):
     """核心名变体匹配: 一方是另一方核心名+变体后缀(刘媛媛海参/贾乃亮早)即同房;
     同款/旗舰/店类仿冒后缀不匹配(国岳同款店)。关注/重点/双守/返房找房共用。
-    batch4开: 名称不简化, 改精确相等(+精确别名表), 变体后缀/截断不再算同房;
-    列表标题别名只用于找卡(runner list_alias), 不授权身份。"""
-    if _batch_enabled(4):
-        return _exact_match(candidate, target)
-    ck, tk = strict_room_key(candidate), strict_room_key(target)
+    2026-12-29实测修复: 列表标题/名片带日期后缀与截断是常态
+    (琦儿29号8.../王一楠-29L/马帅归来|29号9点), 精确相等把已关注
+    房全筛掉致巡房清单为空。恢复核心名命中: 完整关注名出现在
+    标题/名片里即命中(用户规矩: 博主名关键字命中关注名单即对上),
+    不简化关注名本身(小小101不被小小伞命中), 同款/旗舰/店仿冒后缀仍拦。"""
+    ck = strict_room_key(candidate)
+    # target/关注名本身不剥尾巴数字: 小小101剥成小小会被小小伞误命中
+    tk = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", _exact_name(target)).lower()
     if not ck or not tk:
         return False
     if ck == tk:
@@ -542,19 +545,20 @@ def followed_known(room_key, room, followed_rooms):
     """本账号是否已知关注该主播。followed_rooms为空=名单未知, fail-closed
     返回False不放行(Codex四轮: 空名单曾当不限制); 非空按严格键精确匹配
     (截断名: 读到的名字是关注全称的前缀且>=4字才放行)。
-    batch4开三态: 名单空/缺失=None资格未知(不当未关注, 调用方hold不继续,
-    也不当已关注放行); 非空名单精确命中=True, 精确不命中=False明确未关注
-    (含仿冒后缀/变体后缀/截断名, 不简化)。"""
-    if _batch_enabled(4):
-        if not followed_rooms:
-            return None
-        return any(_exact_match(room, name) for name in followed_rooms)
+    三态: 名单空/缺失=None资格未知(不当未关注, 调用方hold不继续,
+    也不当已关注放行); 非空名单核心名/关键字命中=True(见core_match
+    2026-12-29修复说明), 不命中=False。"""
     if not followed_rooms:
-        return False
+        return None
     rk = strict_room_key(room)
+    rn = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", _exact_name(room)).lower()
     for name in followed_rooms:
-        nk = strict_room_key(name)
-        if nk and (rk == nk or (len(rk) >= 4 and nk.startswith(rk))):
+        # 关注名本身不剥尾巴数字(小小101≠小小), 只去标点+精确别名归一
+        nk = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", _exact_name(name)).lower()
+        if nk and (rk == nk or rn == nk
+                   or (len(rn) > len(nk) and rn.startswith(nk)
+                       and _core_suffix_ok(rn[len(nk):]))
+                   or (len(rk) >= 4 and nk.startswith(rk))):
             return True
         # 核心名变体放行(2026-12-18): 关注核心名+任意变体后缀(刘媛媛海参/贾乃亮早/
         # 国岳17号数字)即放行; 同款/旗舰/店类仿冒后缀(国岳同款店)仍拦截
@@ -572,9 +576,8 @@ def same_room_strict(candidate, target):
     """列表实际候选与队列目标是否同房(Codex三轮): 点击前那一行严格匹配,
     国岳同款店排在国岳前也不能点。候选截断(候选是目标前缀>=4字)放行;
     核心名+变体后缀放行, 同款/旗舰/店仿冒不放行; 别名全称/截断按严格键归一后相等放行。
-    batch4开: 精确相等(+精确别名表)才算同房, 标题别名由runner存list_alias另行完整相等找卡。"""
-    if _batch_enabled(4):
-        return _exact_match(candidate, target)
+    2026-12-29修复: 与core_match同口径, 标题带日期后缀/截断仍认同房,
+    仿冒后缀不放行。"""
     if core_match(candidate, target):
         return True
     ck, tk = strict_room_key(candidate), strict_room_key(target)

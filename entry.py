@@ -222,11 +222,27 @@ def exact_name_match(a, b):
     return str(a).strip() == str(b).strip() and str(a).strip() != ""
 
 
+def _norm_name(s):
+    return re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", str(s or "")).lower()
+
+
+def keyword_name_match(a, b):
+    """完整名字关键字命中: 一方完整出现在另一方里(去标点后),
+    如名片'马帅归来|29号9点得'含关注名'马帅归来'、标题'琦儿29号8'
+    含'琦儿'。不简化名字本身: '小小101'不在'小小伞叶黄素专场'里,
+    不命中。仿冒后缀(同款/旗舰/店)由调用方先拦。2026-12-29实测:
+    精确相等把带日期后缀的已关注房全筛掉, 巡房清单为空。"""
+    na, nb = _norm_name(a), _norm_name(b)
+    if len(na) < 2 or len(nb) < 2:
+        return exact_name_match(a, b)
+    return na in nb or nb in na
+
+
 def title_matches_card(title, target, alias=None):
-    """4.2 列表标题别名只用于找卡片: 标题与博主名或已存别名完整相等才算。
-    日期前缀标题须作为别名存入才认 (如 alias='12月15日潮爸老刘');
-    '小小101' 不匹配标题 '小小伞叶黄素专场' (不简化、不子串)。"""
-    return exact_name_match(title, target) or exact_name_match(title, alias)
+    """列表标题找卡片: 标题含完整博主名或已存别名即算
+    (日期后缀/截断标题是常态); '小小101'不匹配'小小伞叶黄素专场'
+    (完整名字不在标题里)。"""
+    return keyword_name_match(title, target) or keyword_name_match(title, alias)
 
 
 @dataclass
@@ -269,7 +285,7 @@ def identity_decision(ctx, followed_status, phase="patrol",
         return dict(base, action="reread_name", use_old_identity=False,
                     in_live_room=bool(in_live_room))
     # 仿冒拦截在命中判断之前: 含关键字也拦 (实际名与目标完整相等除外)。
-    if not exact_name_match(actual, ctx.queue_target) and _IMPOSTOR_RE.search(actual):
+    if not keyword_name_match(actual, ctx.queue_target) and _IMPOSTOR_RE.search(actual):
         return dict(base, action="block_impostor", exit_room=True,
                     return_to_queue=False)
     f = followed(actual)
@@ -281,7 +297,7 @@ def identity_decision(ctx, followed_status, phase="patrol",
         # 资格未知不当已关注: 实际主播必须已关注才继续看福袋/参加。
         return dict(base, action="hold_followed_unknown", exit_room=False,
                     continue_to_bag=False)
-    if exact_name_match(actual, ctx.queue_target):
+    if keyword_name_match(actual, ctx.queue_target):
         return dict(base, action="continue_same", accounting_room=actual,
                     inherit_draw=True, inherit_claim=True)
     # 实际是另一位已关注主播 (完整命中关注名单)。
