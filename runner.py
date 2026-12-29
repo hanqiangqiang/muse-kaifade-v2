@@ -6473,9 +6473,13 @@ def verification_view(d, room):
         return "list"
     txt, _ = panel(d)
     frame = " ".join(texts(d))
-    bag = ("福袋奖品" in txt or "超级福袋" in txt) and any(
+    bag = (("福袋奖品" in txt or "超级福袋" in txt) and any(
         k in txt for k in ("福袋奖品", "抽取奖品", "福袋任务", "参与抽奖", "等待开奖",
                            "参与条件", "去发表评论", "人已参加", "任务已完成"))
+        # 2026-12-30陈伯00:17简化页: 价值9999元的苹果18Pro/1个福袋/
+        # 343854人已参与/倒计时01:12/已参与, 无福袋奖品字样被判直播界面连点
+        or ("已参与" in txt and "福袋" in txt and any(
+            k in txt for k in ("人已参与", "人已参加", "倒计时"))))
     member = ("参与条件" in txt
               and any(k in txt for k in ("发表评论", "发送评论", "粉丝团", "等待开奖"))
               and any(k in txt for k in ("会员红包", "人已参加", "已达成", "未达成")))
@@ -6638,6 +6642,9 @@ def join_confirmed(panel_txt, full_txt, line_texts, room=None):
     让加入粉丝团就加入; 确认须评论与粉丝团两项都完整"已达成"且无"未达成",
     只读到评论已达成、粉丝团行没读到, 不算确认(旧门已达成>=1会误确认)。"""
     trio = bool(room) and any(x in str(room) for x in ("陈泽", "陈伯", "旭旭宝宝"))
+    if trio and "已参与" in panel_txt and "未达成" not in panel_txt \
+            and not panel_pending_tasks(panel_txt, line_texts):
+        return True  # 平台简化页已参与即参加成功(陈伯2026-12-30 00:17实证)
     if trio:
         if "未达成" in panel_txt or panel_pending_tasks(panel_txt, line_texts):
             return False
