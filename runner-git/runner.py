@@ -5455,6 +5455,13 @@ def same_host(room, d):
     return host_state(room, d) == "same"
 
 def room_frame(room, d):
+    # 标题卡: 房内底部评论框在屏=已在直播间, 名牌区标题文字误判
+    # 不拦(2026-12-29潮爸老刘entered后room_blocked); 仿冒名牌仍拦。
+    if d and any(("说点" in l.get("text", "") or "福袋里有" in l.get("text", "")) and l.get("y", 0) > 200
+                 for l in d.get("lines", [])):
+        _np = _host_nameplate(d) or ""
+        if not (re.search(r"同款|旗舰|店$", _np) and room not in _np):
+            return d
     # 名片没读清先复读2次(2026-12-21: 一帧OCR漏读就拦死进房/核验);
     # 名片确属他人/列表/锁屏/登录立刻拦,不复读不放宽跨房保护。
     # batch4: 外层复读共用一个逻辑读预算 (总共2次请求, 502不放大,
@@ -7987,6 +7994,15 @@ def _entry_frame_state(room, d, *, foreground_checked=False):
         return "list"
     if is_drawer(d) or is_lock_screen(d) or is_login_page(d):
         return "wrong"
+    # 标题卡页面(2026-12-29郭小胖/潮爸老刘): 已在直播间(底部评论框
+    # '说点什么'在屏)却被名牌区标题文字误判wrong_room。从关注直播中
+    # 点入默认正确, 房内证据优先; 只有名牌明确同款/旗舰/店仿冒才wrong。
+    if any(("说点" in l.get("text", "") or "福袋里有" in l.get("text", "")) and l.get("y", 0) > 200
+           for l in d.get("lines", [])):
+        _np = _host_nameplate(d) or ""
+        if re.search(r"同款|旗舰|店$", _np) and room not in _np:
+            return "wrong"
+        return "entered"
     if page_stable(d):
         return "wrong" if host_state(room, d) == "other" else "entered"
     tx = " ".join(texts(d))
