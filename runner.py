@@ -5863,23 +5863,29 @@ def open_panel(room, hit, prefer_slot=None):
         alog(room, "点图标", f"{method}图标中心({cx},{cy})，页面{'打开' if ok else '未打开'}", t0,
              tap={"x": cx, "y": cy, "method": method}, ocr_ms=d.get("ocr_ms"), shot_ms=d.get("shot_ms"))
         _member_target = any(x in str(room) for x in ("陈泽", "旭旭宝宝")) and "会员红包" in txt
+        # 2026-12-29 21:39/21:45旭旭宝宝: 左槽会员红包卡只有"关注 领取/满120钻减90钻",
+        # 无评论/粉丝团任务按钮, 不是参加面板; 认它join必无按钮退出漏轮。
+        # 会员红包奖品仍是目标(is_target_prize认), 但入口是福袋槽的任务面板, 卡关掉换槽。
+        _member_card_only = _member_target and not any(
+            k in txt for k in ("去发表评论", "一键发表评论", "参与条件", "人已参加", "超级福袋"))
         wrong_panel = is_redpacket(room) and not _member_target and \
             not any(k in txt for k in ("去发表评论", "人已参加", "超级福袋", "参与条件")) and \
             (any(k in txt for k in ("需1钻", "随机开奖", "可抢红包", "送人气票")) or
              classify_panel(txt) == "discount" or
-             ("陈伯" in room and ("会员红包" in txt or "送你会员" in txt)))
+             ("陈伯" in room and ("会员红包" in txt or "送你会员" in txt))) or _member_card_only
         if wrong_panel or (ok and classify_panel(txt) == "discount"):
             # 面板晚渲染首读常只读到红包/满减片段(2026-12-29 21:01旭旭216福袋槽首读判红包页关掉,
             # 第2轮同槽才打开);关页前等2秒复读,读到福袋字样就认,不关真福袋页
             _patrol_sleep(2); _d3 = room_frame(room, ocr_safe()); _txt3, _ = panel(_d3)
-            if any(k in _txt3 for k in ("超级福袋", "去发表评论", "人已参加", "参与条件", "福袋奖品")) or \
-                    (any(x in str(room) for x in ("陈泽", "旭旭宝宝")) and "会员红包" in _txt3):
+            if any(k in _txt3 for k in ("超级福袋", "去发表评论", "人已参加", "参与条件", "福袋奖品")):
                 globals()["LAST_PANEL_SLOT"] = (cx, cy)
                 return _d3
             d, txt = _d3, _txt3; _last_d[0] = d
-            wrong_panel = is_redpacket(room) and not (any(x in str(room) for x in ("陈泽", "旭旭宝宝")) and "会员红包" in txt) and \
+            _member_card_only = any(x in str(room) for x in ("陈泽", "旭旭宝宝")) and "会员红包" in txt and not any(
+                k in txt for k in ("去发表评论", "一键发表评论", "参与条件", "人已参加", "超级福袋"))
+            wrong_panel = _member_card_only or (is_redpacket(room) and not (any(x in str(room) for x in ("陈泽", "旭旭宝宝")) and "会员红包" in txt) and \
                 not any(k in txt for k in ("去发表评论", "人已参加", "超级福袋", "参与条件")) and \
-                (any(k in txt for k in ("需1钻", "随机开奖", "可抢红包", "送人气票")) or classify_panel(txt) == "discount")
+                (any(k in txt for k in ("需1钻", "随机开奖", "可抢红包", "送人气票")) or classify_panel(txt) == "discount"))
         if wrong_panel:
             # 陈伯三个图标只有一个是福袋, 其余是会员满减券/人气红包页;
             # 误开就关掉换下一个, 不把红包页当福袋页, 也不让下一次点按被关页消耗
@@ -6850,6 +6856,7 @@ def _join_panel_inner(room, d, secs, prize):
                 stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
                                          "join_remaining": None, "result": res, "confirmed": False})
                 return False
+            diag_shot(room, "join-no-button")
             alog(room, "参加", "面板无参加按钮，状态不明"); return False
         txt, _ = panel(d)
         chosen_kind = join_button_kind(chosen)
