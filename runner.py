@@ -2428,7 +2428,7 @@ def _ledger_store_transition(mod, room, draw_epoch, outcome,
         _store_unlock(lock)
 
 
-def _bag_tap_gate(room, draw_epoch=None):
+def _bag_tap_gate(room, draw_epoch=None, phase=None):
     """Batch3: reserve one bag-icon tap in the persistent
     account+round counter (max 6 total across first open, slot
     change, task refill and verify reopen).  Switch off: always
@@ -2446,7 +2446,7 @@ def _bag_tap_gate(room, draw_epoch=None):
             return False
         store, rec, ok = mod.bag_tap_reserve(
             store, _payment_account(), canon_room(room),
-            draw_epoch=draw_epoch, now=time.time())
+            draw_epoch=draw_epoch, now=time.time(), phase=phase)
         if not _atomic_json(path, store):
             return False
         if not ok:
@@ -3171,6 +3171,11 @@ def _panel_owner_mismatch(room, txt):
     was booked under 潮爸老刘). Return owner name or None."""
     for m in re.finditer(r"【([^】]{1,16}?)专属】", txt or ""):
         owner = m.group(1).strip()
+        # 2026-12-29: 【琦儿专属】 in 琦儿29号8... is same host (date
+        # suffix title), not wrong_room; owner substring of room title
+        # (or vice versa) = same, impostor shop titles still mismatch.
+        if owner and (owner in str(room) or str(room) in owner) and not re.search(r"同款|旗舰|店$", str(room)):
+            continue
         if owner and canon_room(owner) != canon_room(room) and is_followed(owner):
             return owner
     return None
@@ -4100,6 +4105,11 @@ def classify_panel(txt, seg="", room=None):
     if discount and not has_bag and not _member_target:  # 陈泽/旭旭会员红包=iPhone必须参加,满减字样不判折扣页(2026-12-29 21:08实测漏)
         return "discount"
     if is_target_prize(sg, room, t):
+        return "target"
+    # 2026-12-29潮爸老刘21:11: 福袋里有MacBookNeo but prize segment
+    # was coupon text, classified uncertain -> cooldown past draw,
+    # never queued. Target model anywhere in bag panel = target.
+    if has_bag and re.search(r"MacBook|iPhone|iPad|平板|红米|Redmi", t, re.I) and not explicit_non_target_product(sg):
         return "target"
     if "福袋奖品" in t and sg.strip():
         # 奖品段明确读到且无目标型号: 明确非目标(配件/洗衣液等)
@@ -6517,15 +6527,15 @@ def reopen_panel_verify(room, d):
     for _open_try in range(3):
         _gate = globals().get("_bag_tap_gate")
         if _gate is not None and not _gate(room, expected and
-                                           time.time() + expected):
-            alog(room, "确认", "点福袋合计6次已满, 核验重开拒绝第7下, "
+                                           time.time() + expected, phase="verify"):
+            alog(room, "确认", "核验独立预算3次已满, 核验重开拒绝, "
                  "未确认守房不重参加不重付", t0)
             _verify_fail_record(room, "bag_tap_limit_6")
             return None
         # 2026-12-29 xiaoxiao101: slot is icon left-bottom edge, taps swallowed 4x;
         # retry at icon center offset, 3rd try 120ms press. Gate still caps total 6.
-        _dx,_dy=((0,0),(35,-30),(15,-45))[_open_try]
-        if _open_try==2:
+        _dx,_dy=((6,-35),(15,-45),(35,-30))[_open_try]  # center first: slot(129,265)=icon bottom edge, center~(135,230)
+        if _open_try>=1:
             _action_req("/swipe", {"x1": int(slot[0]+_dx), "y1": int(slot[1]+_dy), "x2": int(slot[0]+_dx), "y2": int(slot[1]+_dy), "ms": 120})
         else:
             tap(slot[0]+_dx, slot[1]+_dy)  # 只重开原槽位, 不巡其他卡片
