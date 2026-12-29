@@ -506,6 +506,15 @@ def strict_room_key(name):
         if k.startswith(prefix) and re.fullmatch(r"[0-9号月日来]*", k[len(prefix):]):
             return canon
     return k
+def _partial_name_match(frag, full):
+    """读到关注名一部分也算对上(2026-12-29用户定: 郭小胖读到郭小
+    或小胖都可以)。防误认: 片段至少2字、且至少占关注名一半
+    (郭小胖3字读到2字算; 小小101共5字读到小小2字不算, 防小小伞
+    误认); 单个字永不算。frag/full 均为已归一字符串。"""
+    return (len(frag) >= 2 and len(frag) * 2 >= len(full)
+            and frag in full)
+
+
 def _core_suffix_ok(suffix):
     return bool(suffix) and "同款" not in suffix and "旗舰" not in suffix and not suffix.endswith("店")
 def _exact_name(name):
@@ -535,6 +544,8 @@ def core_match(candidate, target):
         return _core_suffix_ok(ck[len(tk):])
     if len(ck) >= 2 and tk.startswith(ck):
         return _core_suffix_ok(tk[len(ck):])
+    if _partial_name_match(ck, tk):
+        return True
     for full, canon in _FOLLOW_ALIAS.items():
         for a, b in ((ck, tk), (tk, ck)):
             if canon == a and len(full) >= 2 and b.startswith(full) and _core_suffix_ok(b[len(full):]):
@@ -558,7 +569,8 @@ def followed_known(room_key, room, followed_rooms):
         if nk and (rk == nk or rn == nk
                    or (len(rn) > len(nk) and rn.startswith(nk)
                        and _core_suffix_ok(rn[len(nk):]))
-                   or (len(rk) >= 4 and nk.startswith(rk))):
+                   or _partial_name_match(rk, nk)
+                   or _partial_name_match(rn, nk)):
             return True
         # 核心名变体放行(2026-12-18): 关注核心名+任意变体后缀(刘媛媛海参/贾乃亮早/
         # 国岳17号数字)即放行; 同款/旗舰/店类仿冒后缀(国岳同款店)仍拦截

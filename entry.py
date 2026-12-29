@@ -223,7 +223,13 @@ def exact_name_match(a, b):
 
 
 def _norm_name(s):
-    return re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", str(s or "")).lower()
+    n = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", str(s or "")).lower()
+    # 日期尾巴不算名字一部分: 郭小29日->郭小, 琦儿29号8->琦儿;
+    # 名字本身尾巴数字不剥(小小101保持完整, 靠一半门槛防误认)。
+    n = re.sub(r"\d{1,2}月\d{1,2}日.*$", "", n)
+    n = re.sub(r"\d{1,2}日.*$", "", n)
+    n = re.sub(r"\d{1,2}号.*$", "", n)
+    return n
 
 
 def keyword_name_match(a, b):
@@ -235,7 +241,12 @@ def keyword_name_match(a, b):
     na, nb = _norm_name(a), _norm_name(b)
     if len(na) < 2 or len(nb) < 2:
         return exact_name_match(a, b)
-    return na in nb or nb in na
+    if na in nb or nb in na:
+        # 完整名字出现即命中; 但短方只是长方一小截时须过一半门槛:
+        # 郭小/小胖(2/3)算, 小小对小小101(2/5)不算(防小小伞误认)。
+        short, long_ = (na, nb) if len(na) <= len(nb) else (nb, na)
+        return len(short) * 2 >= len(long_) or short == long_
+    return False
 
 
 def title_matches_card(title, target, alias=None):
