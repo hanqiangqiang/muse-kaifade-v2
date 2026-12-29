@@ -6511,6 +6511,17 @@ def reopen_panel_verify(room, d):
         if _pj.get("draw_epoch"):
             expected = _pj["draw_epoch"] - time.time()
     _entry = verification_view(d, room)
+    # 入口unknown多是键盘/面板动画没落稳(陈伯00:29键盘盖住图标判unknown
+    # 直接不重开): 先等一等复读两次, 还认不出才放弃, 不追加点按。
+    for _wait in (2.0, 2.5):
+        if _entry not in ("unknown", "unreadable"):
+            break
+        time.sleep(_wait)
+        _d = ocr_safe()
+        if _d is None:
+            break
+        d = room_frame_after_comment_tap(room, _d)
+        _entry = verification_view(d, room)
     if not slot or _entry not in ("target_panel", "room_visible"):
         alog(room, "确认", f"核验未重开：入口未证实目标面板/直播界面 view={_entry}或缺原槽位，状态不明守房不记成功", t0)
         _verify_fail_record(room, f"entry_view={_entry}")
@@ -7121,8 +7132,13 @@ def _join_panel_inner(room, d, secs, prize):
             _event("record_feedback", _rid, room, feedback=_feedback)
         snd = [l for l in d.get("lines", []) if l["text"].strip() == "发送"]
         if snd and btn_kind(btn[0]["text"]) == "comment":
-            tap(snd[0]["x"], snd[0]["y"]); time.sleep(3); d = room_frame_after_comment_tap(room, ocr_safe()); txt2, _ = panel(d)
-            alog(room, "参加", f"去发表评论后点发送({snd[0]['x']},{snd[0]['y']})")
+            # 屏上两个发送: 评论框红按钮(y~794)与键盘绿按钮(y~1319),
+            # OCR顺序不定, snd[0]点到键盘那个时评论没发出去键盘不收
+            # (陈伯2026-12-30 00:29截图实证, 核验entry unknown)。
+            # 只点最上面那个评论框发送。
+            _snd = min(snd, key=lambda l: l["y"])
+            tap(_snd["x"], _snd["y"]); time.sleep(3); d = room_frame_after_comment_tap(room, ocr_safe()); txt2, _ = panel(d)
+            alog(room, "参加", f"去发表评论后点发送({_snd['x']},{_snd['y']})")
         if _b3 is not None:
             # batch3开(3-4/3-5): 抖币/钻石/一键支付三处合并一次
             # decide_payment; 账本reserve->落盘->点对应按钮->
