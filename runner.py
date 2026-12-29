@@ -2478,6 +2478,38 @@ def _bag_tap_bind(room, draw_epoch):
         _store_unlock(lock)
 
 
+def _bag_tap_refund(room):
+    mod = batch3_module()
+    if mod is None or not hasattr(mod, "bag_tap_refund"):
+        return
+    path = _store_path("bag_tap_counter.json")
+    lock = _store_lock(path)
+    if lock is None:
+        return
+    try:
+        store, ok = _store_load(path)
+        if ok:
+            _atomic_json(path, mod.bag_tap_refund(store, _payment_account(), canon_room(room)))
+    finally:
+        _store_unlock(lock)
+
+
+def _bag_tap_new_attempt(room, draw_epoch=None):
+    mod = batch3_module()
+    if mod is None or not hasattr(mod, "bag_tap_new_attempt"):
+        return
+    path = _store_path("bag_tap_counter.json")
+    lock = _store_lock(path)
+    if lock is None:
+        return
+    try:
+        store, ok = _store_load(path)
+        if ok:
+            _atomic_json(path, mod.bag_tap_new_attempt(store, _payment_account(), canon_room(room), draw_epoch=draw_epoch, now=time.time()))
+    finally:
+        _store_unlock(lock)
+
+
 def _foreground_lines(d):
     """Foreground transaction area lines for decide_payment."""
     mod = batch3_module()
@@ -5746,6 +5778,7 @@ def open_panel(room, hit, prefer_slot=None):
     # 打开->返回; 误开券->关券后复核图标位置并换边, 不重复同坐标/同侧;
     # 未打开->换边一次。最多3次, 两边都试过就停, 不原地循环误开券。
     hits = hit if isinstance(hit, list) else [hit]
+    _bag_tap_new_attempt(room)  # 重返/新尝试给新预算,不被上次点满6次拦
     if is_redpacket(room):
         # 三人房福袋约10分钟一轮, 红包/会员图标倒计时不到1分钟;
         # 先点倒计时最长的图标(2026-12-14 23:05陈伯: 福袋09:52, 红包00:29/00:48)
@@ -5826,7 +5859,7 @@ def open_panel(room, hit, prefer_slot=None):
             return None
         if popup_kind(alltxt):
             kind = popup_kind(alltxt)
-            COUPON_SLOTS.add(round(cx / 40))
+            COUPON_SLOTS.add(round(cx / 40)); _taps[0] = max(0, _taps[0]-1); _bag_tap_refund(room)
             alog(room, "点图标", f"{method}({cx},{cy})误开{kind}弹窗，按X关闭不领取，关后换边", t0,
                  tap={"x": cx, "y": cy, "method": method})
             d2 = room_frame(room, close_popup(room, d, context="open_panel"))  # 房内不用返回键, 会退房; 返回关后复读屏
@@ -5848,7 +5881,7 @@ def open_panel(room, hit, prefer_slot=None):
             _patrol_sleep(3); d = room_frame(room, ocr_safe()); _last_d[0] = d; txt, _ = panel(d)
             if popup_kind(" ".join(texts(d))):
                 kind = popup_kind(" ".join(texts(d)))
-                COUPON_SLOTS.add(round(cx / 40))
+                COUPON_SLOTS.add(round(cx / 40)); _taps[0] = max(0, _taps[0]-1); _bag_tap_refund(room)
                 alog(room, "点图标", f"{method}({cx},{cy})复读误开{kind}弹窗，按X关闭不领取，关后换边", t0,
                      tap={"x": cx, "y": cy, "method": method})
                 d2 = room_frame(room, close_popup(room, d, context="open_panel"))
@@ -5891,7 +5924,7 @@ def open_panel(room, hit, prefer_slot=None):
             # 误开就关掉换下一个, 不把红包页当福袋页, 也不让下一次点按被关页消耗
             # (2026-12-14 23:05: 先点红包页未认出, 点福袋图标那一下只关了红包页)。
             # 陈泽/旭旭会员红包含iPhone, 会员页不在此关; 人气红包页三人房都关。
-            _bad_slots.add(cx); COUPON_SLOTS.add(round(cx / 40))
+            _bad_slots.add(cx); COUPON_SLOTS.add(round(cx / 40)); _taps[0] = max(0, _taps[0]-1); _bag_tap_refund(room)
             alog(room, "点图标", f"({cx},{cy})打开的是红包页不是福袋页，关掉换下一个图标", t0)
             # 实测点上方空白关不掉, 返回键关页不退房(2026-12-14 22:58)
             if _is_guarding(): return None
@@ -5918,7 +5951,7 @@ def open_panel(room, hit, prefer_slot=None):
         if ok and classify_panel(txt) == "discount" and cands:
             # 满减/折扣页不是福袋页(2026-12-29旭旭宝宝19:16点左槽开满减页整房跳过,
             # 07:26/07:19图标没试): 关掉换下一个槽位, 不整房放弃
-            _bad_slots.add(cx); COUPON_SLOTS.add(round(cx / 40))
+            _bad_slots.add(cx); COUPON_SLOTS.add(round(cx / 40)); _taps[0] = max(0, _taps[0]-1); _bag_tap_refund(room)
             alog(room, "点图标", f"({cx},{cy})打开的是满减页, 关掉换下一个图标", t0)
             if _is_guarding(): return d
             key(4); _patrol_sleep(3); d2 = ocr_safe(); room_frame(room, d2)

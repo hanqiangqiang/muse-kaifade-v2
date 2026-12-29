@@ -687,3 +687,25 @@ def decide_post_join_action(confirmed, readable=True, draw_epoch=None,
             "reason": "unconfirmed_or_unreadable_guard_no_repeat"
             if readable else
             "unreadable_record_unconfirmed_guard_no_repeat"}
+
+def bag_tap_refund(store, account, room):
+    """Wrong page (redpacket/discount/popup) does not burn bag budget."""
+    store = copy.deepcopy(store or {})
+    key = bag_tap_key(account, room)
+    rec = store.get(key)
+    if rec:
+        rec["count"] = max(0, int(rec.get("count", 0)) - 1)
+        store[key] = rec
+    return store
+
+def bag_tap_new_attempt(store, account, room, draw_epoch=None, now=None):
+    """Re-entry / new open_panel attempt gets a fresh 6-tap budget."""
+    store = copy.deepcopy(store or {})
+    key = bag_tap_key(account, room)
+    rec = store.get(key) or {"room": room, "account": account}
+    rec["count"] = 0
+    if draw_epoch:
+        rec["draw_epoch"] = draw_epoch
+    rec["updated_at"] = now
+    store[key] = rec
+    return store
