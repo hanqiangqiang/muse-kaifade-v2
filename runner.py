@@ -7719,7 +7719,17 @@ def handle_panel(room, d, _retry=0, expected=None):
                  f"面板与原队列开奖差{_sdec['diff_s']:.0f}秒 "
                  f"action={_sdec['action']} reason={_sdec.get('reason')}")
             if _sdec["action"] == "treat_as_new_round_reevaluate":
-                return "retry_queue"  # 明确换轮保留原队列条目
+                # 2026-12-30陈伯01:18: 队列记平板01:18:21, 面板是苹果
+                # 18Pro差1秒判换轮退房重进, 连退两次漏轮。用户早定
+                # 同主播同奖品差几十秒同一轮以页面为准; 就算奖品读
+                # 的不一样, 同主播且页面明摆目标奖品, 也原地按页面
+                # 倒计时重新判定参加/入队, 不退房。不继承认领/资格,
+                # 下方清claim/expected后走正常参加流程。异主播仍退。
+                if canon_room(expected["room"]) != canon_room(room) or _kind != "target":
+                    return "retry_queue"  # 明确换轮保留原队列条目
+                alog(room, "返房",
+                     f"同主播页面目标奖品{prize}剩余{secs}秒, 不退房, "
+                     "原地按页面倒计时参加")
             if _sdec["action"] != "join_by_page_countdown":
                 # 模糊不继承资格: 清认领/expected按新轮重新判定参加
                 _ctx0 = _ROUND.get() or {}
