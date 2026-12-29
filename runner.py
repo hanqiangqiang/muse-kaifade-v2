@@ -8567,6 +8567,10 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
         # 列表页面能读清、只是房名对不上/没进房, 不是读不到:
         # 单独结果清零连续计数, 返房重试逻辑与ui_unresolved相同。
         return "ui_unresolved_list"
+    if not hit and d is None:
+        # 等图标全程读屏失败(502/超时)没有帧,不是身份不明
+        # (2026-12-30 01:18新版首巡同型room_blocked漏点)。
+        return "ui_unresolved"
     if not hit and not same_host(room, d):
         return "room_blocked"
     if not hit and wm.get("reason") == "patrol_deadline":
