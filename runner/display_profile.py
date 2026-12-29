@@ -527,17 +527,28 @@ class GateGuard:
             thread.join(timeout=0.2)
 
 
-    def _wait_ready(self):
+    def _remaining(self, deadline, cap=None):
+        if deadline is None:
+            return cap
+        left = deadline - self._time.time()
+        if left <= 0:
+            raise TimeoutError("gate_deadline")
+        return min(left, cap) if cap is not None else left
+
+    def _wait_ready(self, deadline=None):
         while not self._check():
             with self._condition:
-                self._condition.wait(timeout=0.1)
+                self._condition.wait(timeout=self._remaining(deadline, 0.1))
+        self._remaining(deadline)
 
     class _Action:
-        def __init__(self, guard): self.guard, self.held = guard, False
+        def __init__(self, guard, deadline): self.guard, self.held, self.deadline = guard, False, deadline
         def __enter__(self):
             while True:
-                self.guard._wait_ready()
-                self.guard._action_lock.acquire()
+                self.guard._wait_ready(self.deadline)
+                left = self.guard._remaining(self.deadline)
+                if not self.guard._action_lock.acquire(timeout=-1 if left is None else left):
+                    raise TimeoutError("action_lock_deadline")
                 try:
                     if self.guard._check():
                         self.held = True
@@ -550,20 +561,20 @@ class GateGuard:
             if self.held: self.held = False; self.guard._action_lock.release()
             return False
 
-    def action(self):
-        return self._Action(self)
+    def action(self, deadline=None):
+        return self._Action(self, deadline)
 
     def checkpoint(self):
         self._wait_ready()
 
-    def wait(self, seconds):
+    def wait(self, seconds, deadline=None):
         end = self._time.monotonic() + max(0.0, float(seconds))
         while True:
-            self._wait_ready()
+            self._wait_ready(deadline)
             remaining = end - self._time.monotonic()
             if remaining <= 0: return
             with self._condition:
-                self._condition.wait(timeout=min(0.1, remaining))
+                self._condition.wait(timeout=self._remaining(deadline, min(0.1, remaining)))
     def _check(self):
         with self._lock:
             if self._stopped: raise GateRevoked("门禁看守器已停止")
@@ -576,9 +587,9 @@ class GateGuard:
                 raise GateUnknownTimeout("门禁未知超过30秒: %s" % self._reason)
             return False
 
-    def call_readonly(self, func, *args, **kwargs):
+    def call_readonly(self, func, *args, deadline=None, **kwargs):
         import threading
-        self._wait_ready()
+        self._wait_ready(deadline)
         done = threading.Event()
         result = []
         def worker():
@@ -590,9 +601,9 @@ class GateGuard:
                 done.set()
         thread = threading.Thread(target=worker, name="fudai-readonly-http", daemon=True)
         thread.start()
-        while not done.wait(0.1):
-            self.checkpoint()
-        self.checkpoint()
+        while not done.wait(self._remaining(deadline, 0.1)):
+            self._wait_ready(deadline)
+        self._wait_ready(deadline)
         ok, value = result[0]
         if not ok:
             raise value

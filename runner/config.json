@@ -93,5 +93,13 @@
    1150
   ]
  },
- "browse_task": ""
+ "browse_task": "",
+ "batch1_shadow_enabled": true,
+ "batch1_events_enabled": true,
+ "batch2_enabled": true,
+ "batch3_enabled": true,
+ "batch4_enabled": true,
+ "batch5_enabled": true,
+ "batch6_enabled": true,
+ "batch7_enabled": true
 }
