@@ -1,4 +1,4 @@
-# FudaiBootRecovery 2026-12-18
+﻿# FudaiBootRecovery 2026-12-18
 # Purpose: after Windows reboot, recover drawing stack WITHOUT waiting for user logon.
 # Root cause 2026-12-18 05:21 reboot: bridge/runner/watchdog tasks were LogonTrigger+Interactive
 # only, so nothing started until logon 08:12 (Huawei stopped ~2h56m). Tailscale daemon itself
@@ -108,6 +108,7 @@ function Ensure-Task($name) {
   Log "task $name state=$($t.State)"
   if ($t.State -eq 'Running') { return $true }
   if ($DryRun) { return $false }
+  if (-not (Test-StartAllowed $name)) { Log "blocked $name"; return $false }
   try { Start-ScheduledTask -TaskName $name; Log "task $name start requested" }
   catch { Log "task $name start FAILED: $($_.Exception.Message)"; return $false }
   Start-Sleep -Seconds 3
@@ -117,22 +118,31 @@ function Ensure-Task($name) {
 }
 
 Log "=== boot_recovery start user=$(whoami) session=$((Get-Process -Id $PID).SessionId) dryrun=$DryRun ==="
+function Test-StartAllowed([string]$TaskName) {
+  $root = if ($TaskName -like '*Xiaomi*') { 'C:\fudai-xiaomi' } else { 'C:\fudai' }
+  $gate = Join-Path $root 'runner\startup_gate.py'
+  if (-not (Test-Path -LiteralPath $gate)) { return $false }
+  try {
+    & python -B $gate
+    return ($LASTEXITCODE -eq 0)
+  } catch { return $false }
+}
 $results = @{}
 $results['tailscale'] = Ensure-ServiceAuto 'Tailscale'
 $results['gameviewer'] = Ensure-ServiceAuto 'GameViewerService'
 $adb = Resolve-Adb
 Log "adb=$adb"
-$results['adb_huawei'] = Adb-Connect $adb '192.168.31.219:5555'
-$results['adb_xiaomi'] = Adb-Connect $adb '192.168.31.200:5555'
-Clear-StaleRunnerLock 'C:\fudai\state\runner.lock' 'huawei'
-Clear-StaleRunnerLock 'C:\fudai-xiaomi\state\runner.lock' 'xiaomi'
-Clear-StaleDeviceLock 'C:\fudai\state\device_lock.json' 'huawei'
-Clear-StaleDeviceLock 'C:\fudai-xiaomi\state\device_lock.json' 'xiaomi'
+if (Test-StartAllowed 'FudaiRunner') { $results['adb_huawei'] = Adb-Connect $adb '192.168.31.219:5555' }
+if (Test-StartAllowed 'FudaiXiaomiRunner') { $results['adb_xiaomi'] = Adb-Connect $adb '192.168.31.200:5555' }
+if (Test-StartAllowed 'FudaiRunner') { Clear-StaleRunnerLock 'C:\fudai\state\runner.lock' 'huawei' }
+if (Test-StartAllowed 'FudaiXiaomiRunner') { Clear-StaleRunnerLock 'C:\fudai-xiaomi\state\runner.lock' 'xiaomi' }
+if (Test-StartAllowed 'FudaiRunner') { Clear-StaleDeviceLock 'C:\fudai\state\device_lock.json' 'huawei' }
+if (Test-StartAllowed 'FudaiXiaomiRunner') { Clear-StaleDeviceLock 'C:\fudai-xiaomi\state\device_lock.json' 'xiaomi' }
 foreach ($pair in @(@(8765,'FudaiBridge'), @(8766,'FudaiXiaomiBridge'))) {
   $port = $pair[0]; $task = $pair[1]
   $alive = Test-Bridge $port
   Log "bridge port=$port alive=$alive"
-  if (-not $alive) { [void](Ensure-Task $task) }
+if (Test-StartAllowed $task) {   if (-not $alive) { [void](Ensure-Task $task) } }
   if (-not $DryRun) {
     for ($i=0; $i -lt 12 -and -not (Test-Bridge $port); $i++) { Start-Sleep -Seconds 5 }
   }
@@ -140,7 +150,7 @@ foreach ($pair in @(@(8765,'FudaiBridge'), @(8766,'FudaiXiaomiBridge'))) {
   Log "bridge port=$port final alive=$($results["bridge_$port"])"
 }
 foreach ($task in 'FudaiWatchdog','FudaiXiaomiWatchdog') {
-  $results[$task] = Ensure-Task $task
+if (Test-StartAllowed $task) {   $results[$task] = Ensure-Task $task }
 }
 # Runner task State can be Ready while runner process is alive (launcher exited after
 # seeing live lock, observed 2026-12-18 16:50 xiaomi). Check live lock pid first so we
@@ -153,7 +163,7 @@ foreach ($pair in @(@('FudaiRunner','C:\fudai\state\runner.lock'), @('FudaiXiaom
     $live = [bool]($cmd -and $cmd -match 'runner\.py')
     Log "task $task live-runner-check pid=$pidVal live=$live"
   }
-  if ($live) { $results[$task] = $true } else { $results[$task] = Ensure-Task $task }
+if (Test-StartAllowed $task) {   if ($live) { $results[$task] = $true } else { $results[$task] = Ensure-Task $task } }
 }
 $summary = ($results.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' '
 Log "=== boot_recovery done $summary ==="

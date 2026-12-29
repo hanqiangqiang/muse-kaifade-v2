@@ -27,6 +27,13 @@ Config via environment: BRIDGE_TOKEN (required), BRIDGE_PORT (8765),
 ADB_SERIAL (192.168.31.219:5555), BRIDGE_BIND (127.0.0.1),
 BRIDGE_LOG (bridge.jsonl next to this file),
 BRIDGE_TIMEOUT_PROBE/_ACTION/_SHOT/_SHELL (seconds).
+Batch1 step frames: STEPFRAME_ENABLED (default off), STEPFRAME_DIR,
+STEPFRAME_MAX_QUEUE_ITEMS/_MAX_FRAME_BYTES/_MAX_QUEUE_BYTES,
+STEPFRAME_CAP_BYTES (default 15GB), STEPFRAME_MAX_AGE_DAYS (default 14),
+STEPFRAME_JPEG_QUALITY (default 75), STEPFRAME_LOG. When enabled, /ocr
+responses add request_id/frame_id/frame_path/frame_captured_at/
+frame_save_state/frame_kind/frame_region; when disabled the response
+is unchanged from pre-batch1.
 """
 import io
 import re
@@ -47,6 +54,33 @@ LOG_PATH = os.environ.get(
     "BRIDGE_LOG",
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "bridge.jsonl"),
 )
+
+# --- batch1 step frames (spec 1.1): async JPG evidence per /ocr frame.
+# Disabled by default (STEPFRAME_ENABLED=1 enables, per device); when
+# disabled or stepframe.py is absent the bridge behaves exactly as
+# before batch1. The saver thread never holds the device/OCR locks.
+BRIDGE_DEVICE = "huawei"
+_PROCESS_STARTED_AT = time.time()
+try:
+    import sys as _sys
+    for _p in (os.path.dirname(os.path.abspath(__file__)),
+               os.path.dirname(os.path.dirname(os.path.abspath(__file__)))):
+        if _p not in _sys.path:
+            _sys.path.insert(0, _p)
+    import stepframe as _stepframe
+    STEPFRAMES = _stepframe.StepFrameStore.from_env(
+        os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                     "stepframes"))
+    if STEPFRAMES.enabled and STEPFRAMES.device not in (None, BRIDGE_DEVICE):
+        raise ValueError("stepframe device mismatch")
+    if STEPFRAMES is not None and not STEPFRAMES.device:
+        STEPFRAMES.device = BRIDGE_DEVICE
+except Exception as _sf_exc:  # missing module must not break the bridge
+    if os.environ.get("STEPFRAME_ENABLED","").strip().lower() in ("1","yes","true","on"):
+        raise RuntimeError("enabled stepframe unavailable") from _sf_exc
+    _stepframe = None
+    STEPFRAMES = None
+    print("stepframe disabled (import/init failed):", _sf_exc)
 
 SCREEN_W, SCREEN_H = 720, 1600
 
@@ -84,7 +118,7 @@ class AdbTimeout(AdbError):
     pass
 
 
-def log_event(endpoint, ms, status, error=None):
+def log_event(endpoint, ms, status, error=None, extra=None):
     rec = {
         "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
         "endpoint": endpoint,
@@ -93,12 +127,30 @@ def log_event(endpoint, ms, status, error=None):
     }
     if error:
         rec["error"] = str(error)[:300]
+    if extra:  # batch1: request_id/frame_id/save_state correlation
+        rec.update({k: v for k, v in extra.items() if v is not None})
     try:
         with _log_lock:
             with open(LOG_PATH, "a", encoding="utf-8") as f:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except OSError:
         pass  # logging must never break the bridge
+
+
+def process_status():
+    """Batch0: actual bridge file path/sha256, start time, switches."""
+    import hashlib
+    path = os.path.abspath(__file__)
+    try:
+        code = open(path, "rb").read()
+        sha = hashlib.sha256(code).hexdigest()
+    except Exception:
+        sha = None
+    return {"process": "bridge-" + BRIDGE_DEVICE, "path": path,
+            "sha256": sha, "started_at_epoch": _PROCESS_STARTED_AT,
+            "stepframe_enabled": bool(STEPFRAMES is not None
+                                      and STEPFRAMES.enabled),
+            "device": BRIDGE_DEVICE}
 
 
 _ocr = None
@@ -317,6 +369,7 @@ class Handler(BaseHTTPRequestHandler):
         t0 = time.time()
         endpoint = urlparse(self.path).path
         status, error = 500, None
+        self._b1_fields = {}  # batch1 frame correlation, set by /ocr
         try:
             if not self._auth():
                 status = self._json({"error": "unauthorized"}, 401)
@@ -324,18 +377,21 @@ class Handler(BaseHTTPRequestHandler):
             status = fn()
         except BadRequest as e:
             error = str(e)
-            status = self._json({"error": error}, 400)
+            status = self._json({"error": error, **self._b1_fields}, 400)
         except AdbTimeout as e:
             error = str(e)
-            status = self._json({"error": error, "timeout": True}, 504)
+            status = self._json(
+                {"error": error, "timeout": True, **self._b1_fields}, 504)
         except AdbError as e:
             error = str(e)
-            status = self._json({"error": error, "rc": e.rc}, 502)
+            status = self._json(
+                {"error": error, "rc": e.rc, **self._b1_fields}, 502)
         except Exception as e:  # noqa: BLE001
             error = str(e)
-            status = self._json({"error": error}, 500)
+            status = self._json({"error": error, **self._b1_fields}, 500)
         finally:
-            log_event(endpoint, (time.time() - t0) * 1000, status, error)
+            log_event(endpoint, (time.time() - t0) * 1000, status, error,
+                      extra=self._b1_fields)
 
     def do_GET(self):
         def fn():
@@ -346,7 +402,11 @@ class Handler(BaseHTTPRequestHandler):
                     ok = r.stdout.strip() == b"ok"
                 except AdbError:
                     ok = False
-                return self._json({"ok": ok, "device": SERIAL})
+                body = {"ok": ok, "device": SERIAL}
+                if STEPFRAMES is not None and STEPFRAMES.enabled:
+                    body["stepframe"] = STEPFRAMES.stats()
+                    body["process"] = process_status()
+                return self._json(body)
             if path == "/shot":
                 png = screenshot_png()
                 self.send_response(200)
@@ -357,29 +417,75 @@ class Handler(BaseHTTPRequestHandler):
                 return 200
             if path == "/ocr":
                 region, scale = parse_ocr_params(urlparse(self.path).query)
+                # batch1: request_id is shared bridge<->runner (runner
+                # sends X-Request-Id; bridge mints one otherwise)
+                sf = STEPFRAMES if (STEPFRAMES is not None
+                                    and STEPFRAMES.enabled) else None
+                request_id = None
+                if sf is not None:
+                    request_id = (self.headers.get("X-Request-Id")
+                                  or sf.new_request_id())
                 t0 = time.time()
-                png = screenshot_png()
-                t1 = time.time()
+                try:
+                    png = screenshot_png()
+                except Exception as e:
+                    if sf is not None:
+                        rec = sf.capture_failed(request_id, e,
+                                                captured_at=t0)
+                        self._b1_fields = _stepframe.public_fields(rec)
+                    raise
+                captured_at = time.time()  # whole frame exists from here
+                t1 = captured_at
+                # Codex batch1.1: at whole-frame acquisition, allocate
+                # request_id/captured_at and hand the ORIGINAL frame to
+                # the async queue BEFORE any crop/scale/OCR conversion,
+                # so a conversion failure still keeps the original.
+                # Region requests are marked region (region metadata on
+                # the whole-frame evidence), dual devices separate dirs.
+                frame_rec = None
+                if sf is not None:
+                    if not request_id:
+                        request_id = sf.new_request_id()
+                    frame_rec = sf.enqueue(
+                        png, request_id, captured_at=captured_at,
+                        frame_kind="region" if region else "full",
+                        region=region, device=BRIDGE_DEVICE)
+                    self._b1_fields = _stepframe.public_fields(frame_rec)
                 ox = oy = 0
                 img = png
                 if region or scale != 1:
-                    from PIL import Image
+                    try:
+                        from PIL import Image
 
-                    im = Image.open(io.BytesIO(png))
-                    if region:
-                        ox, oy, w, h = region
-                        im = im.crop((ox, oy, ox + w, oy + h))
-                    if scale != 1:
-                        im = im.resize(
-                            (
-                                max(1, int(im.width * scale)),
-                                max(1, int(im.height * scale)),
+                        im = Image.open(io.BytesIO(png))
+                        if region:
+                            ox, oy, w, h = region
+                            im = im.crop((ox, oy, ox + w, oy + h))
+                        if scale != 1:
+                            im = im.resize(
+                                (
+                                    max(1, int(im.width * scale)),
+                                    max(1, int(im.height * scale)),
+                                )
                             )
-                        )
-                    buf = io.BytesIO()
-                    im.save(buf, format="PNG")
-                    img = buf.getvalue()
-                raw = ocr_lines(img, full_png=png if not region and scale == 1 else None)
+                        buf = io.BytesIO()
+                        im.save(buf, format="PNG")
+                        img = buf.getvalue()
+                    except Exception as e:
+                        if sf is not None and frame_rec is not None:
+                            sf.note_ocr_result(
+                                frame_rec["frame_id"], ok=False,
+                                error="conversion_failed_original_kept:%s" % e)
+                        raise
+                try:
+                    raw = ocr_lines(img, full_png=png if not region and scale == 1 else None)
+                except Exception as e:
+                    if sf is not None and frame_rec is not None:
+                        sf.note_ocr_result(frame_rec["frame_id"],
+                                           ok=False, error=e)
+                    raise
+                if sf is not None and frame_rec is not None:
+                    sf.note_ocr_result(frame_rec["frame_id"], ok=True)
                 lines = [{**l, "x": int(l["x"] / scale) + ox, "y": int(l["y"] / scale) + oy}
                          for l in raw]
                 return self._json(
@@ -387,6 +493,7 @@ class Handler(BaseHTTPRequestHandler):
                         "shot_ms": int((t1 - t0) * 1000),
                         "ocr_ms": int((time.time() - t1) * 1000),
                         "lines": lines,
+                        **self._b1_fields,
                     }
                 )
             return self._json({"error": "not found"}, 404)
