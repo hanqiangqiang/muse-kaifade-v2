@@ -5396,7 +5396,21 @@ def host_state(room, d):
         names = [l for l in names if l.get("score", 1) >= .5]
         if not names:
             return None
-        return max(names, key=lambda l: l.get("score", 0))["text"].strip() or None
+        # 2026-12-29琦儿/潮爸老刘room_blocked: 名牌区多行(房名+
+        # 优质主播/会员等), 旧法挑最高分行挑到通用标签, 被判未关注
+        # 他人丢房。先挑与目标房名两字命中的行; 多行都对不上=
+        # 读不清(None不拦, 关注直播中进房默认正确), 不冒充他人。
+        _b4x = globals().get("batch4_module")
+        _b4x = _b4x() if _b4x else None
+        for l in names:
+            t = l["text"].strip()
+            if _b4x is not None and _b4x.keyword_name_match(t, room):
+                return t
+            if room and len(str(room)) >= 2 and str(room)[:2] in t:
+                return t
+        if len(names) == 1:
+            return names[0]["text"].strip() or None
+        return None
 
     _b4m = globals().get("batch4_module")
     _b4 = _b4m() if _b4m else None
