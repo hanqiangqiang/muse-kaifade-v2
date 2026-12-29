@@ -523,11 +523,7 @@ def bag_tap_reserve(store, account, room, draw_epoch=None, now=None, phase=None)
 
 def bag_tap_bind_draw(store, account, room, draw_epoch, now=None):
     store = copy.deepcopy(store or {})
-    # Verify reopen gets its own budget (max 3 center taps): joining
-    # taps reaching 6 must not block post-join verification
-    # (2026-12-29 xiaoxiao101 verify swallowed 4x then limit refused).
-    _limit = 3 if phase == "verify" else MAX_BAG_TAPS
-    key = bag_tap_key(account, room) + ("|verify" if phase == "verify" else "")
+    key = bag_tap_key(account, room)
     rec = store.get(key)
     if rec is None:
         rec = {"count": 0, "draw_epoch": draw_epoch,
