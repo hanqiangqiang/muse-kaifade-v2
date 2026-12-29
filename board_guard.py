@@ -40,10 +40,18 @@ def _parse(v):
     return dt if dt.tzinfo else dt.replace(tzinfo=TZ)
 
 
-def _recompute(merged):
-    score = {"joined": len(merged), "confirmed": 0, "unknown": 0,
+def _recompute(merged, batch7=False):
+    # batch7: 参加不含人工排除轮, 确认只认程序确认, 未知奖品单列计入
+    score = {"joined": 0, "confirmed": 0, "unknown": 0,
              "won": 0, "lost": 0, "pending": 0, "by_prize": {}}
     for r in merged:
+        if batch7 and r.get("excluded"):
+            continue
+        if batch7 and not r.get("joined"):
+            p = r.get("prize_display") or r.get("prize") or ""
+            score["by_prize"][p] = score["by_prize"].get(p, 0) + 1
+            continue  # 守房不推定参加
+        score["joined"] += 1
         res = str(r.get("result") or "")
         if r.get("confirmed") is True:
             score["confirmed"] += 1
@@ -60,7 +68,7 @@ def _recompute(merged):
     return score
 
 
-def validate_board(data, overrides=None, stale_s=180):
+def validate_board(data, overrides=None, stale_s=180, batch7=None):
     errors, warnings = [], []
     if not isinstance(data, dict):
         return ["board data 不是 dict"], warnings
@@ -71,6 +79,8 @@ def validate_board(data, overrides=None, stale_s=180):
     if not isinstance(devices, dict) or not devices:
         return errors + ["devices 缺失"], warnings
     overrides = overrides if isinstance(overrides, list) else []
+    if batch7 is None:
+        batch7 = bool(data.get("batch7_enabled"))
     for key, dev in devices.items():
         if not isinstance(dev, dict):
             errors.append(f"{key}: device 不是 dict")
@@ -93,14 +103,14 @@ def validate_board(data, overrides=None, stale_s=180):
                 errors.append(f"{key}: 有 {len(merged)} 轮但 score=None")
             continue
         # 1. score 重算
-        want = _recompute(merged)
+        want = _recompute(merged, batch7=batch7)
         for f in ("joined", "confirmed", "unknown", "won", "lost", "pending"):
             if score.get(f) != want[f]:
                 errors.append(
                     f"{key}: score.{f}={score.get(f)} 与 merged_rounds "
                     f"重算 {want[f]} 不一致")
         bp = score.get("by_prize") or {}
-        if sum(bp.values()) != want["joined"]:
+        if not batch7 and sum(bp.values()) != want["joined"]:
             errors.append(
                 f"{key}: by_prize 合计 {sum(bp.values())} != joined {want['joined']}")
         if score.get("won", 0) + score.get("lost", 0) \
@@ -121,11 +131,26 @@ def validate_board(data, overrides=None, stale_s=180):
                 if str(o.get("room_contains") or "") not in str(r.get("room") or ""):
                     continue
                 if o.get("action") == "exclude":
-                    errors.append(
-                        f"{key}: 定性 exclude 的轮次仍在看板 "
-                        f"{r.get('room')} {r.get('draw_at')}")
+                    if batch7:
+                        # batch7: exclude 单列保留, 须标 excluded 且不计参加
+                        if not r.get("excluded") or \
+                                r.get("manual_label") != "exclude":
+                            errors.append(
+                                f"{key}: 定性 exclude 未单列标注 "
+                                f"{r.get('room')} {r.get('draw_at')}")
+                    else:
+                        errors.append(
+                            f"{key}: 定性 exclude 的轮次仍在看板 "
+                            f"{r.get('room')} {r.get('draw_at')}")
                 elif o.get("action") == "lost":
-                    if "未中" not in str(r.get("result") or "") \
+                    if batch7:
+                        # batch7: 人工 lost 只写 manual_label, 不改程序确认
+                        if r.get("manual_label") != "lost":
+                            errors.append(
+                                f"{key}: 定性 lost 未生效 {r.get('room')} "
+                                f"{r.get('draw_at')} "
+                                f"manual_label={r.get('manual_label')}")
+                    elif "未中" not in str(r.get("result") or "") \
                             or r.get("confirmed") is not True:
                         errors.append(
                             f"{key}: 定性 lost 未生效 {r.get('room')} "
@@ -155,7 +180,8 @@ def validate_board(data, overrides=None, stale_s=180):
                 elif shot:
                     errors.append(f"{key}: 截图 ts 不可解析 {r.get('room')}")
             ushot = r.get("unconfirmed_shot")
-            if ushot and r.get("confirmed") is not False:
+            if ushot and (r.get("confirmed") is True if batch7
+                          else r.get("confirmed") is not False):
                 errors.append(
                     f"{key}: 已确认/不明轮带 unconfirmed_shot "
                     f"{r.get('room')} {r.get('draw_at')}")

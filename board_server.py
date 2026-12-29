@@ -4,7 +4,7 @@
 # 双台卡 + 右侧共享「发现未参加」+ 底部今日记录，停更超 3 分钟红字，
 # 每台数据时间分开标，奖品清洗只留奖品名、读不清直说「奖品没读清」。
 # 只读：不操作手机、不改抽奖程序和配置。
-import datetime, hashlib, json, os, re, threading
+import copy, datetime, hashlib, json, os, re, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = 8770
@@ -22,6 +22,68 @@ _SHOT_ID_RE = re.compile(r"^(huawei|xiaomi|iphone)-\d{8}-\d{6}-[0-9a-f]{8}$")
 # （与预处理/云端同口径）。轮次汇总不带 confirmed，不能凭汇总当确认，
 # 对不上确认行的汇总轮记状态不明、不贴成功图。
 _SUCCESS_RE = re.compile(r"^参加成功 .*真实开奖(\S+?)，")
+
+# --- batch7 (7.2 看板少记与数字同源): 开关与 runner 同名同读法 ---
+# 每次调用现读同目录 config.json 的 batch7_enabled(FUDAI_BOARD_CONFIG
+# 可指另一份供离线测试); 读失败/无文件=关=旧行为。brushboard.py
+# 部署时放看板同目录(或上一级); 开关开但 import 失败也回旧行为。
+HERE = os.path.dirname(os.path.abspath(__file__))
+OVERRIDES_PATH = os.path.join(HERE, "result_overrides.json")
+_B7_MOD = None
+def _batch7_enabled():
+    try:
+        path = os.environ.get("FUDAI_BOARD_CONFIG") or os.path.join(HERE, "config.json")
+        with open(path, encoding="utf-8-sig") as f:
+            v = json.load(f).get("batch7_enabled")
+            return v is True
+    except Exception:
+        return False
+
+def _brushboard():
+    global _B7_MOD
+    if not _batch7_enabled():
+        return None
+    if _B7_MOD is None:
+        for d in (HERE, os.path.dirname(HERE)):
+            if d not in sys.path:
+                sys.path.insert(0, d)
+        try:
+            import brushboard as _m
+            _B7_MOD = _m
+        except Exception as exc:
+            raise RuntimeError("batch7 brushboard unavailable") from exc
+    return _B7_MOD
+
+def _overrides_union(mod):
+    """展示进程只读: 本地+incoming内存并集本地优先, 绝不写回;
+    读/校验失败抛错, 不拿空列表覆盖。唯一写者
+    brushboard.sync_overrides_file。"""
+    def _read(path, required=False):
+        if not os.path.exists(path):
+            if required:
+                raise ValueError("overrides_missing")
+            return []
+        with open(path, "rb") as f:
+            data = json.loads(f.read().decode("utf-8-sig"))
+        return mod.validate_overrides(data, path)
+    local = _read(OVERRIDES_PATH, required=True)
+    incoming = _read(OVERRIDES_PATH + ".incoming")
+    if not incoming:
+        return local
+    merged, _conflicts = mod.protect_overrides_detailed(local, incoming)
+    return merged
+
+def _prize_category(prize):
+    t = str(prize or "")
+    if re.search(r"iPhone|苹果\s*(?:1[678]|Duo|Air|手机)", t, re.I):
+        return "iPhone"
+    if re.search(r"MacBook", t, re.I):
+        return "MacBook"
+    if re.search(r"iPad|平板", t, re.I):
+        return "平板"
+    if re.search(r"红米|Redmi|小米|华为|荣耀|OPPO|vivo|三星|一加|真我|realme|手机(?!壳)", t, re.I):
+        return "其他手机"
+    return t.strip() or None
 
 def parse_shot(o, key, root):
     ts_dt = parse_iso(o.get("ts_start"))
@@ -208,6 +270,82 @@ def xiaomi_run_state(root):
             "reason": reason[:80] or None,
             "updatedAt": data.get("updated_at") if parse_iso(data.get("updated_at")) else None}
 
+def _today_rounds_b7(mod, key, rounds, stats, confirmed_rounds, overrides,
+                     today):
+    """batch7 今日原始记录重算: 汇总/守房/确认/stats 按(设备,房名,
+    开奖时间)合并去重; 参加/确认/守房/开奖分开, 守房不算确认,
+    单独确认轮不丢, 未知奖品单列, 人工定性只写 manualLabel。"""
+    records, results = [], {}
+    def add(room, draw_at, kind, prize="", result=""):
+        if not room or not draw_at:
+            return
+        d = parse_iso(draw_at)
+        if not d or d.strftime("%Y%m%d") != today:
+            return
+        records.append({"device": key, "room": room, "draw_at": draw_at,
+                        "kind": kind, "prize": prize,
+                        "result": result,
+                        "won": result_text(bare_result(result)) == "中奖了"})
+        if result:
+            results[(room, draw_at)] = result
+    for r in rounds or []:
+        # 汇总=参加+开奖, 守房重建=守房; 确认只认确认记录/stats
+        kind = "guard" if r.get("_src") == "guard" else "joined"
+        add(r["rawRoom"], r["drawAt"], kind, r.get("prize") or "",
+            r.get("resultText") or "")
+        if kind == "joined":
+            add(r["rawRoom"], r["drawAt"], "draw", r.get("prize") or "",
+                r.get("resultText") or "")
+    for cr in confirmed_rounds or []:
+        add(cr["room"], cr["draw_at"], "confirmed", cr.get("prize") or "")
+    for sr in stats.get("rounds") or []:
+        if not isinstance(sr, dict):
+            continue
+        add(sr.get("room"), sr.get("draw_at"),
+            "confirmed" if sr.get("confirmed") is True else "joined",
+            sr.get("prize") or "", sr.get("result") or "")
+        if sr.get("confirmed") is False:
+            add(sr.get("room"), sr.get("draw_at"), "guard",
+                sr.get("prize") or "", sr.get("result") or "")
+    out = []
+    for rd in mod.merge_rounds(records):
+        d = parse_iso(rd["draw_at"])
+        if not d:
+            continue
+        raw_result = results.get((rd["room"], rd["draw_at"])) or rd["result"]
+        item = {"room": clean_round_room(rd["room"]), "rawRoom": rd["room"],
+                "drawAt": rd["draw_at"], "prize": clean_prize(rd["prize"] or ""),
+                "prizeDisplay": ("未知" if rd["unknown_prize"]
+                                 else clean_prize(rd["prize"] or "")
+                                 if clean_prize(rd["prize"] or "") != "奖品没读清"
+                                 else mod.prize_display(rd["prize"])),
+                "drawHms": d.strftime("%H:%M:%S"),
+                "confirmed": bool(rd["program_confirmed"]),
+                "joined": bool(rd["joined"]), "guard": bool(rd["guard"]),
+                "drawDone": bool(rd["draw_done"]),
+                "excluded": bool(rd["excluded"]),
+                "manualLabel": None, "unknownPrize": bool(rd["unknown_prize"]),
+                "shot": None, "unconfirmedShot": None,
+                "resultText": raw_result if raw_result in
+                    ("未中奖", "中奖了", "结果待查")
+                    else result_text(bare_result(raw_result))}
+        for o in overrides or []:
+            if o.get("device") != key:
+                continue
+            if str(o.get("draw_minute") or "") != str(rd["draw_at"])[:16]:
+                continue
+            if str(o.get("room_contains") or "") not in str(rd["room"]):
+                continue
+            item["manualLabel"] = o.get("action")
+            if o.get("action") == "exclude":
+                item["excluded"] = True
+            elif o.get("action") == "lost":
+                item["manualResult"] = "未中奖（通知确认）"
+            break
+        out.append(item)
+    out.sort(key=lambda r: r["drawHms"])
+    return out
+
 # ---- 读一台手机的本地记录 ----
 def device_board(key, label, root, now):
     dev = {"key": key, "label": label, "hasData": False, "sourceTs": None,
@@ -219,6 +357,8 @@ def device_board(key, label, root, now):
            "statusAgeSecs": None, "runnerEnded": None,
            "stoppedEvidence": None, "todayComplete": False,
            "actionsError": None, "actionsFetchedAt": None,
+           **({"batch7Enabled": True, "numbers": None, "nextRounds": None,
+               "staleness": None} if _brushboard() is not None else {}),
            "todayDiscoveredIsLowerBound": True, "noRecord": False,
            "runState": xiaomi_run_state(root) if key == "xiaomi" else None}
     spath = os.path.join(root, "state", "status-now.json")
@@ -335,20 +475,52 @@ def device_board(key, label, root, now):
     # 页面每 15 秒刷新时不重复读完整天日志；文件变了才重读。
     today = now.strftime("%Y%m%d")
     apath = os.path.join(root, "logs", "actions-%s.jsonl" % today)
-    rounds, missed, shots, ushshots = [], 0, [], []
+    rounds, missed, shots, ushshots, confirmed_rounds = [], 0, [], [], []
+    mod = _brushboard()
+    overrides = _overrides_union(mod) if mod is not None else []
+    _adj_paths = []
+    if mod is not None:
+        _base = datetime.datetime.strptime(today, "%Y%m%d")
+        _adj_paths = [os.path.join(
+            root, "logs", "actions-%s.jsonl" %
+            (_base + datetime.timedelta(days=_d)).strftime("%Y%m%d"))
+            for _d in (-1, 0, 1)]
     try:
         st = os.stat(apath)
-        cache_key = (apath, st.st_mtime_ns, st.st_size)
+        _adj_sig = []
+        for _ap in _adj_paths:
+            try:
+                _ast = os.stat(_ap)
+                _adj_sig += [_ast.st_mtime_ns, _ast.st_size]
+            except Exception:
+                _adj_sig += [0, 0]
+        # batch7: 缓存键含相邻日志+人工修订摘要+开关
+        cache_key = (apath, st.st_mtime_ns, st.st_size,
+                     mod.overrides_digest(overrides) if mod else "",
+                     bool(mod), tuple(_adj_sig))
         with _ACTIONS_LOCK:
             cached = _ACTIONS_CACHE.get(root)
         if cached and cached[0] == cache_key:
-            rounds, missed, shots = cached[1], cached[2], cached[5]
+            rounds = copy.deepcopy(cached[1])
+            missed, shots = cached[2], cached[5]
             ushshots = cached[6] if len(cached) > 6 else []
+            confirmed_rounds = cached[7] if len(cached) > 7 else []
             dev["todayComplete"] = True
             dev["actionsFetchedAt"] = cached[4]
         else:
-            with open(apath, "rb") as f:
-                raw = f.read().decode("utf-8", "ignore")
+            if mod is not None:
+                # 跨日拼相邻日志, 按开奖日归日(确认前日/守房次日)
+                _parts = []
+                for _ap in _adj_paths:
+                    try:
+                        with open(_ap, "rb") as f:
+                            _parts.append(f.read().decode("utf-8", "ignore"))
+                    except Exception:
+                        continue
+                raw = "\n".join(_parts)
+            else:
+                with open(apath, "rb") as f:
+                    raw = f.read().decode("utf-8", "ignore")
             seen_round, seen_missed, seen_shot, seen_us, seen_g, confirmed_keys = set(), set(), set(), set(), set(), set()
             for line in raw.splitlines():
                 try:
@@ -356,6 +528,9 @@ def device_board(key, label, root, now):
                 except Exception:
                     continue
                 if o.get("action") == "错过":
+                    if mod is not None and str(
+                            o.get("draw_at") or o.get("ts_start") or "")[:10].replace("-", "") != today:
+                        continue
                     k = (o.get("room"), o.get("prize"),
                          o.get("draw_at") or o.get("ts_start"), o.get("result"))
                     if k in seen_missed:
@@ -374,7 +549,7 @@ def device_board(key, label, root, now):
                                    "rawRoom": o["room"], "drawAt": o["draw_at"],
                                    "prize": clean_prize(o.get("prize") or ""),
                                    "drawHms": d.strftime("%H:%M:%S"),
-                                   "confirmed": None, "shot": None,
+                                   "confirmed": None, "shot": None, "_src": "summary",
                                    "resultText": result_text(bare_result(o.get("result")))})
                 elif o.get("action") == "参加成功截图":
                     s = parse_shot(o, key, root)
@@ -394,12 +569,19 @@ def device_board(key, label, root, now):
                                        "prize": clean_prize(o.get("prize") or ""),
                                        "drawHms": d.strftime("%H:%M:%S"),
                                        "confirmed": False, "shot": None,
+                                       "_src": "guard",
                                        "unconfirmedShot": None,
                                        "resultText": result_text(bare_result(o.get("result")))})
                 elif o.get("action") == "确认":
                     m = _SUCCESS_RE.match(str(o.get("result") or ""))
-                    if m and o.get("room"):
+                    if m and o.get("room") and (mod is None or
+                            m.group(1)[:10].replace("-", "") == today):
                         confirmed_keys.add((o["room"], m.group(1)))
+                        pm = re.match(r"^参加成功\s*(.*?)\s*[，,]",
+                                      str(o.get("result") or ""))
+                        confirmed_rounds.append(
+                            {"room": o["room"], "draw_at": m.group(1),
+                             "prize": pm.group(1) if pm else ""})
             for r in rounds:
                 if (r["rawRoom"], r["drawAt"]) in confirmed_keys:
                     r["confirmed"] = True
@@ -409,16 +591,20 @@ def device_board(key, label, root, now):
             shots.sort(key=lambda s: s["ts_dt"])
             ushshots.sort(key=lambda s: s["ts_dt"])
             with _ACTIONS_LOCK:
-                _ACTIONS_CACHE[root] = (cache_key, rounds, missed, today,
-                                        now.isoformat(timespec="seconds"), shots, ushshots)
+                _ACTIONS_CACHE[root] = (cache_key, copy.deepcopy(rounds),
+                                        missed, today,
+                                        now.isoformat(timespec="seconds"),
+                                        shots, ushshots, confirmed_rounds)
             dev["todayComplete"] = True
     except Exception:
         # 读日志失败用同日缓存并标不完整；跨日缓存绝不贴今日标签。
         with _ACTIONS_LOCK:
             cached = _ACTIONS_CACHE.get(root)
         if cached and len(cached) >= 6 and cached[3] == today:
-            rounds, missed, shots = cached[1], cached[2], cached[5]
+            rounds = copy.deepcopy(cached[1])
+            missed, shots = cached[2], cached[5]
             ushshots = cached[6] if len(cached) > 6 else []
+            confirmed_rounds = cached[7] if len(cached) > 7 else []
             dev["actionsFetchedAt"] = cached[4]
             dev["actionsError"] = "今日记录这次没读到，下面是上次读到的"
         elif cached and len(cached) >= 6:
@@ -427,6 +613,66 @@ def device_board(key, label, root, now):
         else:
             dev["actionsError"] = "今日记录这次没读到，今日数不完整"
     stats = status.get("stats") or {}
+    if mod is not None:
+        rounds = _today_rounds_b7(mod, key, rounds, stats, confirmed_rounds,
+                                  overrides, today)
+        used_shots, used_us = set(), set()
+        for r in rounds:
+            r["shot"] = None
+            r["unconfirmedShot"] = None
+            draw_dt = parse_iso(r["drawAt"])
+            if r.get("confirmed") is True:
+                shot = match_shot(shots, r["rawRoom"], draw_dt, used_shots)
+                if shot:
+                    used_shots.add(shot["id"]); r["shot"] = public_shot(shot)
+                r["shotLabel"] = "参与成功"  # 与开奖结果分开标
+            else:
+                # 未确认不放成功图; 守房图单独字段明确非成功证据
+                cands = [x for x in ushshots if x["room"] == r["rawRoom"]
+                         and x["id"] not in used_us and draw_dt
+                         and -120 <= (draw_dt - x["ts_dt"]).total_seconds() <= 300]
+                shot = min(cands, key=lambda x: abs(
+                    (draw_dt - x["ts_dt"]).total_seconds())) if cands else None
+                if shot:
+                    used_us.add(shot["id"])
+                    r["unconfirmedShot"] = public_shot(shot)
+        if dev.get("guard") and dev["guard"].get("confirmed") is True:
+            g = dev["guard"]
+            draw_dt = datetime.datetime.fromtimestamp(g["drawAtMs"] / 1000, TZ)
+            gshots = [dict(x, room=clean_round_room(x["room"])) for x in shots]
+            dev["guardShot"] = public_shot(
+                match_shot(gshots, g["room"], draw_dt, set()))
+        dev["todayRounds"] = rounds
+        browns = [{"device": key, "room": r["rawRoom"],
+                   "draw_at": r["drawAt"],
+                   "joined": bool(r.get("joined")),
+                   "draw_done": bool(r.get("drawDone")),
+                   "program_confirmed": r.get("confirmed") is True,
+                   "guard": bool(r.get("guard")),
+                   "won": r.get("resultText") == "中奖了",
+                   "excluded": bool(r.get("excluded")),
+                   "prize_display": r.get("prizeDisplay") or "未知",
+                   "unknown_prize": bool(r.get("unknownPrize")),
+                   "manual_label": r.get("manualLabel")} for r in rounds]
+        dev["numbers"] = mod.three_number_sets(browns)
+        dev["todayJoined"] = dev["numbers"]["total"]["joined"]
+        dev["todayJoinedIphone"] = sum(
+            1 for r in rounds if not r.get("excluded")
+            and is_iphone_prize(r["prize"]))
+        dev["todayMissed"] = missed
+        dev["todayDiscovered"] = len(rounds) + missed
+        queue_items = [{"room": q["room"], "prize": q["prize"],
+                        "draw_at": q["drawAtMs"] / 1000,
+                        "drawHms": q["drawHms"]}
+                       for q in dev.get("queue") or []]
+        dev["nextRounds"] = mod.next_rounds(
+            queue_items, n=max(4, len(queue_items)))
+        dev["staleness"] = mod.staleness(
+            {key: ts_dt.timestamp() if ts_dt else None},
+            now.timestamp())[key]
+        if dev["todayComplete"] and not dev["actionsFetchedAt"]:
+            dev["actionsFetchedAt"] = now.isoformat(timespec="seconds")
+        return dev
     # stats 轮次带 confirmed：未确认轮补进今日记录并标状态不明、不贴成功图；
     # 已有汇总轮次以 stats 的 confirmed 为准。
     by_key = {(r["rawRoom"], r["drawAt"]): r for r in rounds}
@@ -481,6 +727,8 @@ def device_board(key, label, root, now):
         # 守房房间名已清洗，按清洗后房名与截图原房名清洗后比对
         gshots = [dict(s, room=clean_round_room(s["room"])) for s in shots]
         dev["guardShot"] = public_shot(match_shot(gshots, g["room"], draw_dt, set()))
+    for r in rounds:
+        r.pop("_src", None)
     dev["todayRounds"] = rounds
     dev["todayJoined"] = len(rounds)
     dev["todayJoinedIphone"] = sum(1 for r in rounds if is_iphone_prize(r["prize"]))
@@ -545,10 +793,25 @@ def prize_situation(now_dt, clean_room_fn):
                     "old_prize": ev.get("old_prize"), "new_prize": ev.get("new_prize"),
                     "device": key, "device_label": label,
                     "skip_until": ev.get("skip_until")}
+            if _brushboard() is not None:
+                cat = (st.get("non_iphone_category")
+                       or _prize_category(ev.get("new_prize")))
+                until = (st.get("non_iphone_until") or ev.get("skip_until")
+                         or (datetime.datetime.fromtimestamp(
+                             st["period_skip_until"], TZ).isoformat(
+                                 timespec="seconds")
+                             if st.get("period_skip_until") else None))
+                if cat and cat != "iPhone" and until:
+                    item["non_iphone_category"] = cat
+                    item["non_iphone_until"] = until
+                    item["non_iphone_note"] = (
+                        "本小时奖品%s，停巡到%s" % (cat, str(until)[11:16]))
             cur = latest.get(room_disp)
             if cur is None or item["ts"] > cur["ts"]:
                 latest[room_disp] = item
-    items = sorted(latest.values(), key=lambda x: x["ts"], reverse=True)[:10]
+    items = sorted(latest.values(), key=lambda x: x["ts"], reverse=True)
+    if _brushboard() is None:
+        items = items[:10]  # batch7 开: 福袋情况全列不截断
     return {"available": True, "period_label": p_label,
             "period_start": p_start.isoformat(timespec="seconds"),
             "period_end": p_end.isoformat(timespec="seconds"),
@@ -673,7 +936,9 @@ def valid_rooms(now_dt, clean_room_fn, clean_prize_fn=None):
     with_draw = [x for x in items if x["next_draw_at"]]
     without = sorted([x for x in items if not x["next_draw_at"]],
                      key=lambda x: x["last_seen_at"], reverse=True)
-    items = (with_draw + without)[:12]
+    items = with_draw + without
+    if _brushboard() is None:
+        items = items[:12]  # batch7 开: 能抽的直播间全列不截断
     return {"available": read_any, "window_minutes": 30,
             "generated_at": now_dt.isoformat(timespec="seconds"),
             "items": items}
@@ -698,6 +963,7 @@ def board_data():
     devices = [device_board(k, label, root, now) for k, label, root in DEVICES]
     # 只加字段不删不改名：改版前已打开的旧页面继续读 /api/board 也能用。
     return {"devices": devices, "fromCache": False, "schemaVersion": 2, "apiVersion": 2,
+            **({"batch7Enabled": True} if _brushboard() is not None else {}),
             "boardTask": "看板1217",
             "prizeSituation": prize_situation(now, clean_round_room),
             "validRooms": valid_rooms(now, clean_round_room, clean_prize),
@@ -762,6 +1028,7 @@ function normalizeData(d){
 }
 function isIphone(p){var t=String(p||"").replace(/\s+/g,"").toLowerCase();if(/ipad|手机壳|保护壳|保护套|耳机|手环|macbook/.test(t))return false;return t.indexOf("iphone")>=0||/苹果\d/.test(t)||/苹果(duo|air|pro|max)/.test(t)}
 function inScope(p){return state.scope==="all"||isIphone(p)}
+function B7(){return !!(state.data&&state.data.batch7Enabled)}
 function joinedCount(d){return state.scope==="all"?d.todayJoined:d.todayJoinedIphone}
 var DOING_PLAIN={"通道断恢复":"恢复连接","查房发现":"查房找福袋","返房":"回直播间","轮次汇总":"记录开奖结果","点图标":"点福袋图标","进房":"进直播间","关弹窗":"关弹窗"};
 function doingPhrase(x){var p=DOING_PLAIN[x]||x;return p.indexOf("已结束")>=0?p:"正在"+p}
@@ -878,13 +1145,13 @@ function livePill(d,now){
   return"";
 }
 function sharedSection(rounds,now){
-  var cap=sharedCap,visible=rounds.length<=cap?rounds.length:Math.max(1,cap-1),hidden=rounds.length-visible;
+  var cap=sharedCap,visible=B7()?rounds.length:(rounds.length<=cap?rounds.length:Math.max(1,cap-1)),hidden=rounds.length-visible;
   var h='<section class="card" style="display:flex;flex-direction:column;padding:10px 8px">';
   h+='<div style="display:flex;align-items:center;gap:6px"><h2 class="trunc" style="font-size:14px;font-weight:600">发现未参加</h2>';
   if(rounds.length)h+='<span class="pill" style="background:var(--amber-soft);color:var(--amber);padding:1px 6px">'+rounds.length+"</span>";
   h+="</div>";
   h+='<p class="trunc" style="margin-top:2px;font-size:11.5px;color:var(--faint)">三台共享'+(state.scope==="iphone"?" · 只看 iPhone 奖品":"")+"</p>";
-  h+='<div id="sharedList" style="margin-top:4px">';
+  h+='<div id="sharedList" style="margin-top:4px'+(B7()?';max-height:420px;overflow-y:auto':'')+'">';
   if(rounds.length){
     h+="<ul>";
     rounds.slice(0,visible).forEach(function(r){
@@ -982,6 +1249,11 @@ function deviceCard(d,now,single,sharedCount,nextShared){
     if(single&&d.sourceHms)h+='<p style="margin-top:2px;font-size:11.5px;color:var(--faint)">这份记录是 '+d.sourceHms+" 的</p>";
     if(d.pollError&&!f.alert)h+='<p style="margin-top:2px;font-size:11.5px;font-weight:500;color:var(--bad)">最近一次读取没成功：'+esc(d.pollError)+"</p>";
     h+="</div>";
+    if(B7()&&d.sourceHms){
+      var staleB7=d.staleness?d.staleness.stale:(f.ageMs!=null&&f.ageMs>180000);
+      h+='<p class="trunc" style="margin-top:2px;font-size:11.5px;line-height:15px;'+(staleB7?"font-weight:700;color:var(--bad)":"color:var(--faint)")+'">'
+        +esc(d.label)+'数据 '+d.sourceHms+(f.ageMs!=null?" · 距今"+ageText(f.ageMs):"")+(staleB7?" · 停更超3分钟":"")+"</p>";
+    }
     if(single){
       h+="<div>";
       var dUnknown=d.todayRounds.filter(function(r){return inScope(r.prize)&&r.resultText.indexOf("待查")>=0}).length;
@@ -1000,13 +1272,14 @@ function deviceCard(d,now,single,sharedCount,nextShared){
   return h+"</section>";
 }
 function shotHtml(shot,confirmed,h){
+  if(B7()&&confirmed!==true)return '<span style="flex-shrink:0;font-size:11px;color:var(--faint)">未确认不放图</span>';
   if(shot)return '<a href="/shot?id='+encodeURIComponent(shot.id)+'" target="_blank" rel="noopener" title="参与成功截图 '+esc(shot.tsHms||"")+'"><img src="/shot?id='+encodeURIComponent(shot.id)+'" alt="参与成功截图" style="height:'+h+'px;width:auto;border-radius:4px;border:1px solid var(--border);vertical-align:middle"></a>';
   return '<span style="flex-shrink:0;font-size:11px;color:var(--faint)">'+(confirmed===false?"暂无成功截图":"暂无截图")+'</span>';
 }
 function validSection(now){
   var vr=state.data&&state.data.validRooms;
   var items=(vr&&vr.items)||[];
-  var h='<section class="card" style="flex-shrink:0;padding:6px 10px;max-height:132px;overflow:hidden">';
+  var h='<section class="card" style="flex-shrink:0;padding:6px 10px;'+(B7()?'max-height:260px;overflow-y:auto':'max-height:132px;overflow:hidden')+'">';
   h+='<div style="display:flex;height:20px;align-items:baseline;justify-content:space-between;gap:8px"><h2 style="flex-shrink:0;font-size:13px;font-weight:600">现在能抽的直播间'+(vr&&vr.available?(" · "+items.length+"间"):"")+'</h2>'
     +'<p class="trunc" style="font-size:11px;color:var(--faint)">最近30分钟确认'+(items.length>4?" · 另有"+(items.length-4)+"间":"")+'</p></div>';
   if(!vr||!vr.available){
@@ -1015,7 +1288,7 @@ function validSection(now){
     h+='<p style="padding:1px 0 2px;font-size:11.5px;color:var(--dim)">最近半小时还没确认到能抽的直播间</p>';
   }else{
     h+="<ul>";
-    items.slice(0,4).forEach(function(it){
+    (B7()?items:items.slice(0,4)).forEach(function(it){
       var seen=it.last_seen_at?String(it.last_seen_at).slice(11,16):"";
       var draw="";
       if(it.next_draw_at){
@@ -1045,18 +1318,19 @@ function prizeSection(){
     h+='<p style="padding:2px 0 4px;font-size:12px;color:var(--dim)">本时段还没发现奖品变化</p>';
   }else{
     h+="<ul>";
-    ps.items.slice(0,4).forEach(function(it){
+    (B7()?ps.items:ps.items.slice(0,4)).forEach(function(it){
       var hm=it.ts?String(it.ts).slice(11,16):"";
       h+='<li style="display:flex;min-height:24px;align-items:center;gap:8px;font-size:12px;padding:2px 0">';
       h+='<span style="width:38px;flex-shrink:0;font-variant-numeric:tabular-nums;color:var(--faint)">'+esc(hm)+"</span>";
       h+='<span class="trunc" style="flex:1;min-width:0;font-weight:500">'+esc(it.room_display||it.room||"")+"</span>";
       h+='<span class="trunc" style="flex-shrink:0;color:var(--dim)">'
         +(it.old_prize?esc(it.old_prize)+" → ":"")+esc(it.new_prize||"")+"</span>";
-      if(it.skip_until)h+='<span class="pill" style="background:var(--amber-soft);color:var(--amber);padding:1px 6px;flex-shrink:0">本时段跳过巡房</span>';
+      if(B7()&&it.non_iphone_note)h+='<span class="pill" style="background:var(--amber-soft);color:var(--amber);padding:1px 6px;flex-shrink:0">'+esc(it.non_iphone_note)+'</span>';
+      else if(it.skip_until)h+='<span class="pill" style="background:var(--amber-soft);color:var(--amber);padding:1px 6px;flex-shrink:0">本时段跳过巡房</span>';
       h+="</li>";
     });
     h+="</ul>";
-    if(ps.items.length>4)h+='<p style="font-size:11px;color:var(--faint)">另有 '+(ps.items.length-4)+' 间</p>';
+    if(!B7()&&ps.items.length>4)h+='<p style="font-size:11px;color:var(--faint)">另有 '+(ps.items.length-4)+' 间</p>';
   }
   return h+"</section>";
 }
@@ -1092,8 +1366,14 @@ function scoreSection(){
       h+='<p style="font-size:12px;line-height:1.7">确认参加 <b>'+day.confirmed+'</b>'
         +(day.devices&&day.devices.huawei!=null?' · 华为 '+day.devices.huawei:'')
         +(day.devices&&day.devices.xiaomi!=null?' · 小米 '+day.devices.xiaomi:'')+'</p>';
-      h+='<p style="line-height:1.9">'+prizePills(day.prizes,6)+'</p>';
-      h+='<p style="font-size:11px;color:var(--faint)">仅已确认参加，不含状态不明</p>';
+      if(B7()&&day.detail){
+        h+='<p style="font-size:12px;line-height:1.7">参加 '+day.detail.joined+' · 确认 '+day.confirmed
+          +' · 守房 '+day.detail.guard+' · 中奖 '+day.detail.won
+          +' · 排除 '+day.detail.excluded+' · 未知奖品 '+day.detail.unknown_prize
+          +(day.detail.manual_lost?' · 人工定性未中 '+day.detail.manual_lost:'')+'</p>';
+      }
+      h+='<p style="line-height:1.9">'+prizePills(day.prizes,B7()?99:6)+'</p>';
+      h+='<p style="font-size:11px;color:var(--faint)">'+(B7()?'参加/确认/守房/中奖/排除同源分开，人工定性不改程序确认':'仅已确认参加，不含状态不明')+'</p>';
     }
     return h+"</section>";
   }
@@ -1149,9 +1429,9 @@ function scoreSection(){
 function todaySection(devices,multi){
   if(state.oldDay)devices=[];
   var rows=[];
-  devices.forEach(function(d){d.todayRounds.filter(function(r){return inScope(r.prize)}).forEach(function(r){rows.push({drawHms:r.drawHms,room:r.room,prize:r.prize,resultText:r.resultText,deviceLabel:d.label,shot:r.shot||null,confirmed:r.confirmed})})});
+  devices.forEach(function(d){d.todayRounds.filter(function(r){return inScope(r.prize)}).forEach(function(r){rows.push({drawHms:r.drawHms,room:r.room,prize:r.prize,resultText:r.resultText,deviceLabel:d.label,shot:r.shot||null,confirmed:r.confirmed,manualLabel:r.manualLabel||null,excluded:!!r.excluded,unknownPrize:!!r.unknownPrize,guard:!!r.guard})})});
   rows.sort(function(a,b){return a.drawHms<b.drawHms?1:a.drawHms>b.drawHms?-1:0});
-  var cap=todayCap,visible=Math.min(rows.length,cap),hidden=rows.length-visible;
+  var cap=todayCap,visible=B7()?rows.length:Math.min(rows.length,cap),hidden=rows.length-visible;
   var joined=devices.reduce(function(s,d){return s+joinedCount(d)},0);
   var missed=devices.reduce(function(s,d){return s+d.todayMissed},0);
   var unknown=rows.filter(function(r){return r.resultText.indexOf("待查")>=0}).length;
@@ -1161,7 +1441,14 @@ function todaySection(devices,multi){
     +"参加记录 "+joined+(multi?"台次":"")+(unknown?" · 结果待查 "+unknown:"")
     +" · 错过 "+missed+(state.scope==="iphone"?"（全部奖品，未分奖品）":"")
     +(hidden>0?" · 另有 "+hidden+" 条":"")+(devices.some(function(d){return !d.todayComplete})?" · 今日数不完整":"")+"</p></div>";
-  h+='<div id="todayList">';
+  if(B7()){
+    var nb=devices.reduce(function(a,d){var t=d.numbers&&d.numbers.total;if(t){a.joined+=t.joined;a.confirmed+=t.confirmed;a.guard+=t.guard;a.won+=t.won;a.excluded+=t.excluded;a.unknown_prize+=t.unknown_prize;a.manual_lost+=t.manual_lost}return a},
+      {joined:0,confirmed:0,guard:0,won:0,excluded:0,unknown_prize:0,manual_lost:0});
+    h+='<p style="font-size:11.5px;color:var(--dim)">参加 '+nb.joined+' · 确认 '+nb.confirmed+' · 守房 '+nb.guard
+      +' · 中奖 '+nb.won+' · 排除 '+nb.excluded+' · 未知奖品 '+nb.unknown_prize
+      +(nb.manual_lost?' · 人工定性未中 '+nb.manual_lost:'')+'（三套数字同源）</p>';
+  }
+  h+='<div id="todayList"'+(B7()?' style="max-height:480px;overflow-y:auto"':'')+'>';
   if(rows.length){
     h+="<ul>";
     rows.slice(0,visible).forEach(function(r){
@@ -1172,9 +1459,11 @@ function todaySection(devices,multi){
       h+='<span class="trunc" style="max-width:76px;flex-shrink:0;color:var(--dim)">'+esc(r.prize)+"</span>";
       // 截图是开奖前拍的参与成功图，标注参与成功；未中奖是开奖结果，两件事分开，
       // 不把参与成功等开奖的截图挂在未中奖结果上（2026-12-25 用户纠正）。
-      if(r.shot)h+='<span style="flex-shrink:0;display:inline-flex;align-items:center;gap:3px">'+shotHtml(r.shot,r.confirmed,20)
+      if(r.shot&&(!B7()||r.confirmed===true))h+='<span style="flex-shrink:0;display:inline-flex;align-items:center;gap:3px">'+shotHtml(r.shot,r.confirmed,20)
         +'<span style="font-size:11px;color:var(--wait)">参与成功</span></span>';
       else h+=shotHtml(null,r.confirmed,20);
+      if(B7()&&r.manualLabel)h+='<span class="pill" style="background:var(--gray-soft);color:var(--dim);padding:1px 6px;flex-shrink:0">人工定性:'+(r.manualLabel==="lost"?"未中":r.manualLabel==="exclude"?"排除":esc(r.manualLabel))+'</span>';
+      if(B7()&&r.unknownPrize)h+='<span class="pill" style="background:var(--amber-soft);color:var(--amber);padding:1px 6px;flex-shrink:0">奖品未知</span>';
       h+=r.resultText==="中奖了"
         ?'<span class="pill" style="background:var(--good-soft);color:var(--good);padding:1px 6px;flex-shrink:0">中奖了</span>'
         :'<span style="flex-shrink:0;font-weight:500;color:'+(r.resultText.indexOf("等")>=0?"var(--wait)":"var(--dim)")+'">'+esc(r.resultText)+"</span>";
@@ -1185,6 +1474,29 @@ function todaySection(devices,multi){
     h+='<p style="padding-top:4px;font-size:12px;color:var(--dim)">'+(state.scope==="iphone"?"今天还没有参加过 iPhone 福袋。":"今天还没有参加过福袋。")+"</p>";
   }
   return h+"</div></section>";
+}
+function nextSection(devices,now){
+  if(!B7())return"";
+  var items=[];
+  devices.forEach(function(d){var nr=d.nextRounds;if(nr&&nr.items)nr.items.forEach(function(it){items.push({room:it.room,prize:it.prize,drawHms:it.drawHms,deviceLabel:d.label,drawAt:it.draw_at})})});
+  items.sort(function(a,b){return (a.drawAt||0)-(b.drawAt||0)});
+  var h='<section class="card" style="flex-shrink:0;display:flex;flex-direction:column;padding:8px 10px">';
+  h+='<div style="display:flex;height:24px;align-items:baseline;justify-content:space-between;gap:8px"><h2 style="font-size:14px;font-weight:600">接下来轮次</h2>'
+    +'<p class="trunc" style="font-size:11.5px;color:var(--faint)">'+(items.length<4?("不足4轮，现有"+items.length+"轮，不编造"):("共"+items.length+"轮"))+'</p></div>';
+  if(items.length){
+    h+='<div style="max-height:240px;overflow-y:auto"><ul>';
+    items.forEach(function(it){
+      h+='<li style="display:flex;height:24px;align-items:center;gap:8px;font-size:12px">'
+        +'<span style="width:38px;flex-shrink:0;font-variant-numeric:tabular-nums;color:var(--faint)">'+esc(String(it.drawHms||"").slice(0,5))+'</span>'
+        +'<span style="width:28px;flex-shrink:0;color:var(--dim)">'+esc(it.deviceLabel)+'</span>'
+        +'<span class="trunc" style="flex:1;min-width:0;font-weight:500">'+esc(it.room||"")+'</span>'
+        +'<span class="trunc" style="flex-shrink:0;color:var(--dim)">'+esc(it.prize||"")+'</span></li>';
+    });
+    h+='</ul></div>';
+  }else{
+    h+='<p style="padding-top:4px;font-size:12px;color:var(--dim)">接下来没有已知轮次，不推算。</p>';
+  }
+  return h+'</section>';
 }
 var sharedCap=4,todayCap=4;
 function segHtml(options,value,fn){
@@ -1258,6 +1570,7 @@ function renderInner(){
     h+='<div style="display:flex;min-width:0;flex-direction:column;gap:8px">'+sharedSection(shared,now)+scoreSection()+"</div>";
     h+="</div>";
     h+=prizeSection();
+    h+=nextSection(todayDevices,now);
     h+=todaySection(todayDevices,multi);
     h+="</div></div>";
   }
@@ -1373,7 +1686,34 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
+
+def _write_board_process_status(name):
+    """Batch0: 回报实际加载路径/摘要/启动时间/有效开关(失败不阻断展示)。"""
+    try:
+        for _d in (HERE, os.path.dirname(HERE)):
+            if _d not in sys.path:
+                sys.path.insert(0, _d)
+        import config_check as _cc
+        _cfg = {}
+        try:
+            with open(os.environ.get("FUDAI_BOARD_CONFIG") or
+                      os.path.join(HERE, "config.json"),
+                      encoding="utf-8-sig") as _f:
+                _cfg = json.load(_f)
+        except Exception:
+            _cfg = {}
+        _cc.write_process_status(
+            os.path.join(HERE, "state"), name,
+            module_files=[os.path.join(HERE, "board_preprocess.py"),
+                          os.path.join(HERE, "board_server.py"),
+                          os.path.join(HERE, "brushboard.py")],
+            raw_config=_cfg if isinstance(_cfg, dict) else {},
+            entry_file=os.path.abspath(__file__))
+    except Exception:
+        pass
+
 if __name__ == "__main__":
+    _write_board_process_status("board-server")
     log("board server starting on port %d (pid %d)" % (PORT, os.getpid()))
     # 绑全部网卡，靠 Windows 防火墙只放行 Tailscale 网段 100.64.0.0/10
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

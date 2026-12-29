@@ -34,6 +34,37 @@ OVERRIDES = r"C:\fudai-board\result_overrides.json"
 SHOT_BEFORE, SHOT_AFTER = 300, 30
 INTERVAL = 20
 
+# --- batch7 (7.2 看板少记与数字同源): 开关与 runner 同名同读法 ---
+# runner load_config: 默认 batch7_enabled=False, config.json 覆盖, 现读。
+# 看板是独立进程, 每次调用现读同目录 config.json 的 batch7_enabled
+# (FUDAI_BOARD_CONFIG 可指另一份, 供离线测试); 读失败/无文件=关=旧行为。
+# brushboard.py 部署时放看板同目录(或上一级); 开关开但 import 失败也回旧行为。
+HERE = os.path.dirname(os.path.abspath(__file__))
+_B7_MOD = None
+def _batch7_enabled():
+    try:
+        path = os.environ.get("FUDAI_BOARD_CONFIG") or os.path.join(HERE, "config.json")
+        with open(path, encoding="utf-8-sig") as f:
+            v = json.load(f).get("batch7_enabled")
+            return v is True
+    except Exception:
+        return False
+
+def _brushboard():
+    global _B7_MOD
+    if not _batch7_enabled():
+        return None
+    if _B7_MOD is None:
+        for d in (HERE, os.path.dirname(HERE)):
+            if d not in sys.path:
+                sys.path.insert(0, d)
+        try:
+            import brushboard as _m
+            _B7_MOD = _m
+        except Exception as exc:
+            raise RuntimeError("batch7 brushboard unavailable") from exc
+    return _B7_MOD
+
 KNOWN_HOSTS = ["陈泽", "陈伯", "旭旭宝宝", "彩虹夫妇", "琦儿", "陈三废姐弟",
                "高芋芋", "秦磊", "国岳", "潮爸老刘", "刘媛媛", "贾乃亮",
                "孙坚", "巴图", "四火姐姐", "孙铱", "董先生", "小小101"]
@@ -154,11 +185,13 @@ def public_shot(s):
     return {"id": s["id"], "ts": s["ts"], "path": s["path"]}
 
 
-def attach(rounds, shots, used):
+def attach(rounds, shots, used, b7=False):
     for r in rounds:
         # 核验未确认/状态不明：成功截图不贴（shot=None），守房截图另走
         # unconfirmed_shot 并明确标注非成功证据（2026-12-19 用户问无截图）。
-        s = None if r.get("confirmed") is False else match_shot(
+        # batch7: 未确认(confirmed is not True)一律不放成功图。
+        s = None if (r.get("confirmed") is not True if b7
+                     else r.get("confirmed") is False) else match_shot(
             shots, r.get("room"), parse_iso(r.get("draw_at")), used)
         if s:
             used.add(s["id"])
@@ -185,16 +218,35 @@ def attach_unconfirmed(rounds, ushshots, used):
 
 
 def parse_actions(root, key, today):
-    path = os.path.join(root, "logs", "actions-%s.jsonl" % today)
+    """开关关逐字旧行为五元组只读当日; 开拼相邻日日志按开奖日
+    归日去重(12-17 23:59确认+12-18 00:00开奖不丢), 六元组。"""
+    _b7 = _brushboard() is not None
+    _days = [today]
+    if _b7:
+        _base = datetime.datetime.strptime(today, "%Y%m%d")
+        _days = [(_base + datetime.timedelta(days=d)).strftime("%Y%m%d")
+                 for d in (-1, 0, 1)]
     rounds, missed, shots, ushshots, guard_rounds = [], 0, [], [], []
+    confirmed_rounds = []
     seen, seen_m, seen_s, seen_us, seen_g, confirmed_keys = set(), set(), set(), set(), set(), set()
-    try:
-        f = open(path, encoding="utf-8", errors="replace")
-    except Exception:
+    _lines = []
+    _found = False
+    for _day in _days:
+        try:
+            with open(os.path.join(root, "logs",
+                                   "actions-%s.jsonl" % _day),
+                      encoding="utf-8", errors="replace") as _f:
+                _found = True
+                _lines.extend(_f)
+        except Exception:
+            continue
+    if not _found:
         return None
-    with f:
-        for line in f:
-            if ('"错过"' not in line and '"轮次汇总"' not in line
+    def _draw_day(v):
+        return str(v or "")[:10].replace("-", "")
+    if True:
+        for line in _lines:
+            if not _b7 and ('"错过"' not in line and '"轮次汇总"' not in line
                     and '"参加成功' not in line and '"守房' not in line):
                 continue
             try:
@@ -203,11 +255,14 @@ def parse_actions(root, key, today):
                 continue
             act = o.get("action")
             if act == "错过":
+                if _b7 and _draw_day(o.get("draw_at") or o.get("ts_start")) != today:
+                    continue
                 k = (o.get("room"), o.get("prize"),
                      o.get("draw_at") or o.get("ts_start"), o.get("result"))
                 if k not in seen_m:
                     seen_m.add(k); missed += 1
-            elif act == "轮次汇总" and o.get("draw_at"):
+            elif act == "轮次汇总" and o.get("draw_at") and \
+                    (not _b7 or _draw_day(o.get("draw_at")) == today):
                 k = (o.get("room"), o.get("prize"), o.get("draw_at"))
                 if k in seen:
                     continue
@@ -225,7 +280,8 @@ def parse_actions(root, key, today):
                 s = parse_shot(o, key, root)
                 if s and s["id"] not in seen_us:
                     seen_us.add(s["id"]); ushshots.append(s)
-            elif act == "守房/开奖" and o.get("draw_at") and o.get("room"):
+            elif act == "守房/开奖" and o.get("draw_at") and o.get("room") and \
+                    (not _b7 or _draw_day(o.get("draw_at")) == today):
                 # 状态不明轮次只在 stats 内存里、重启清零；守房记录带
                 # prize/draw_at/result，从日志重建才不丢旧轮次。
                 k = (o.get("room"), o.get("draw_at"))
@@ -238,8 +294,15 @@ def parse_actions(root, key, today):
                                          "confirmed": False})
             elif act == "确认":
                 m = SUCCESS_RE.match(str(o.get("result") or ""))
-                if m and o.get("room"):
+                if m and o.get("room") and \
+                        (not _b7 or _draw_day(m.group(1)) == today):
                     confirmed_keys.add((o["room"], m.group(1)))
+                    pm = re.match(r"^参加成功\s*(.*?)\s*[，,]",
+                                  str(o.get("result") or ""))
+                    confirmed_rounds.append(
+                        {"room": o["room"], "draw_at": m.group(1),
+                         "prize": pm.group(1) if pm else "",
+                         "result": "", "confirmed": True})
     # 汇总轮次按同房间+真实开奖时间对确认行：对上=True，对不上=False（状态不明，
     # 不贴成功图）。stats 轮次自带 confirmed，合并时任一为 True 即确认。
     for r in rounds:
@@ -248,7 +311,9 @@ def parse_actions(root, key, today):
     shots.sort(key=lambda x: x["ts_dt"])
     ushshots.sort(key=lambda x: x["ts_dt"])
     guard_rounds.sort(key=lambda x: x["draw_at"])
-    return rounds, missed, shots, ushshots, guard_rounds
+    if not _b7:
+        return rounds, missed, shots, ushshots, guard_rounds
+    return rounds, missed, shots, ushshots, guard_rounds, confirmed_rounds
 
 
 def run_state():
@@ -271,8 +336,120 @@ def _is_won(res):
     return "中奖" in res and "未中" not in res and "没中" not in res and "需核实" not in res
 
 
-def merge_and_score(today_rounds, stats_rounds, suggestions, guard_rounds=None):
-    """合并去重（同房间+开奖时间），战绩程序聚合。"""
+def _score_b7(merged):
+    """三入口同一聚合器brushboard.summarize: 参加/程序确认/守房/
+    开奖/未知奖品/人工定性分列, 原始率与排除后分列。"""
+    mod = _brushboard()
+    browns = [{"joined": bool(r.get("joined")),
+               "program_confirmed": bool(r.get("program_confirmed")
+                                         or r.get("confirmed")),
+               "guard": bool(r.get("guard")),
+               "draw_done": bool(r.get("draw_done")),
+               "won": _is_won(r.get("result")),
+               "excluded": bool(r.get("excluded")),
+               "unknown_prize": bool(r.get("unknown_prize")),
+               "manual_label": r.get("manual_label")} for r in merged]
+    score = mod.summarize(browns) if mod is not None else {}
+    score.update({"unknown": 0, "lost": 0, "pending": 0, "by_prize": {}})
+    for r in merged:
+        res = str(r.get("result") or "")
+        if not r.get("excluded"):
+            p = r.get("prize_display") or "未知"
+            score["by_prize"][p] = score["by_prize"].get(p, 0) + 1
+        if not r.get("excluded") and r.get("joined"):
+            if not (r.get("program_confirmed") or r.get("confirmed")):
+                score["unknown"] += 1
+            if _is_won(res):
+                pass
+            elif "未中" in res or "没中" in res:
+                score["lost"] += 1
+            else:
+                score["pending"] += 1
+    return score
+
+
+def _merge_b7(mod, device, today_rounds, stats_rounds, suggestions,
+              guard_rounds=None, confirmed_rounds=None):
+    """batch7: 原始记录(汇总/守房/确认/stats)喂 brushboard.merge_rounds,
+    按(设备,房名,开奖时间)合并去重; 参加/确认/守房/开奖分开保留,
+    守房不自动算确认, 单独确认轮不丢, 未知奖品单列。"""
+    records, src = [], {}
+    def note(r):
+        k = (r.get("room"), r.get("draw_at"))
+        cur = src.setdefault(k, {})
+        for f in ("shot", "unconfirmed_shot"):
+            if r.get(f) and not cur.get(f):
+                cur[f] = r[f]
+    for r in today_rounds or []:      # 轮次汇总 = 参加+开奖原始事实
+        note(r)
+        records.append({"device": device, "room": r.get("room"),
+                        "draw_at": r.get("draw_at"), "kind": "joined",
+                        "prize": r.get("prize"), "result": r.get("result"),
+                        "won": _is_won(r.get("result"))})
+        records.append({"device": device, "room": r.get("room"),
+                        "draw_at": r.get("draw_at"), "kind": "draw",
+                        "prize": r.get("prize"), "result": r.get("result"),
+                        "won": _is_won(r.get("result"))})
+    for r in guard_rounds or []:      # 守房记录只证明守房, 不算确认
+        note(r)
+        records.append({"device": device, "room": r.get("room"),
+                        "draw_at": r.get("draw_at"), "kind": "guard",
+                        "prize": r.get("prize"), "result": r.get("result"),
+                        "won": _is_won(r.get("result"))})
+    for r in confirmed_rounds or []:  # 确认记录单独成轮也不丢
+        records.append({"device": device, "room": r.get("room"),
+                        "draw_at": r.get("draw_at"), "kind": "confirmed",
+                        "prize": r.get("prize")})
+    for r in stats_rounds or []:      # stats 带 confirmed 才算程序确认
+        if not isinstance(r, dict) or not r.get("room") or not r.get("draw_at"):
+            continue
+        note(r)
+        records.append({"device": device, "room": r.get("room"),
+                        "draw_at": r.get("draw_at"),
+                        "kind": "confirmed" if r.get("confirmed") is True
+                                else "joined",
+                        "prize": r.get("prize"), "result": r.get("result"),
+                        "won": _is_won(r.get("result"))})
+        if r.get("confirmed") is False:
+            records.append({"device": device, "room": r.get("room"),
+                            "draw_at": r.get("draw_at"), "kind": "guard",
+                            "prize": r.get("prize"),
+                            "result": r.get("result")})
+    merged = []
+    for rd in mod.merge_rounds(records):
+        item = {"room": rd["room"], "prize": rd["prize"],
+                "draw_at": rd["draw_at"], "result": rd["result"],
+                "confirmed": bool(rd["program_confirmed"]),
+                "program_confirmed": bool(rd["program_confirmed"]),
+                "joined": bool(rd["joined"]), "guard": bool(rd["guard"]),
+                "draw_done": bool(rd["draw_done"]),
+                "excluded": bool(rd["excluded"]),
+                "manual_label": rd.get("manual_label"),
+                "unknown_prize": bool(rd["unknown_prize"]),
+                "sources": rd["sources"]}
+        shots = src.get((rd["room"], rd["draw_at"])) or {}
+        # 未确认不放成功图; 确认截图与开奖结果分开(shot_label)
+        item["shot"] = shots.get("shot") if item["confirmed"] else None
+        item["unconfirmed_shot"] = (None if item["confirmed"]
+                                    else shots.get("unconfirmed_shot"))
+        item["room_display"] = clean_room(item["room"], suggestions)
+        _pd = clean_prize(item["prize"], suggestions)
+        item["prize_display"] = ("未知" if item["unknown_prize"]
+                                 else _pd if _pd != "奖品没读清"
+                                 else mod.prize_display(item["prize"]))
+        merged.append(item)
+    merged.sort(key=lambda x: x.get("draw_at") or "")
+    return merged, _score_b7(merged)
+
+
+def merge_and_score(today_rounds, stats_rounds, suggestions, guard_rounds=None,
+                    device="", confirmed_rounds=None):
+    """合并去重（同房间+开奖时间），战绩程序聚合。
+    batch7 开: 走 _merge_b7 原始记录重算, 旧只认汇总合并段不执行。"""
+    mod = _brushboard()
+    if mod is not None:
+        return _merge_b7(mod, device, today_rounds, stats_rounds,
+                         suggestions, guard_rounds, confirmed_rounds)
     merged, seen = [], {}
     for src in (stats_rounds, today_rounds, guard_rounds):
         for r in src or []:
@@ -342,6 +519,18 @@ def prize_period(now_dt):
                     base + datetime.timedelta(minutes=hi), label)
     return base, base + datetime.timedelta(days=1), "全天"
 
+def _prize_category(prize):
+    t = str(prize or "")
+    if re.search(r"iPhone|苹果\s*(?:1[678]|Duo|Air|手机)", t, re.I):
+        return "iPhone"
+    if re.search(r"MacBook", t, re.I):
+        return "MacBook"
+    if re.search(r"iPad|平板", t, re.I):
+        return "平板"
+    if re.search(r"红米|Redmi|小米|华为|荣耀|OPPO|vivo|三星|一加|真我|realme|手机(?!壳)", t, re.I):
+        return "其他手机"
+    return t.strip() or None
+
 def prize_situation(now_dt, clean_room_fn):
     """读双台 room_state 的 prize_change, 只留本时段发现, 每间取最新一条。
     没有就空列表(页面如实写本时段还没发现), 不拿旧时段数据充数。"""
@@ -381,10 +570,26 @@ def prize_situation(now_dt, clean_room_fn):
                     "old_prize": ev.get("old_prize"), "new_prize": ev.get("new_prize"),
                     "device": key, "device_label": label,
                     "skip_until": ev.get("skip_until")}
+            if _brushboard() is not None:
+                # 6.2 非iPhone停巡标注: 写明本小时奖品类别与停巡到整点
+                cat = (st.get("non_iphone_category")
+                       or _prize_category(ev.get("new_prize")))
+                until = (st.get("non_iphone_until") or ev.get("skip_until")
+                         or (datetime.datetime.fromtimestamp(
+                             st["period_skip_until"], TZ).isoformat(
+                                 timespec="seconds")
+                             if st.get("period_skip_until") else None))
+                if cat and cat != "iPhone" and until:
+                    item["non_iphone_category"] = cat
+                    item["non_iphone_until"] = until
+                    item["non_iphone_note"] = (
+                        "本小时奖品%s，停巡到%s" % (cat, str(until)[11:16]))
             cur = latest.get(room_disp)
             if cur is None or item["ts"] > cur["ts"]:
                 latest[room_disp] = item
-    items = sorted(latest.values(), key=lambda x: x["ts"], reverse=True)[:10]
+    items = sorted(latest.values(), key=lambda x: x["ts"], reverse=True)
+    if _brushboard() is None:
+        items = items[:10]  # batch7 开: 福袋情况全列不截断
     return {"available": True, "period_label": p_label,
             "period_start": p_start.isoformat(timespec="seconds"),
             "period_end": p_end.isoformat(timespec="seconds"),
@@ -509,7 +714,9 @@ def valid_rooms(now_dt, clean_room_fn, clean_prize_fn=None):
     with_draw = [x for x in items if x["next_draw_at"]]
     without = sorted([x for x in items if not x["next_draw_at"]],
                      key=lambda x: x["last_seen_at"], reverse=True)
-    items = (with_draw + without)[:12]
+    items = with_draw + without
+    if _brushboard() is None:
+        items = items[:12]  # batch7 开: 能抽的直播间全列不截断
     return {"available": read_any, "window_minutes": 30,
             "generated_at": now_dt.isoformat(timespec="seconds"),
             "items": items}
@@ -565,9 +772,27 @@ def _confirmed_summary(merged):
         prizes[p] = prizes.get(p, 0) + 1
     return confirmed, prizes
 
+def _day_summary_b7(mod, merged):
+    """batch7 历史日汇总与今日同源: 确认不含排除, 未知奖品单列不扔,
+    参加/确认/守房/中奖/排除/人工lost 分开。"""
+    prizes, confirmed = {}, 0
+    for r in merged or []:
+        if r.get("confirmed") is True and not r.get("excluded"):
+            confirmed += 1
+            p = mod.prize_display(r.get("prize"))
+            prizes[p] = prizes.get(p, 0) + 1
+    sc = _score_b7(merged or [])
+    return confirmed, prizes, {k: sc[k] for k in
+            ("joined", "joined_raw", "confirmed", "confirmed_raw",
+             "guard", "draw_done", "won", "excluded", "unknown_prize",
+             "manual_lost", "rounds")}
+
 def history_calendar(today, devices, suggestions):
+    mod = _brushboard()
     sug_hash = hashlib.sha1(json.dumps(suggestions, sort_keys=True,
                                        ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
+    # batch7: 缓存键含人工修订摘要, 修订一变缓存自动失效重算
+    ov_digest = mod.overrides_digest(_overrides_union(mod)) if mod else ""
     cache = load_json(HISTORY_CACHE)
     if not isinstance(cache, dict):
         cache = {}
@@ -588,13 +813,31 @@ def history_calendar(today, devices, suggestions):
             if ymd > today:
                 continue  # 未来日期文件不算数, 页面必须空着
             coverage[key].append(date)
+            extra = None
             if ymd == today:
                 merged = (devices.get(key) or {}).get("merged_rounds") or []
-                confirmed, prizes = _confirmed_summary(merged)
+                if mod is not None:
+                    confirmed, prizes, extra = _day_summary_b7(mod, merged)
+                else:
+                    confirmed, prizes = _confirmed_summary(merged)
             else:
                 try:
                     st = os.stat(path)
-                    sig = [int(st.st_mtime), st.st_size, sug_hash, "histprize-v4"]
+                    sig = [int(st.st_mtime), st.st_size, sug_hash,
+                           "histprize-b7" if mod else "histprize-v4",
+                           ov_digest]
+                    if mod is not None:
+                        _base = datetime.datetime.strptime(ymd, "%Y%m%d")
+                        for _d in (-1, 1):
+                            _ap = os.path.join(
+                                root, "logs", "actions-%s.jsonl" %
+                                (_base + datetime.timedelta(days=_d)
+                                 ).strftime("%Y%m%d"))
+                            try:
+                                _ast = os.stat(_ap)
+                                sig += [int(_ast.st_mtime), _ast.st_size]
+                            except Exception:
+                                sig += [0, 0]
                 except Exception:
                     continue
                 ck = "%s|%s" % (key, ymd)
@@ -602,16 +845,24 @@ def history_calendar(today, devices, suggestions):
                 if isinstance(hit, dict) and hit.get("sig") == sig:
                     confirmed = int(hit.get("confirmed") or 0)
                     prizes = dict(hit.get("prizes") or {})
+                    extra = hit.get("extra")
                 else:
                     parsed = parse_actions(root, key, ymd)
                     if parsed is None:
                         continue
-                    rounds, _missed, _shots, _ushots, guard_rounds = parsed
-                    merged, _score = merge_and_score(rounds, [], suggestions,
-                                                     guard_rounds)
-                    confirmed, prizes = _confirmed_summary(merged)
+                    (rounds, _missed, _shots, _ushots, guard_rounds,
+                     *confirmed_rounds) = parsed
+                    confirmed_rounds = confirmed_rounds[0] if confirmed_rounds else []
+                    merged, _score = merge_and_score(
+                        rounds, [], suggestions, guard_rounds,
+                        device=key, confirmed_rounds=confirmed_rounds)
+                    if mod is not None:
+                        merged, _s2 = apply_overrides(key, merged, suggestions)
+                        confirmed, prizes, extra = _day_summary_b7(mod, merged)
+                    else:
+                        confirmed, prizes = _confirmed_summary(merged)
                     cache[ck] = {"sig": sig, "confirmed": confirmed,
-                                 "prizes": prizes}
+                                 "prizes": prizes, "extra": extra}
                     cache_dirty = True
             day = days.setdefault(date, {"confirmed": 0, "devices": {},
                                          "prizes": {}})
@@ -619,6 +870,11 @@ def history_calendar(today, devices, suggestions):
             day["devices"][key] = confirmed
             for p, n in prizes.items():
                 day["prizes"][p] = day["prizes"].get(p, 0) + n
+            if extra:
+                det = day.setdefault("detail", {})
+                for k2, v2 in extra.items():
+                    det[k2] = det.get(k2, 0) + v2
+                day.setdefault("by_device_detail", {})[key] = extra
     if cache_dirty:
         try:
             tmp = HISTORY_CACHE + ".tmp"
@@ -632,10 +888,54 @@ def history_calendar(today, devices, suggestions):
             "days": days, "coverage": coverage}
 
 
+def _overrides_union(mod):
+    """展示进程只读: 本地+incoming内存并集本地优先, 绝不写回;
+    读/校验失败抛错中止(不拿空列表覆盖), 唯一写者是
+    brushboard.sync_overrides_file。"""
+    def _read(path, required=False):
+        if not os.path.exists(path):
+            if required:
+                raise ValueError("overrides_missing")
+            return []
+        with open(path, "rb") as f:
+            data = json.loads(f.read().decode("utf-8-sig"))
+        return mod.validate_overrides(data, path)
+    local = _read(OVERRIDES, required=True)
+    incoming = _read(OVERRIDES + ".incoming")
+    if not incoming:
+        return local
+    merged, _conflicts = mod.protect_overrides_detailed(local, incoming)
+    return merged
+
+
 def apply_overrides(key, merged, suggestions):
     """查通知定性覆盖（2026-12-19）：result_overrides.json 由查通知任务写，
     exclude=查无通知且证据显示没参加成功，不计入参加数；lost=通知确认未中。
-    按台+房名包含+开奖分钟匹配，原始日志不改。"""
+    按台+房名包含+开奖分钟匹配，原始日志不改。
+    batch7 开: 人工定性只写 manual_label, 与程序当时确认分开保留,
+    lost 不置 confirmed=True, exclude 单列不删轮, 确认率不变。"""
+    mod = _brushboard()
+    if mod is not None:
+        data = _overrides_union(mod)
+        out = []
+        for r in merged or []:
+            r = dict(r)
+            for o in data:
+                if o.get("device") != key:
+                    continue
+                if str(o.get("draw_minute") or "") != str(r.get("draw_at") or "")[:16]:
+                    continue
+                if str(o.get("room_contains") or "") not in str(r.get("room") or ""):
+                    continue
+                r["manual_label"] = o.get("action")
+                if o.get("action") == "exclude":
+                    r["excluded"] = True
+                    r["shot"] = None
+                elif o.get("action") == "lost":
+                    r["manual_result"] = "未中奖（通知确认）"
+                break
+            out.append(r)
+        return out, _score_b7(out)
     data = load_json(OVERRIDES)
     if not isinstance(data, list) or not merged:
         return merged, None
@@ -679,12 +979,15 @@ def build(today):
                "today_rounds": [], "today_missed": 0, "today_complete": False,
                "guard_shot": None, "run_state": None,
                "merged_rounds": [], "score": None}
+        mod = _brushboard()
         if parsed is not None:
-            rounds, missed, shots, ushshots, guard_rounds = parsed
-            attach(rounds, shots, set())
+            (rounds, missed, shots, ushshots, guard_rounds,
+             *confirmed_rounds) = parsed
+            confirmed_rounds = confirmed_rounds[0] if confirmed_rounds else []
+            attach(rounds, shots, set(), b7=mod is not None)
             stats_rounds = ((status or {}).get("stats") or {}).get("rounds") or []
-            attach(stats_rounds, shots, set())  # 未确认轮在 attach 内不贴成功图
-            attach(guard_rounds, shots, set())
+            attach(stats_rounds, shots, set(), b7=mod is not None)
+            attach(guard_rounds, shots, set(), b7=mod is not None)
             # 未确认守房截图：同台同房同开奖窗口、每张只贴一轮，单独字段。
             used_us = set()
             attach_unconfirmed(guard_rounds, ushshots, used_us)
@@ -696,17 +999,51 @@ def build(today):
                     draw_dt = datetime.datetime.fromtimestamp(float(guard["draw_epoch"]), TZ)
                 except Exception:
                     draw_dt = None
-                dev["guard_shot"] = None if guard.get("confirmed") is False else public_shot(
+                dev["guard_shot"] = None if (
+                    guard.get("confirmed") is not True if mod is not None
+                    else guard.get("confirmed") is False) else public_shot(
                     match_shot(shots, guard["room"], draw_dt, set()))
             dev["today_rounds"] = rounds
             dev["today_missed"] = missed
             dev["today_complete"] = True
-            merged, score = merge_and_score(rounds, stats_rounds, suggestions, guard_rounds)
+            merged, score = merge_and_score(
+                rounds, stats_rounds, suggestions, guard_rounds,
+                device=key, confirmed_rounds=confirmed_rounds)
             merged, score2 = apply_overrides(key, merged, suggestions)
             if score2 is not None:
                 score = score2
             dev["merged_rounds"] = merged
             dev["score"] = score
+            if mod is not None:
+                # 三套数字同源 + 今日全列 + 接下来至少4轮分开 + 停更标注
+                # 已合并轮次直接组三套, 避免二次合并丢 manual_label
+                browns = []
+                for r in merged:
+                    browns.append({
+                        "device": key, "room": r.get("room"),
+                        "draw_at": r.get("draw_at"),
+                        "joined": bool(r.get("joined")),
+                        "draw_done": bool(r.get("draw_done")),
+                        "program_confirmed": bool(r.get("confirmed")),
+                        "guard": bool(r.get("guard")),
+                        "won": _is_won(r.get("result")),
+                        "excluded": bool(r.get("excluded")),
+                        "prize_display": r.get("prize_display") or "未知",
+                        "unknown_prize": bool(r.get("unknown_prize")),
+                        "manual_label": r.get("manual_label")})
+                dev["numbers"] = mod.three_number_sets(browns)
+                dev["today_rows"] = mod.today_rows(browns)
+                queue = [q for q in ((status or {}).get("queue") or [])
+                         if isinstance(q, dict)]
+                nxt = mod.next_rounds(
+                    [{"room": q.get("room"), "prize": q.get("prize"),
+                      "draw_at": q.get("draw")} for q in queue],
+                    n=max(4, len(queue)))
+                dev["next_rounds"] = nxt
+                ts_dt = parse_iso((status or {}).get("ts"))
+                dev["staleness"] = mod.staleness(
+                    {key: ts_dt.timestamp() if ts_dt else None},
+                    now().timestamp())[key]
         if key == "xiaomi":
             dev["run_state"] = run_state()
         if parsed is None:
@@ -727,6 +1064,7 @@ def build(today):
                                 "by_prize": {}}
         devices[key] = dev
     return {"schema": "board-data-1", "generated_at": iso(now()),
+            **({"batch7_enabled": True} if _brushboard() is not None else {}),
             "date": today, "devices": devices,
             "prize_situation": prize_situation(
                 now(), lambda r: clean_room(r, suggestions)),
@@ -737,38 +1075,77 @@ def build(today):
             "qwen_suggestions_used": len(suggestions)}
 
 
+
+def _write_board_process_status(name):
+    """Batch0: 回报实际加载路径/摘要/启动时间/有效开关(失败不阻断展示)。"""
+    try:
+        for _d in (HERE, os.path.dirname(HERE)):
+            if _d not in sys.path:
+                sys.path.insert(0, _d)
+        import config_check as _cc
+        _cfg = {}
+        try:
+            with open(os.environ.get("FUDAI_BOARD_CONFIG") or
+                      os.path.join(HERE, "config.json"),
+                      encoding="utf-8-sig") as _f:
+                _cfg = json.load(_f)
+        except Exception:
+            _cfg = {}
+        _cc.write_process_status(
+            os.path.join(HERE, "state"), name,
+            module_files=[os.path.join(HERE, "board_preprocess.py"),
+                          os.path.join(HERE, "board_server.py"),
+                          os.path.join(HERE, "brushboard.py")],
+            raw_config=_cfg if isinstance(_cfg, dict) else {},
+            entry_file=os.path.abspath(__file__))
+    except Exception:
+        pass
+
 def main():
+    _write_board_process_status("board-preprocess")
     once = "--once" in sys.argv
     while True:
         t0 = time.time()
         try:
             data = build(now().strftime("%Y%m%d"))
             # Gemini 2026-12-20 board publish guard: errors -> keep old data
-            guard_errors = []
-            if validate_board is not None:
-                try:
-                    _ov = load_json(OVERRIDES)
-                    guard_errors, guard_warnings = validate_board(
-                        data, overrides=_ov if isinstance(_ov, list) else [])
-                    for _w in guard_warnings:
-                        log("GUARD-WARN " + _w)
-                    for _e in guard_errors:
-                        log("GUARD-BLOCK " + _e)
-                    if not guard_errors:
-                        log("GUARD ok warnings=%d" % len(guard_warnings))
-                except Exception as _ge:
-                    log("GUARD-FAIL %s" % type(_ge).__name__)
-                    guard_errors = []
-            if guard_errors:
+            try:
+                if not callable(validate_board):
+                    raise RuntimeError("validator unavailable")
+                mod = _brushboard()
+                overrides = _overrides_union(mod) if mod else load_json(OVERRIDES)
+                if not isinstance(overrides, list):
+                    raise ValueError("invalid overrides")
+                errors, warnings = validate_board(data, overrides=overrides, batch7=mod is not None)
+                if not isinstance(errors, list) or not isinstance(warnings, list):
+                    raise TypeError("invalid guard response")
+                for warning in warnings:
+                    log("GUARD-WARN " + str(warning))
+                for error in errors:
+                    log("GUARD-BLOCK " + str(error))
+            except Exception as exc:
+                errors = [type(exc).__name__]
+                log("GUARD-FAIL " + ("validator unavailable" if not callable(validate_board)
+                                     else type(exc).__name__))
+            if errors:
                 log("GUARD blocked publish, keep previous board-data.json")
             else:
-                tmp = OUT + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump(data, f, ensure_ascii=False)
-                os.replace(tmp, OUT)
-            log("ok rounds=%s ms=%d" % (
-                {k: len(v["merged_rounds"]) for k, v in data["devices"].items()},
-                int((time.time() - t0) * 1000)))
+                log("GUARD ok warnings=%d" % len(warnings))
+                import tempfile
+                with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False,
+                                                 dir=os.path.dirname(OUT) or ".") as f:
+                    tmp = f.name
+                    try:
+                        json.dump(data, f, ensure_ascii=False)
+                        f.close()
+                        os.replace(tmp, OUT)
+                    finally:
+                        if os.path.exists(tmp):
+                            f.close()
+                            os.unlink(tmp)
+                log("ok rounds=%s ms=%d" % (
+                    {k: len(v["merged_rounds"]) for k, v in data["devices"].items()},
+                    int((time.time() - t0) * 1000)))
         except Exception as e:
             log("FAIL %s" % type(e).__name__)
         if once:
