@@ -4361,6 +4361,13 @@ def classify_panel(txt, seg="", room=None):
     _member_target = room and any(x in str(room) for x in ("陈泽", "旭旭宝宝")) and "会员红包" in t
     if discount and not has_bag and not _member_target:  # 陈泽/旭旭会员红包=iPhone必须参加,满减字样不判折扣页(2026-12-29 21:08实测漏)
         return "discount"
+    if is_diamond_bag(t) and not _member_target:
+        # 2026-12-31陈伯01:08/01:13: 面板明摆"总1000钻石 1个福袋",
+        # 背景游戏宣传横幅的苹果18Pro/小米平板被panel()混进txt,
+        # 旧顺序先认宣传字样为目标奖品, 钻石轮被当平板/苹果参加守房,
+        # 或被open_panel关掉换红包槽记panelfail连漏。面板奖品位是钻石
+        # 就先定非目标, 宣传/聊天里的型号字样不算本轮奖品。
+        return "nontarget"
     if is_target_prize(sg, room, t):
         return "target"
     # 2026-12-29潮爸老刘21:11: 福袋里有MacBookNeo but prize segment
@@ -4376,15 +4383,28 @@ def classify_panel(txt, seg="", room=None):
     # 2026-12-30陈伯00:40/00:43: 简化页"福袋 人已参与 总1000钻石 参与条件"
     # 奖品明确是钻石(不在手机/iPad/MacBook范围), 旧分类uncertain致巡房fail
     # 反复重进、还挡住同房其他图标。明确钻石=非目标, 不参加不冷却。
-    if has_bag and re.search(r"总\s*\d+\s*钻", t):
+    if has_bag and re.search(r"总\s*\d*\s*钻", t):  # 数字被OCR拆丢(总 钻石)也是钻石奖品,2026-12-31陈伯00:29
         return "nontarget"
     return "uncertain"
 def is_diamond_bag(txt):
-    """明确钻石奖品福袋(总N钻石且无目标型号): 非目标, 跳过不冷却。"""
+    """明确钻石奖品福袋(面板奖品位总N钻石): 非目标, 跳过不冷却。
+    型号否决只认奖品位: 福袋奖品段内型号, 或简化页奖品位"苹果18pro一台",
+    或人已参加之后面板段内型号。背景宣传横幅/聊天里的苹果/平板字样
+    不否决(2026-12-31陈伯: 宣传苹果18Pro+小米平板, 面板实为总1000钻石)。"""
     t = normalize_prize_text(txt or "")
-    return bool(re.search(r"总\s*\d+\s*钻", t)
-                and any(k in t for k in ("人已参加", "参与条件", "去发表评论"))
-                and not re.search(r"iPhone|iPad|MacBook|苹果\s*(?:1[678]|Duo)|红米|Redmi|平板", t, re.I))
+    if not re.search(r"总\s*\d*\s*钻", t):
+        return False
+    if not any(k in t for k in ("人已参加", "人已参与", "参与条件", "去发表评论")):
+        return False
+    _model = r"iPhone|iPad|MacBook|苹果\s*(?:1[678]|Duo)|红米|Redmi|平板"
+    if "福袋奖品" in t and "prize_segment" in globals() and re.search(_model, prize_segment(t), re.I):
+        return False
+    if re.search(r"(?:iPhone|iPad|MacBook|苹果\s*(?:1[678]|Duo)|红米|Redmi)[^，。；]{0,12}一台", t, re.I):
+        return False
+    _i = max(t.rfind("人已参加"), t.rfind("人已参与"))
+    if _i >= 0 and re.search(_model, t[_i:], re.I):
+        return False
+    return True
 def is_target_prize(seg, room=None, txt=""):
     """奖品段是否手机/iPad/MacBook(Codex四轮): 配件段先剥掉再判
     (iPhone17手机壳/华为耳机曾进参加); 陈泽/旭旭宝宝会员红包=iPhone
@@ -6058,6 +6078,40 @@ def icon_hits(d):
             ("待参与" in l["text"] or "红包" in l["text"] or "参与" in l["text"] or
              re.fullmatch(r"[7]?\d{1,2}[:：]\d{2}", l["text"].strip()))]
 
+def _panel_cands_after_bad(fresh, remaining, tried, bad_slots):
+    """误开红包/满减/券页后候选(纯函数): 实测新图标优先, 未试兜底槽保留;
+    已证实坏槽同槽换y也不重试。2026-12-30 23:29旭旭宝宝只读到左红包槽,
+    fresh替换剩余候选致145/230兜底槽从未点到, 还重复点左槽底边panelfail。"""
+    merged = []
+    for c in list(fresh) + list(remaining):
+        if any(abs(c[0] - b) < 40 for b in bad_slots):
+            continue
+        if any(abs(c[0] - tx) < 40 and abs(c[1] - ty) < 25 for tx, ty in tried):
+            continue
+        if any(abs(c[0] - u[0]) < 40 for u in merged):
+            continue
+        merged.append(c)
+    return merged
+
+def _fresh_panel_cands(room, d):
+    """关错页/未打开后复读图标的候选: 三人房必须与首轮同口径点图形中心
+    (x, y-37)并按倒计时最长优先。旧代码用icon_candidates复读, 华为dy=-5
+    且x-12, 候选被降级成(47,268)/(131,267)底边并挤掉未试的图形中心槽,
+    2026-12-31 00:18陈伯苹果18Pro轮返房后连点底边打不开漏轮。"""
+    if d is None:
+        return []
+    if not is_redpacket(room):
+        return icon_candidates(icon_hits(d))
+    def _secs(h):
+        m = re.fullmatch(r"(\d{1,2})[:：](\d{2})", str(h.get("text", "")).strip())
+        return int(m.group(1)) * 60 + int(m.group(2)) if m else -1
+    cands = []
+    for h in sorted(icon_hits(d), key=lambda h: (0 if h["x"]>=200 else 1 if h["x"]<100 else 2, -_secs(h))):  # 福袋槽在右227,左59次之,中143多为会员/活动页(陈伯多次实测)
+        c = (h["x"], h["y"] - 37)
+        if all(abs(c[0] - u[0]) >= 40 for u in cands):
+            cands.append(c)
+    return cands
+
 def open_panel(room, hit, prefer_slot=None):
     # 点一次先读状态再决定下一次点哪边(2026-12-14 GPT损耗结论简单先做):
     # 打开->返回; 误开券->关券后复核图标位置并换边, 不重复同坐标/同侧;
@@ -6070,7 +6124,7 @@ def open_panel(room, hit, prefer_slot=None):
         def _secs(h):
             m = re.fullmatch(r"(\d{1,2})[:：](\d{2})", str(h.get("text", "")).strip())
             return int(m.group(1)) * 60 + int(m.group(2)) if m else -1
-        hits = sorted(hits, key=_secs, reverse=True)
+        hits = sorted(hits, key=lambda h: (0 if h["x"]>=200 else 1 if h["x"]<100 else 2, -_secs(h)))  # 右槽福袋优先, 不按最长倒计时先点中槽活动页(00:18陈伯漏轮)
         cands = []
         for h in hits:
             c = (h["x"], h["y"] - 37)  # 点图标图形中心,倒计时文字下方266是底边易被吞
@@ -6080,7 +6134,7 @@ def open_panel(room, hit, prefer_slot=None):
         # 误开红包页后必须还能换其他槽位(2026-12-17 01:06/01:08陈伯只读到x=59,
         # 误开会员红包页后无候选panelfail, 又被120秒查房间隔挡住, 丢轮)。
         # 仅限已确认在三人房内、且排在OCR最长倒计时之后, 不是未知页面盲点。
-        for c in ((145, 235), (230, 235), (60, 235)):  # 兜底点图标中心,不点48,266底边(陈伯旭旭左槽反复打不开)
+        for c in (((145, 235), (230, 235), (60, 235)) if len(hits) < 2 else ()):  # 只读到1个图标才兜底换槽;已读到2个时第三槽是展馆横幅,盲点开活动页耗时间记panelfail(00:39/00:43陈伯)
             if all(abs(c[0] - u[0]) >= 40 for u in cands):
                 cands.append(c)
         if prefer_slot:  # 核验重开: 先点刚才打开面板的同一槽位, 不先试优惠券/人气红包槽位
@@ -6103,11 +6157,11 @@ def open_panel(room, hit, prefer_slot=None):
             _pass[0] += 1
             # 第二轮点原始槽位倒计时文字处(图形处点按被吞时换落点),
             # 第三轮回图形处; 原始槽位优先, 最后读屏新图标随后, 券槽剔除
-            _hits_now = icon_candidates(icon_hits(_last_d[0]))
+            _hits_now = _fresh_panel_cands(room, _last_d[0])
             _base = _hits_now if _hits_now else list(_orig_cands)  # 有实测图标只重试实测槽位,不盲点空槽
             _src = list(_base) if _pass[0] == 2 else [(c[0], c[1] - 32) for c in _base]  # 第2轮同落点重试(点按间歇被吞), 第3轮才换图形中心
             fresh = []
-            for c in _src + icon_candidates(icon_hits(_last_d[0])):
+            for c in _src + _fresh_panel_cands(room, _last_d[0]):
                 if any(abs(c[0] - _b) < 40 for _b in _bad_slots):
                     continue
                 if any(abs(c[0] - _s) < 25 for _s in COUPON_SLOTS):  # 精确券槽, 右槽|117-60|=57不误剔
@@ -6153,8 +6207,8 @@ def open_panel(room, hit, prefer_slot=None):
                 return None
             if not is_live_list(d2):
                 # 关券后复核图标位置: 用复读屏的图标位置重排候选, 已试同侧剔除
-                fresh = icon_candidates(icon_hits(d2))
-                cands = [c for c in fresh if all(not (abs(c[0] - tx) < 40 and abs(c[1] - ty) < 25) for tx, ty in tried)]
+                fresh = _fresh_panel_cands(room, d2)
+                cands = _panel_cands_after_bad(fresh, cands, tried, {cx})
             continue
         ok = any(k in txt for k in ("超级福袋", "一键发表评论", "去发表评论", "人已参加", "参与条件",
                                     "任务已完成", "福袋奖品", "发送评论", "等待开奖", "会员红包",
@@ -6172,8 +6226,8 @@ def open_panel(room, hit, prefer_slot=None):
                 d2 = room_frame(room, close_popup(room, d, context="open_panel"))
                 if d2 is None or popup_kind(" ".join(texts(d2))):
                     return None
-                fresh = icon_candidates(icon_hits(d2))
-                cands = [c for c in fresh if all(not (abs(c[0] - tx) < 40 and abs(c[1] - ty) < 25) for tx, ty in tried)]
+                fresh = _fresh_panel_cands(room, d2)
+                cands = _panel_cands_after_bad(fresh, cands, tried, {cx})
                 continue
             ok = any(k in txt for k in ("超级福袋", "一键发表评论", "去发表评论", "人已参加", "参与条件",
                                         "任务已完成", "福袋奖品", "发送评论", "等待开奖", "会员红包",
@@ -6210,65 +6264,55 @@ def open_panel(room, hit, prefer_slot=None):
             # (2026-12-14 23:05: 先点红包页未认出, 点福袋图标那一下只关了红包页)。
             # 陈泽/旭旭会员红包含iPhone, 会员页不在此关; 人气红包页三人房都关。
             _bad_slots.add(cx); COUPON_SLOTS.add(cx); _taps[0] = max(0, _taps[0]-1); _bag_tap_refund(room)
-            alog(room, "点图标", f"({cx},{cy})打开的是红包页不是福袋页，关掉换下一个图标", t0)
+            alog(room, "点图标", f"({cx},{cy})打开的是红包页不是福袋页，关掉换下一个图标 页文:{txt[:80]}", t0)
             # 实测点上方空白关不掉, 返回键关页不退房(2026-12-14 22:58)
             if _is_guarding(): return None
             key(4); _patrol_sleep(3); d2 = ocr_safe()
             room_frame(room, d2)
             if d2 is None or is_live_list(d2):
                 return None
-            fresh = icon_candidates(icon_hits(d2))
+            fresh = _fresh_panel_cands(room, d2)
             for _poll_i in range(3):  # 福袋图标晚渲染:关满减/红包页后等新槽位出现再点,不盲点空槽耗6次
-                if any(all(not (abs(c[0] - tx) < 40 and abs(c[1] - ty) < 25) for tx, ty in tried) for c in fresh):
+                if _panel_cands_after_bad(fresh, [], tried, _bad_slots):
                     break
                 _patrol_sleep(2); _dp = ocr_safe()
                 if _dp is None or is_live_list(_dp):
                     break
-                room_frame(room, _dp); _last_d[0] = _dp; fresh = icon_candidates(icon_hits(_dp))
-            merged = []
-            _src_c = fresh if fresh else cands  # 有实测图标只点实测槽位,空槽132/217不再盲点
-            for c in _src_c:
-                if all(not (abs(c[0] - tx) < 40 and abs(c[1] - ty) < 25) for tx, ty in tried) and \
-                        all(abs(c[0] - u[0]) >= 40 for u in merged):
-                    merged.append(c)
-            cands = merged
+                room_frame(room, _dp); _last_d[0] = _dp; fresh = _fresh_panel_cands(room, _dp)
+            cands = _panel_cands_after_bad(fresh, cands, tried, _bad_slots)  # 实测优先,未试兜底槽保留,坏槽不重试
             continue
-        if ok and (classify_panel(txt) == "discount" or is_diamond_bag(txt)) and cands:
+        if ok and (classify_panel(txt) == "discount" or is_diamond_bag(txt)) and cands \
+                and not any(k in txt for k in ("去发表评论", "参与条件", "人已参加", "超级福袋", "福袋奖品")):
             # 满减/折扣页不是福袋页(2026-12-29旭旭宝宝19:16点左槽开满减页整房跳过,
-            # 07:26/07:19图标没试): 关掉换下一个槽位, 不整房放弃
+            # 07:26/07:19图标没试): 关掉换下一个槽位, 不整房放弃。
+            # 但已读到去发表评论/参与条件等真福袋面板标记时, 面板已经打开
+            # (2026-12-31陈伯01:08左槽开总1000钻石福袋面板, 旧逻辑当满减/
+            # 钻石页关掉, 再点中槽会员红包, 两槽都记坏记panelfail退房,
+            # 01:09/01:12重复进房同错连漏): 交回handle_panel按奖品分类
+            # 跳过/参加, 不关真面板、不记打开失败。
             _bad_slots.add(cx); COUPON_SLOTS.add(cx); _taps[0] = max(0, _taps[0]-1); _bag_tap_refund(room)
             alog(room, "点图标", f"({cx},{cy})打开的是满减/钻石页, 关掉换下一个图标", t0)
             if _is_guarding(): return d
             key(4); _patrol_sleep(3); d2 = ocr_safe(); room_frame(room, d2)
             if d2 is None or is_live_list(d2):
                 return None
-            fresh = icon_candidates(icon_hits(d2))
+            fresh = _fresh_panel_cands(room, d2)
             for _poll_i in range(3):  # 福袋图标晚渲染:关满减/红包页后等新槽位出现再点,不盲点空槽耗6次
-                if any(all(not (abs(c[0] - tx) < 40 and abs(c[1] - ty) < 25) for tx, ty in tried) for c in fresh):
+                if _panel_cands_after_bad(fresh, [], tried, _bad_slots):
                     break
                 _patrol_sleep(2); _dp = ocr_safe()
                 if _dp is None or is_live_list(_dp):
                     break
-                room_frame(room, _dp); _last_d[0] = _dp; fresh = icon_candidates(icon_hits(_dp))
-            merged = []
-            _src_c = fresh if fresh else cands  # 有实测图标只点实测槽位,空槽132/217不再盲点
-            for c in _src_c:
-                if all(not (abs(c[0] - tx) < 40 and abs(c[1] - ty) < 25) for tx, ty in tried) and \
-                        all(abs(c[0] - u[0]) >= 40 for u in merged):
-                    merged.append(c)
-            cands = merged
+                room_frame(room, _dp); _last_d[0] = _dp; fresh = _fresh_panel_cands(room, _dp)
+            cands = _panel_cands_after_bad(fresh, cands, tried, _bad_slots)  # 实测优先,未试兜底槽保留,坏槽不重试
             continue
         if ok:
             globals()["LAST_PANEL_SLOT"] = (cx, cy)
             return d
-        # 未打开: 用本次读屏复核图标位置, 下一次换边
-        fresh = icon_candidates(icon_hits(d))
-        merged = []
-        for c in fresh + cands:
-            if all(not (abs(c[0] - tx) < 40 and abs(c[1] - ty) < 25) for tx, ty in tried) and \
-                    all(abs(c[0] - u[0]) >= 40 for u in merged):
-                merged.append(c)
-        cands = merged
+        # 未打开: 用本次读屏复核图标位置, 下一次换边; 已证实红包/满减坏槽不重试
+        # (2026-12-30 23:47旭旭145槽未打开后fresh左槽底边又误开红包页)
+        fresh = _fresh_panel_cands(room, d)
+        cands = _panel_cands_after_bad(fresh, cands, tried, _bad_slots)
     return None
 
 def diamond_fee(txt):
@@ -8158,6 +8202,7 @@ def handle_panel(room, d, _retry=0, expected=None):
             _watched = max(float(_panel_watched or 0), _stay)
             _watch_kw = {"watch_required_min": _required,
                          "watch_watched_s": round(_watched, 1)}
+            diag_shot(room, "watch-before")
             _watch_lead_s = _b5.watch_return_lead_s(
                 _required, CFG.get("return_lead_s", 180))
             # 同轮已有队列条目/用户提醒票也补上观看要求, 返房时刻
@@ -8197,6 +8242,7 @@ def handle_panel(room, d, _retry=0, expected=None):
                          f"不提前点参加")
                     write_status(room, "观看累计",
                                  f"看{_required}分钟任务累计中")
+                    diag_shot(room, "watch-during", force=True)
                     _patrol_sleep(_wait)
                     _d2 = ocr_safe()
                     if _d2 is not None and "超级福袋" in panel(_d2)[0]:
