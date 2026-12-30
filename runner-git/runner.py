@@ -4129,6 +4129,11 @@ def effective_return_lead(q, configured_lead):
         lead = max(0.0, float(configured_lead))
     except (TypeError, ValueError):
         lead = 120.0
+    _watch_min = q.get("watch_required_min")
+    if _watch_min:
+        # 观看任务轮次: 提前量=观看分钟*60+90秒操作余量, 覆盖
+        # 低价值120秒上限和用户提醒原提前量, 否则返房时看不够。
+        return max(lead, float(_watch_min) * 60 + 90)
     if q.get("shared_from") == "user" or q.get("_recover_guard"):
         return lead
     if is_low_value_phone(q.get("prize")):
@@ -4203,6 +4208,8 @@ def _division_defer_join(cfg, q, peer, now):
         return False
     if q.get("shared_from") == "user" or q.get("_recover_guard"):
         return False
+    if q.get("watch_required_min"):
+        return False  # 观看任务不让轮: 发现台提前进房累计, 让给对方会丢观看进度
     if not _peer_alive_now(peer, now) or _peer_guarding(peer, now):
         return False
     return float(q.get("draw", 0) or 0) - now > 75
@@ -4231,7 +4238,8 @@ def _division_wait(wait_s):
         while time.time() < end:
             import_user_queue()
             now = time.time()
-            if any(float(q.get("draw", 0) or 0) - now <= CFG.get("return_lead_s", 180)
+            if any(float(q.get("draw", 0) or 0) - now
+                   <= effective_return_lead(q, CFG.get("return_lead_s", 180))
                    for q in queue):
                 return
             time.sleep(min(2.0, max(0.0, end - time.time())))
@@ -8132,29 +8140,85 @@ def handle_panel(room, d, _retry=0, expected=None):
                  f"平板奖品{prize}: 当前iPhone福袋房{_iphone_rooms}间"
                  f">=5, 跳过记原因({_tdec['reason']}), 不冷却整时段")
             return "skip"
+    _watch_kw = {}
+    _watch_lead_s = 0.0
     if _b5 is not None:
-        # batch5 5.2 watch duration: required vs watched (this room
-        # stay since entry; unknown never assumed enough) vs
-        # remaining, operation time included.
+        # 观看任务(2026-12-30用户定, 例张白鸽看播3分钟): 不是进去
+        # 就能参加。面板读到"观看直播N分钟"就记进队列, 返房提前量
+        # 按N分钟+90秒操作余量算(effective_return_lead), 提前进房
+        # 留房累计观看, 参加前核观看达成才点参加; 剩余不够看满的
+        # 不点参加记跳过。只认观看任务自身进度, 评论等其他任务
+        # "已达成"不填观看秒数; 进度读不到按已看0留房看满全程。
         _wtask = _b5.parse_watch_task(txt, texts(d))
         _required = _wtask["required_min"]
-        if _required is not None:
-            # 只认观看任务自身进度+实际停留操作耗时; 评论等其他
-            # 任务"已达成"不填观看秒数
-            if _wtask["watched_s"] is not None:
-                _watched = _wtask["watched_s"]
-            elif _ENTERED_AT.get(room):
-                _watched = time.time() - _ENTERED_AT[room]
-            else:
-                _watched = None
-            _wdec = _b5.watch_duration_decision(
-                _required, _watched, secs, operation_s=30)
-            if not _wdec["allow"]:
+        if _required is not None and secs:
+            _panel_watched = _wtask["watched_s"]
+            _stay = (time.time() - _ENTERED_AT[room]
+                     if _ENTERED_AT.get(room) else 0.0)
+            _watched = max(float(_panel_watched or 0), _stay)
+            _watch_kw = {"watch_required_min": _required,
+                         "watch_watched_s": round(_watched, 1)}
+            _watch_lead_s = _b5.watch_return_lead_s(
+                _required, CFG.get("return_lead_s", 180))
+            # 同轮已有队列条目/用户提醒票也补上观看要求, 返房时刻
+            # 随之提前; 不补的话按普通提前量返房必然看不够。
+            for _q in queue:
+                if (room_key(_q.get("room", "")) == room_key(room)
+                        and abs(float(_q.get("draw", 0) or 0)
+                                - (time.time() + secs)) < 90):
+                    _q.update(_watch_kw)
+            if expected is not None:
+                expected.update(_watch_kw)
+            save_queue()
+            _panel_achieved = (_panel_watched is not None
+                               and _panel_watched >= _required * 60)
+            _wdec = _b5.watch_join_decision(_required, _watched, secs)
+            if _wdec["action"] == "skip":
                 alog(room, "跳过",
-                     f"观看时长要求{_required}分钟 已看{_watched} "
-                     f"剩余{secs}秒不够/未知, 跳过记原因"
-                     f"({_wdec['reason']})")
+                     f"观看任务要求看{_required}分钟, 已看"
+                     f"{_watched:.0f}秒, 剩余{secs}秒不够看满+参加"
+                     f"操作, 不点参加")
                 return "skip"
+            if not _panel_achieved and secs <= _watch_lead_s:
+                # 已到观看返房窗口: 留在本房累计, 不离开不点参加,
+                # 看满后重读面板核"已达成"再走参加。已留满但面板
+                # 进度仍读不到时只多等10秒复读一次, 不无限等。
+                _need = _wdec["need_watch_s"]
+                if _need <= 0 and _retry >= 1:
+                    alog(room, "观看任务",
+                         f"已留房{_stay:.0f}秒满{_required}分钟, "
+                         f"面板进度仍读不到, 按已看满参加")
+                elif _retry < 3:
+                    _wait = min(_need + 5 if _need > 0 else 10,
+                                max(0.0, secs - 35))
+                    alog(room, "观看任务",
+                         f"要求看{_required}分钟, 已看{_watched:.0f}秒"
+                         f"未达成, 留房累计{_wait:.0f}秒后再核, "
+                         f"不提前点参加")
+                    write_status(room, "观看累计",
+                                 f"看{_required}分钟任务累计中")
+                    _patrol_sleep(_wait)
+                    _d2 = ocr_safe()
+                    if _d2 is not None and "超级福袋" in panel(_d2)[0]:
+                        return handle_panel(room, _d2,
+                                            _retry=_retry + 1,
+                                            expected=expected)
+                    if _d2 is not None and not is_live_list(_d2):
+                        room_frame(room, _d2)
+                        _hit = icon_hits(_d2)
+                        if _hit:
+                            _d3 = open_panel(room, _hit)
+                            if _d3 is not None:
+                                return handle_panel(
+                                    room, _d3, _retry=_retry + 1,
+                                    expected=expected)
+                    alog(room, "观看任务", "累计后重读面板失败, 本轮不参加")
+                    return "fail"
+            elif not _panel_achieved:
+                alog(room, "观看任务",
+                     f"要求看{_required}分钟, 记队列开奖前"
+                     f"{_watch_lead_s:.0f}秒提前返房留房累计, "
+                     f"达成才参加")
     elif re.search(r"观看直播\s*\d+\s*分钟", txt) and "已达成" not in txt:
         alog(room, "跳过", "有观看时长要求"); return "skip"
     if secs is None:
@@ -8171,11 +8235,11 @@ def handle_panel(room, d, _retry=0, expected=None):
     _same_room_next = bool((globals().get("_SAME_ROOM_NEXT") or [False])[0]
                            and secs is not None
                            and secs <= 180)
-    if secs > CFG["return_lead_s"] and not _same_room_next:
+    if secs > max(CFG["return_lead_s"], _watch_lead_s) and not _same_room_next:
         if any(room_key(q.get("room","")) == room_key(room) and q.get("prize") == prize and abs(q["draw"] - (time.time() + secs)) < 90 for q in queue):
             alog(room, "查房发现", f"{prize} 与队列同房同奖品同批次，去重")
             return "queued"
-        queue.append(_queue_entry(room, prize, time.time() + secs, page_kind=_kind, observation=observation))
+        queue.append(_queue_entry(room, prize, time.time() + secs, page_kind=_kind, observation=observation, **_watch_kw))
         queue.sort(key=lambda q: q["draw"]); save_queue()
         alog(room, "查房发现", f"{prize} 真实开奖{drawt}（剩余{secs}秒>{CFG['return_lead_s']}）记队列离开",
              countdown_s=secs, prize=prize, draw_at=drawt)
@@ -8184,7 +8248,7 @@ def handle_panel(room, d, _retry=0, expected=None):
         alog(room, "查房发现", f"[只读]{prize} 剩余{secs}秒真实开奖{drawt}，只读模式不参加",
              countdown_s=secs, prize=prize, draw_at=drawt)
         if not any(room_key(q.get("room","")) == room_key(room) and q.get("prize") == prize and abs(q["draw"] - (time.time() + secs)) < 90 for q in queue):
-            queue.append(_queue_entry(room, prize, time.time() + secs, page_kind=_kind, observation=observation))
+            queue.append(_queue_entry(room, prize, time.time() + secs, page_kind=_kind, observation=observation, **_watch_kw))
             queue.sort(key=lambda q: q["draw"]); save_queue()
         return "readonly"
     _low_block = xiaomi_low_gate_block(room, prize, secs)
@@ -8228,7 +8292,7 @@ def handle_panel(room, d, _retry=0, expected=None):
                     YIELD_EVENTS.append({"ts": time.time(), "room": room, "draw": _draw,
                                          "target": _takeover})
                     if _act == "redirect_near" and not any(room_key(q.get("room", "")) == room_key(room) and abs(q["draw"] - _draw) < 90 for q in queue):
-                        queue.append(_queue_entry(room, prize, _draw, observation=observation))
+                        queue.append(_queue_entry(room, prize, _draw, observation=observation, **_watch_kw))
                     if _takeover and not any(room_key(q.get("room", "")) == room_key(_takeover["room"]) and abs(q["draw"] - _takeover["draw"]) < 90 for q in queue):
                         queue.append(_takeover)
                         alog(_takeover["room"], "协同", f"让位接管任务已建 {iso(_takeover['draw'])}开奖, 才退本轮")
@@ -8258,12 +8322,12 @@ def handle_panel(room, d, _retry=0, expected=None):
         YIELD_EVENTS.append({"ts": time.time(), "room": room, "draw": time.time() + secs,
                              "target": {"room": cq["room"], "prize": cq.get("prize"), "draw": cq["draw"]}})
         return "skip"
-    if secs > CFG["join_at_s"] and not _same_room_next:
+    if secs > CFG["join_at_s"] and not _same_room_next and not _watch_kw:
         # 未参加不房内干等(Codex P1 165秒空等): 记队列离开巡未覆盖, 临近返房
         # 同房下一轮<=180专用路径不走此入队分支(小米121/180留房)
         _draw = time.time() + secs
         if not any(room_key(q.get("room","")) == room_key(room) and abs(q["draw"] - _draw) < 90 for q in queue):
-            queue.append(_queue_entry(room, prize, _draw, observation=observation))
+            queue.append(_queue_entry(room, prize, _draw, observation=observation, **_watch_kw))
             queue.sort(key=lambda q: q["draw"]); save_queue()
         alog(room, "查房发现", f"剩余{secs}秒>{CFG['join_at_s']}记队列离开巡房, 不房内干等")
         return "queued"
@@ -9290,7 +9354,7 @@ def return_to(q):
     if q.get("followed_known") is False:
         alog(room, "协同", "共享轮本账号未关注该主播, 列表找不到不返房找, 交已关注的对方守(2026-12-17孙铱/宜婴实测)")
         return
-    if q["draw"] - time.time() > CFG["return_lead_s"]:
+    if q["draw"] - time.time() > effective_return_lead(q, CFG["return_lead_s"]):
         return "retain"  # 未到返房时间不认领不空等, 主循环巡房(Codex二轮: 原先认领后retain, 重选时自拦丢轮)
     _b5m = globals().get("batch5_module")
     _b5_on = _b5m is not None and _b5m() is not None
