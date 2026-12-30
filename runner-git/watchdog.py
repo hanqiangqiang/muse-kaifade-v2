@@ -1247,7 +1247,7 @@ def page_review():
             lk = read_lock() if DeviceLock is not None else None
         except Exception:
             lk = None
-        if act_age > 180 and not (lk and lk.get("owner") == "runner" and pid_alive(lk.get("pid"), lk.get("started_at"))):
+        if not (lk and lk.get("owner") == "runner" and pid_alive(lk.get("pid"), lk.get("started_at"))):
             resume_dead_runner(iso(), act_age, brw_age)
         return
     if not in_active_window(browse_age_s=brw_age, guard=guarding()):
@@ -1255,7 +1255,7 @@ def page_review():
     guard = guarding(); runner_active = act_age < 90
     try: failure_rate_check()
     except Exception: pass
-    if guard and act_age > 180 and _pj_future() and DeviceLock is not None:
+    if guard and _pj_future() and DeviceLock is not None:
         # 仅重启已死的守房进程，活锁或维护锁由原函数判断，不走页面操作。
         if not _stop_present_for_log():
             resume_dead_runner(iso(), act_age, brw_age, wait_cap_s=0)

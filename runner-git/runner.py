@@ -1236,6 +1236,7 @@ def _pick_patrol_candidate_b6(rooms, now, flips_exhausted=False):
                         "counts": cl.counts()}
             if not flips_exhausted:
                 return {"action": "need_flip", "room": dec["room"],
+                        "empty_reason": mod.EMPTY_TEMPORARILY_UNABLE,
                         "counts": cl.counts()}
             cl.mark_missed(
                 dec["room"], now,
@@ -8980,6 +8981,9 @@ def find_in_list(room, deadline=None, record=None):
         return _find_in_list_inner(room, deadline, record=record)
     except PatrolYield:
         return None
+    except Exception as e:
+        alog(room, "返房找卡", f"识图/通道异常按未找到处理不崩: {e}")
+        return None
     finally:
         _PATROL_CUTOFF[0] = previous
 
@@ -8998,7 +9002,7 @@ def _card_partial_hit(name, room):
     need = max(2, (len(r) + 1) // 2)
     for ln in range(len(r), need - 1, -1):
         for i in range(len(r) - ln + 1):
-            if r[i:i+ln] in n:
+            if (i == 0 or i + ln == len(r)) and r[i:i+ln] in n:
                 return True
     return False
 
