@@ -74,7 +74,8 @@ def load_config():
            "icon_wait_extend_s": 0,
            "organize_start": "03:00", "organize_end": "08:00",
            "gap_start": "15:00", "gap_end": "20:00", "night_gap_start": "01:30", "night_gap_end": "03:00",
-           "afternoon_value_date": "", "afternoon_value_min": 2000,
+           "afternoon_value_date": "", "afternoon_value_start": "", "afternoon_value_min": 2000,
+           "afternoon_draw_date": "", "afternoon_draw_end": "17:00",
            # batch1 (spec 1.2/1.3): shadow classification + raw events,
            # record-only, per-device switches, default off = pre-batch1
            "batch1_shadow_enabled": False, "batch1_events_enabled": False,
@@ -156,8 +157,9 @@ def _in_window(cur, start, end):
         return False
     return start <= cur < end if start < end else (cur >= start or cur < end)
 def afternoon_value_active(dt=None, cfg=None):
-    """指定日期15:00-20:00只抽价值超过afternoon_value_min的例外窗。
-    2026-12-29用户定当天一直抽、只参加奖品价值超过2000元, 20:00接回黄金时段。
+    """指定日期下午例外窗: afternoon_value_start(缺省15:00)-20:00,
+    非原范围奖品价值超过afternoon_value_min也可抽; 原手机/iPad/MacBook照抽。
+    2026-12-30用户定当天17:00-20:00超过2000元产品也抽, 20:00接回黄金时段原范围。
     日期不匹配即不生效, 不改变平日中间时段不抽。"""
     cfg = CFG if cfg is None else cfg
     date = str(cfg.get("afternoon_value_date") or "")
@@ -165,14 +167,36 @@ def afternoon_value_active(dt=None, cfg=None):
         return False
     dt = dt or now_dt(); cur = dt.hour * 60 + dt.minute
     return dt.strftime("%Y-%m-%d") == date and _in_window(
-        cur, _hhmm_min(cfg.get("gap_start", "15:00"), 900),
+        cur, _hhmm_min(cfg.get("afternoon_value_start") or cfg.get("gap_start", "15:00"), 900),
         _hhmm_min(cfg.get("gap_end", "20:00"), 1200))
+def afternoon_value_eligible(txt="", seg="", prize="", dt=None, cfg=None):
+    """下午例外窗内奖品价值是否超过门槛; 返回(eligible, value_yuan)。"""
+    cfg = CFG if cfg is None else cfg
+    if not afternoon_value_active(dt, cfg):
+        return False, None
+    val = prize_value_yuan(txt, seg, prize)
+    try:
+        minimum = float(cfg.get("afternoon_value_min") or 2000)
+    except Exception:
+        minimum = 2000
+    return (val is not None and val > minimum), val
+def afternoon_draw_active(dt=None, cfg=None):
+    """指定日期下午临时抽奖窗(2026-12-30用户定15:00-17:00验证四件调整,
+    按正常奖品规则抽, 17:00停抽20:00接回黄金时段; 日期不匹配不生效)。"""
+    cfg = CFG if cfg is None else cfg
+    date = str(cfg.get("afternoon_draw_date") or "")
+    if not date:
+        return False
+    dt = dt or now_dt(); cur = dt.hour * 60 + dt.minute
+    return dt.strftime("%Y-%m-%d") == date and _in_window(
+        cur, _hhmm_min(cfg.get("gap_start", "15:00"), 900),
+        _hhmm_min(cfg.get("afternoon_draw_end", "17:00"), 1020))
 def in_gap_window(dt=None, cfg=None):
     # 停抽待命窗: 中间15:00-20:00 + 2026-12-19用户定01:30-03:00不抽待命到03:00整理
     cfg = CFG if cfg is None else cfg
     dt = dt or now_dt(); cur = dt.hour * 60 + dt.minute
     afternoon_gap = _in_window(cur, _hhmm_min(cfg.get("gap_start", "15:00"), 900), _hhmm_min(cfg.get("gap_end", "20:00"), 1200))
-    if afternoon_gap and afternoon_value_active(dt, cfg):
+    if afternoon_gap and (afternoon_value_active(dt, cfg) or afternoon_draw_active(dt, cfg)):
         afternoon_gap = False
     return (afternoon_gap
             or _in_window(cur, _hhmm_min(cfg.get("night_gap_start", "01:30"), 90), _hhmm_min(cfg.get("night_gap_end", "03:00"), 180)))
@@ -201,7 +225,7 @@ def gap_browse_slot(dt=None, cfg=None):
     与20:00整都不刷(brushboard.afternoon_slot); 抽奖时段门in_gap_window
     本身不变。"""
     dt = dt or now_dt()
-    if afternoon_value_active(dt, cfg):
+    if afternoon_value_active(dt, cfg) or afternoon_draw_active(dt, cfg):
         return None
     _b7m = globals().get("batch7_module")
     _b7 = _b7m() if _b7m is not None else None
@@ -930,6 +954,10 @@ def _patrol_apply_peer(now):
     # 对方队列奖品发现也共用停巡记录(读清奖品才触发)
     for _q in peer.get("queue") or []:
         if _q.get("room") and _q.get("prize") and _q.get("draw", 0) > now:
+            # 例外窗内对方已排队的明确非原范围奖品, 是对方按>门槛放行的轮,
+            # 不在本机记整小时停巡, 否则供给扩了巡房却被停掉。
+            if afternoon_value_active() and explicit_non_target_product(_q["prize"]):
+                continue
             gate.record_discovery(_q["room"], _q["prize"], now,
                                   read_clear=True, source="peer_queue")
     cl.expire_peer_claims(now)
@@ -982,6 +1010,8 @@ def _record_non_iphone_gate(room, prize_text, prize_display=None,
     gate = _non_iphone_gate()
     now = time.time()
     display = prize_display or clean_prize_name(prize_text) or prize_text
+    if afternoon_value_eligible(prize_text, prize_text, display)[0]:
+        return False  # 例外窗>门槛奖品可抽, 不记整小时停巡
     _existing = gate.stop_record(room, now)
     if _existing and _existing.get("category") == \
             mod.prize_category(prize_text, room=room) and \
@@ -1149,6 +1179,12 @@ def _patrol_mark_result(room, result):
                          read_clear=True,
                          draw=_rst.get("last_draw_at") or 0,
                          host=entry.room)
+        elif result == "wrong_room" and int(getattr(entry, "attempts", 0) or 0) == 0:
+            # 2026-12-30用户批准: 进房页面不对已截图(entry-wrong-page), 只重试一次;
+            # 第一次先去下一间, 1分钟后再回来, 不在一间耗90秒(刘媛媛13:48实测)。
+            entry.attempts = 1
+            cl.mark_deferred(entry.room, now, reason="wrong_room_retry60",
+                             cooldown_until=now + 60)
         elif result in _PATROL_DEFERRED_RESULTS:
             cl.mark_deferred(
                 entry.room, now, reason=result,
@@ -3179,7 +3215,7 @@ def no_icon_cooldown_s(room, consecutive):
     _b6 = _b6m() if _b6m is not None else None
     if _b6 is not None:
         return _b6.no_icon_cooldown_s(consecutive)
-    return 900 if consecutive >= 2 else 300
+    return 900 if consecutive >= 3 else 600 if consecutive == 2 else 300
 def non_target_cooldown_s(streak):
     return NON_TARGET_COOLDOWN[min(max(streak, 1), len(NON_TARGET_COOLDOWN)) - 1]
 def room_next_scan(room):
@@ -3200,8 +3236,12 @@ def record_no_icon(room, complete=True, reason=None):
     # batch1: complete observation, no bag -> layer1 only
     batch1_record("record_entry", _B1_CTX.get("round_id")
                   or "entry:%s:%d" % (room, int(now)), room, "no_bag")
-    wait_s = no_icon_cooldown_s(room, st["consecutive_no_icon"])
-    st["next_scan_at"] = max(now + wait_s, st.get("period_skip_until") or 0)
+    wait_s = min(no_icon_cooldown_s(room, st["consecutive_no_icon"]), 900)
+    _psu = st.get("period_skip_until") or 0
+    _hour_end = now - (now % 3600) + 3600
+    # 2026-12-30: 无图标冷却封顶15分钟; 只有本自然小时内到期的明确非目标整点跳过才保留,
+    # 过期/跨小时的旧period_skip不得把无图标冷却拖到48分钟(国岳14:10实测)。
+    st["next_scan_at"] = max(now + wait_s, _psu if now < _psu <= _hour_end else 0)
     nobag_until[rk] = st["next_scan_at"]; save_room_state()
     return int(st["next_scan_at"] - now), st["consecutive_no_icon"]
 def record_icon_found(room):
@@ -6332,7 +6372,7 @@ def _after_draw_read_next(room, draw_epoch, frame=None):
     if clean2 and ("平板" in clean2 or explicit_non_target_product(seg2)):
         prize2 = clean2
     kind2 = classify_panel(txt2, seg2, room)
-    eligible = kind2 == "target"
+    eligible = kind2 == "target" or afternoon_value_eligible(txt2, seg2, prize2)[0]
     # 读清下一轮入队/留房都记停巡(6.2旁路闭合)
     if kind2 in ("target", "nontarget") and secs2 is not None:
         _rg = globals().get("_record_non_iphone_gate")
@@ -7974,15 +8014,15 @@ def handle_panel(room, d, _retry=0, expected=None):
             alog(room, "返房", "面板与原队列开奖不符，不转用认领或点名资格")
             return "retry_queue"
     is_target = (_kind == "target")
-    if afternoon_value_active():
-        _val = prize_value_yuan(txt, seg, prize)
+    if afternoon_value_active() and not is_target:
+        _eligible, _val = afternoon_value_eligible(txt, seg, prize)
         _min = float(CFG.get("afternoon_value_min") or 2000)
-        if _val is None or _val <= _min:
-            alog(room, "跳过", f"下午只抽超过{_min:.0f}元: 奖品{prize}价值{_val}未超过, 不参加",
+        if not _eligible:
+            alog(room, "跳过", f"下午非原范围只抽超过{_min:.0f}元: 奖品{prize}价值{_val}未超过, 不参加",
                  countdown_s=secs, prize=prize)
             return "skip"
         is_target = True
-        alog(room, "查房发现", f"下午只抽超过{_min:.0f}元: 奖品{prize}价值{_val}元放行",
+        alog(room, "查房发现", f"下午超过{_min:.0f}元产品也抽: 奖品{prize}价值{_val}元放行",
              countdown_s=secs, prize=prize)
     if is_target:
         record_target_prize(room, prize)
@@ -8069,8 +8109,8 @@ def handle_panel(room, d, _retry=0, expected=None):
         alog(room, "跳过", "有观看时长要求"); return "skip"
     if secs is None:
         alog(room, "跳过", "倒计时未读到，不参加"); return "fail"
-    if secs < 25 and _retry == 0:
-        # 临开奖才发现: 点下去面板翻下一轮易误参加锁房; 等开奖后读下一轮记队列
+    if secs < 15 and _retry == 0:
+        # 2026-12-30用户批准: 剩余15秒以上面板已打开就试参加(琦儿剩22秒曾放弃); <15秒才等开奖后读下一轮
         alog(room, "跳过", f"剩余{secs}秒太紧不点参加，等开奖后读下一轮")
         _patrol_sleep(secs + 6); d2 = ocr_safe()
         room_frame(room, d2)
