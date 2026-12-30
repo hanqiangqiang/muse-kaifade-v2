@@ -8214,6 +8214,11 @@ def handle_panel(room, d, _retry=0, expected=None):
                                     expected=expected)
                     alog(room, "观看任务", "累计后重读面板失败, 本轮不参加")
                     return "fail"
+                elif _need > 0:
+                    alog(room, "跳过",
+                         f"观看任务重试用完仍未达成(还差{_need:.0f}秒), "
+                         f"不点参加")
+                    return "skip"
             elif not _panel_achieved:
                 alog(room, "观看任务",
                      f"要求看{_required}分钟, 记队列开奖前"
