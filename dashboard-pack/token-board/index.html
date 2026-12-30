@@ -1,0 +1,2081 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Token 用量</title><style>:root{
+ color-scheme:light dark;
+ --bg:light-dark(#f4f6fb,#0c111d);--paper:light-dark(#fff,#171e2c);--ink:light-dark(#151e34,#f0f4ff);--muted:light-dark(#606c82,#acbad2);--line:light-dark(#e7ebf3,#303a4e);--soft:light-dark(#eef1f7,#252f42);
+ --blue:light-dark(#245ae5,#89afff);--violet:light-dark(#7042c0,#c0a6ff);--green:light-dark(#087457,#60dec0);--amber:light-dark(#995300,#ffc477);--red:light-dark(#bc2d36,#ff9398);
+ --shadow:0 3px 12px #11244604,0 1px 2px #11244605;--gap:20px;--pad:24px
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 "Inter","Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums; -webkit-font-smoothing:antialiased}
+.wrap{width:94%;max-width:1440px;margin:auto}
+button,select,summary{font:inherit;color:inherit;border:0;background:none;cursor:pointer;min-height:44px;padding:0;touch-action:manipulation}
+button:disabled{opacity:.28;cursor:auto}
+button:hover:not(:disabled),summary:hover{color:var(--blue)}
+button,summary,.flex,.status,.period,.pin,.badge,.id,.def,.tools,.logo,.supply,h1,h2,.filters,.updated b,.foot span,.picker,.top small{display:inline-flex;align-items:center;gap:7px}
+button{justify-content:center}
+svg{flex:none;vertical-align:middle}
+b,strong,h1,h2,h3{font-weight:650}
+h1,h2,h3,p,figure{margin:0}
+h1{font-size:28px;letter-spacing:-.7px;gap:16px;flex-wrap:wrap}
+h2{font-size:18px;letter-spacing:-.25px;gap:10px}
+h2 svg{color:var(--blue)}
+h3{font-size:25px;letter-spacing:-.5px}
+small,p,.def,.foot,.labels,footer,.qhead,.tip,.legends{color:var(--muted);font-size:13px;font-weight:400}
+small,.reward{display:block}
+p{padding:10px 0;line-height:1.75}
+.line,.bar,.top,summary{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{background:var(--paper);border-bottom:1px solid var(--line)}
+.bar{height:72px;justify-content:flex-start;gap:44px}
+.logo{font-size:23px;font-weight:700;letter-spacing:-1px;gap:10px}
+.tools{margin-left:auto;gap:14px}
+.tools button{width:44px}
+.picker{position:relative;color:var(--muted);font-size:13px;min-height:44px;max-width:210px}
+.picker select{position:absolute;inset:0;opacity:0;width:100%}
+.picker:focus-within{outline:2px solid}
+.seg{display:flex;padding:3px;background:var(--line);border-radius:12px;gap:2px}
+.seg button{font-weight:500;padding:0 15px;min-width:44px;color:var(--muted);min-height:34px;border-radius:9px;white-space:nowrap;font-size:13px}
+.seg button[aria-pressed=true]{color:var(--blue);background:var(--paper);box-shadow:0 1px 4px #10245314;font-weight:650}
+.tabs{background:none;gap:18px;padding:0}
+.tabs button{position:relative;padding:0 8px;font-size:15px;min-height:72px}
+.tabs button[aria-pressed=true]{box-shadow:none;background:none}
+.tabs button[aria-pressed=true]:after{content:"";position:absolute;bottom:0;height:3px;background:currentColor;left:4px;right:4px;border-radius:4px}
+.top{margin:28px 0 22px}
+.top small{display:flex;margin-top:4px}
+.period,.badge,.pin,.tag,.status{font-size:13px;letter-spacing:0;line-height:1.5}
+.period,.pin,.badge,.notice,.tag{background:color-mix(in srgb,currentColor 9%,var(--paper));border-radius:8px;padding:4px 9px}
+.period,.good{color:var(--green)!important}
+.amber{color:var(--amber)!important}
+.danger{color:var(--red)!important}
+.blue,.noticeBlue{color:var(--blue)!important}
+.violet{color:var(--violet)}
+.filters{gap:14px}
+.notice{display:flex;gap:10px;align-items:center;padding:12px 16px;margin-bottom:16px;font-weight:500}
+.pair,.lower,.tokenGrid,.stack{display:grid;gap:var(--gap)}
+.pair{grid-template-columns:repeat(2,minmax(0,1fr));margin-bottom:var(--gap)}
+.solo{grid-template-columns:1fr}
+.lower{grid-template-columns:minmax(0,1.17fr) minmax(0,1fr);align-items:start}
+.stack{align-content:start;min-width:0}
+section,.panel,dialog{background:var(--paper);border:1px solid var(--line);box-shadow:var(--shadow);padding:var(--pad);border-radius:20px;min-width:0}
+.heading{margin-bottom:16px}
+.d0{--tone:light-dark(#347afb,#82b4ff);--deep:light-dark(#1249bf,#9dc4ff);--wash:light-dark(#e3efff,#14294a)}
+.d1{--tone:light-dark(#ff882d,#ffab69);--deep:light-dark(#b84c08,#ffb273);--wash:light-dark(#ffeddf,#36271f)}
+.d2{--deep:var(--muted)}
+.device{isolation:isolate;position:relative;overflow:hidden;border-color:color-mix(in srgb,var(--tone) 20%,var(--line));background:radial-gradient(ellipse at 99% 6%,color-mix(in srgb,var(--tone) 16%,var(--wash)),transparent 62%),linear-gradient(108deg,var(--paper),var(--wash));padding-bottom:16px;display:flex;flex-direction:column}
+.waves{position:absolute;right:-5%;width:85%;top:4%;height:90%;color:var(--tone);opacity:.18;z-index:-1;mask-image:linear-gradient(90deg,transparent 10%,#000 92%);pointer-events:none}
+.device .flex{gap:12px;font-size:17px}
+.device .flex b{color:var(--deep)}
+.device small{color:color-mix(in srgb,var(--ink) 25%,var(--muted))}
+.badge{color:var(--deep);font-weight:600;border-radius:20px;white-space:nowrap;padding:5px 12px}
+.watch,.idle{margin:24px 0 20px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex:1}
+.idle{min-height:94px;font-size:18px;font-weight:600;flex-wrap:wrap}
+.watch .reward{font-size:16px;margin:3px 0 9px;font-weight:500}
+.tag{color:var(--muted);font-size:11px;display:inline-block;background:var(--soft);padding:1px 5px;border-radius:5px;vertical-align:1px;white-space:nowrap}
+.watch .tag{color:var(--deep);background:color-mix(in srgb,var(--tone) 12%,transparent)}
+.status{font-weight:600;gap:5px}
+.count{text-align:right;flex:none}
+.count strong{font:650 clamp(54px,5.05vw,78px)/1.1 "Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:-.045em;color:var(--deep)}
+.count small{margin-top:6px;font-size:14px}
+.count .frozen{font-size:26px}
+.foot{border-top:1px solid color-mix(in srgb,var(--deep) 13%,transparent);padding-top:14px;color:color-mix(in srgb,var(--ink) 25%,var(--muted));flex-wrap:wrap;gap:6px}
+.foot svg{color:var(--deep)}
+.qrow{display:grid;grid-template-columns:1fr 15% 19% 16%;align-items:center;gap:4px;min-height:68px;border-bottom:1px solid var(--line);padding:7px 0}
+.qrow:last-child{border:0;padding-bottom:0}
+.qrow>:last-child{text-align:right}
+.qrow .flex{gap:14px}
+.qrow .reward,.qhead,.pin{font-size:12px}
+.qrow .reward{color:var(--muted);margin-top:3px}
+.qhead{min-height:auto;padding:0 0 10px}
+em{font-size:13px;color:var(--muted);font-style:normal;font-weight:600}
+.pin{color:var(--blue);padding:2px 6px;gap:3px;white-space:nowrap}
+.id{color:var(--deep);font-size:13px;font-weight:600;white-space:nowrap}
+.id i{width:9px;height:9px;background:currentColor;border-radius:50%;display:inline-block}
+.id.d1 i{border-radius:2px;transform:rotate(45deg)}
+.id.d2 i{background:none;border:1px dashed}
+.remain{font-size:17px}
+.outside,.outside .id{color:var(--muted)}
+.empty{text-align:center;margin:20px 0 0;padding:14px 0;color:var(--muted)}
+.slots{display:flex;gap:6px;margin-top:12px}
+.slots i{flex:1;border:1px dashed var(--muted);border-radius:7px;padding:10px 0;font-style:normal}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);margin:16px 0;gap:4px}
+.stats button{flex-direction:column;gap:2px;align-items:flex-start;font-size:13px}
+.stats button:hover strong{text-decoration:underline}
+.stats strong,.compare strong{font-size:32px;line-height:1.3}
+.stats.minor{border-top:1px solid var(--line);padding-top:14px}
+.minor strong{font-size:21px}
+.stats.two{grid-template-columns:1fr 1fr}
+.def{align-items:flex-start}
+.def svg{margin-top:2px}
+.supply{display:flex;background:var(--bg);border-radius:12px;padding:14px;gap:10px;font-weight:600;margin-bottom:14px}
+.supply svg{color:var(--blue)}
+.supply small{margin-top:3px}
+details{border-top:1px solid var(--line)}
+summary{font-size:13px;font-weight:500;list-style:none;color:var(--muted)}
+summary::-webkit-details-marker{display:none}
+details[open]>summary>svg{transform:rotate(180deg)}
+.score,.queue{padding-bottom:16px}
+.slice>button,.bykind button,.slice details button{width:100%;justify-content:space-between}
+.slice details{margin-left:14px}
+.panel,#log{margin-top:var(--gap)}
+.panel{padding-block:10px}
+.panel h2{color:var(--ink)}
+.bag,.job{display:grid;grid-template-columns:1fr 1.2fr 1.8fr;gap:10px;border-top:1px solid var(--line);padding:12px 0}
+.record{display:grid;grid-template-columns:1fr .8fr 2fr 1.55fr .7fr 1.2fr 1.3fr;gap:10px;align-items:center;padding:14px 0;border-bottom:1px solid var(--line)}
+.labels{padding:0 0 10px}
+.record .reward,.thumb{font-size:12px;color:var(--muted)}
+.thumb{justify-content:flex-start;color:var(--blue)}
+.thumb span,.proof{display:grid;place-items:center;background:linear-gradient(150deg,#52263c,#e44d58);color:white;border-radius:6px;padding:4px}
+.thumb span{width:27px;height:38px}
+.thumb i{width:14px;height:3px;background:#fcd4ab}
+.more{width:100%;color:var(--blue);margin-top:10px}
+dialog{width:min(590px,96%);max-height:85dvh;color:var(--ink);padding:18px}
+dialog::backdrop{background:#06102b66;backdrop-filter:blur(4px)}
+dialog .line button{width:44px}
+.mini .record{grid-template-columns:1fr 1fr;gap:7px}
+.mini .labels{display:none}
+.highlight{border-left:3px solid var(--blue);padding-left:14px}
+.proof{padding:26px 8px;margin:14px auto;max-width:280px;gap:26px;border-radius:18px}
+.proof small,.proof h2{color:white}
+.proof strong{background:#fff1db;color:#89282d;padding:10px;border-radius:22px}
+figure,footer{text-align:center}
+footer{padding:28px 0 42px}
+.skeleton i{display:block;height:24px;width:50%;background:var(--soft);border-radius:8px;margin:12px 0}
+.skeleton i:nth-child(2){height:78px;width:100%}
+
+.tokenTop{margin-bottom:12px}
+.updated{margin-bottom:20px;flex-wrap:wrap;gap:4px}
+.updated b{color:var(--blue);font-size:15px}
+.tokenGrid{grid-template-columns: minmax(350px,34%) minmax(0,1fr);align-items:start}
+.tokenGrid .pair{grid-template-columns:1fr}
+.hero{position:relative;isolation:isolate;overflow:hidden;background:radial-gradient(ellipse at 93% 12%,#427be9,transparent 57%),linear-gradient(125deg,#1739a9,#2359ee 85%);color:white;border:none}
+.hero.purple{background:radial-gradient(ellipse at 93% 12%,#8364e9,transparent 58%),linear-gradient(125deg,#372688,#6642d6)}
+.hero .waves{opacity:.35;color:#b3edff;top:7%;right:-8%;width:85%}
+.hero .line span,.heroFoot{font-size:13px}
+.hero button,.hero button:hover:not(:disabled){margin:18px 0 14px;color:white;gap:10px;align-items:baseline;font-size:16px}
+.hero button svg{align-self:center}
+.hero strong{font-size:64px;line-height:1.15;letter-spacing:-2.5px}
+.flow{display:flex;gap:24px}
+.flow b{margin-left:4px;font-size:16px}
+.heroFoot{border-top:1px solid #ffffff42;padding-top:16px;margin-top:20px}
+.allow{padding:15px 0}
+.allow+.allow{border-top:1px solid var(--line);padding:22px 0 4px}
+.allow>small{margin-top:12px}
+.track{background:var(--soft);height:10px;border-radius:10px;overflow:hidden;margin:12px 0}
+.track i,.barbody i,.legends i{background:light-dark(#4274f3,#84aaff);height:100%;display:block;border-radius:inherit}
+.stripe i,.legends i+i,.barbody u{background:repeating-linear-gradient(130deg,#9761e9 0 4px,#bd9ffb 4px 6px)}
+.legends i{width:10px;height:10px;border-radius:3px;display:inline-block;margin:0 4px 0 10px}
+.plot{display:flex;gap:8px;margin:22px 0 0}
+.axis{display:flex;flex-direction:column;justify-content:space-between;margin:-9px 0 22px;color:var(--muted);font-size:12px;min-width:18px;text-align:right}
+.columns{flex:1;display:flex;position:relative;min-width:0}
+.columns:before{content:'';position:absolute;inset:0 0 30px;background:linear-gradient(to bottom,var(--line) 1px,transparent 1px) 0 0/100% 25%;border-bottom:1px solid var(--line)}
+.columns button{flex:1 1 0px;padding:0;position:relative;flex-direction:column;gap:0;color:var(--muted);font-size:12px;min-width:0;border-radius:10px}
+.columns button>span:last-child{min-width:0;height:30px;line-height:30px}
+.barbody{min-width:0;height:178px;display:flex;align-items:flex-end;justify-content:center;width:100%}
+.barbody i{width:53%;max-width:44px;border-radius:6px 6px 0 0;overflow:hidden;background:light-dark(#799dfa,#6689dc)}
+.barbody u{display:block}
+.columns button[aria-pressed=true],.columns button:hover{background:color-mix(in srgb,var(--blue) 9%,transparent);color:var(--blue);font-weight:700}
+.columns button[aria-pressed=true] i{background:var(--blue)}
+.columns button[aria-pressed=true]>span:last-child{text-decoration:underline;text-underline-offset:4px}
+.pager small{text-align:center}.pager button{flex:none;width:44px;color:var(--muted)}
+.trend{padding-bottom:8px}
+ .columns{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}
+ .allow .line{flex-wrap:wrap;gap:4px}
+ .costSplit{font-size:12px;color:var(--muted);padding:6px 0 10px}
+ .supply{text-align:left;width:100%;justify-content:flex-start}
+ .supply>div{flex:1}
+ .supply small{line-height:1.6}
+ #dialog .badge{white-space:normal}
+ #dialog .bag{grid-template-columns:1fr 1fr}
+ #dialog .bag small{grid-column:span 2}
+ .top>.seg.accounts button{white-space:nowrap}
+ @media(max-width:719px){.picker{max-width:92px}.top small{font-size:13px}.supply{padding:12px}.score .heading{margin-bottom:4px}}
+ @media(max-width:359px){.picker{max-width:75px}}
+ .trend .line:has(button:disabled+small+button:disabled) button{visibility:hidden}
+ .id.d2{white-space:normal}
+ .minor button:has(span){min-width:0}
+ .mini .record .thumb{justify-content:flex-start}
+ @media(min-width:1100px){.lower:not(:has(.score details[open])) .score{min-height:100%;display:flex;flex-direction:column;justify-content:space-between}.score .heading{margin-bottom:6px}.score .supply{margin-top:8px}}
+ @media(max-width:719px){.queue .qrow .tag{font-size:10px}.record .tag{display:none}.filters .seg button{padding:0 4px}}
+.tip{margin-bottom:6px}
+.typeRow{display:grid;align-items:center;grid-template-columns:135px 1fr 90px 76px 80px;gap:12px;min-height:39px}
+.typeRow>:nth-child(n+3){text-align:right}
+.typeRow .track{height:7px}
+.typeRow:last-of-type i{background:var(--muted)}
+#detail{padding-bottom:10px;scroll-margin:12px}
+#detail details{margin-top:12px}
+.transfer{margin-bottom:var(--gap);padding-bottom:10px}
+.compare{display:grid;grid-template-columns:1.2fr 1fr 1fr;align-items:center;gap:12px}
+.compare strong{color:var(--blue)}
+.compare b{font-size:22px}
+@media(min-width:1100px){
+ .queue{min-height:100%}
+ .lower:has(.score details[open]) .queue{min-height:auto}
+}
+@media(max-width:1099px){
+ :root{--gap:16px;--pad:20px}
+ .bar{gap:25px}
+ .lower,.tokenGrid{grid-template-columns:1fr}
+ .tokenGrid>.stack:first-child{grid-template-columns:1fr 1fr}
+ .hero{display:flex;flex-direction:column;justify-content:center}
+ .hero button{justify-content:flex-start}
+ .watch{margin:18px 0}
+ .count strong{font-size:46px}
+ .watch .reward,.device .flex{font-size:14px}
+ .device .flex{gap:5px}
+ .device .flex svg{width:36px}
+ .badge{font-size:12px;padding:4px 7px}
+ .record{grid-template-columns:1fr .75fr 1.6fr 1.6fr .7fr 1.1fr 1fr;font-size:13px}
+ .stats button{align-items:center}
+ .seg button{padding:0 11px}
+ .top{flex-wrap:wrap}
+}
+@media(max-width:899px){
+ .pair,.tokenGrid>.stack:first-child{grid-template-columns:1fr}
+ .record{grid-template-columns:1fr 1fr 1.6fr;gap:8px}
+ .labels{display:none}
+ .logo{font-size:0;gap:0}
+ .tools,.bar,.tabs{gap:8px}
+ .count strong{font-size:58px}
+ .top{margin:18px 0}
+}
+@media(max-width:719px),(pointer:coarse){
+ .seg button{min-height:44px}
+}
+@media(max-width:719px){
+ :root{--pad:16px;--gap:14px}
+ .wrap{width:calc(100% - 28px)}
+ .bar,.tabs button{height:56px}
+ .bar,.tabs,.tools{gap:0}
+ .logo{display:none}
+ .tabs button{padding:0 7px;min-height:56px;font-size:14px;gap:5px}
+ .tabs svg{width:16px}
+ .picker{font-size:12px;gap:3px;white-space:nowrap}
+ #sample{max-width:78px;text-overflow:ellipsis;overflow:hidden}
+ .tools button{width:44px;margin-right:0}
+ h1{font-size:23px;gap:10px}
+ h2{font-size:17px;gap:7px}
+ h3{font-size:21px}
+ small,.foot,.def,.legends,.tip,.status,.period{font-size:12px}
+ .period{padding:3px 7px}
+ .top{gap:12px;margin:17px 0 14px;display:grid;grid-template-columns:minmax(0,1fr);justify-items:stretch}
+ .filters .seg:first-child{min-width:140px}
+ .top>.seg.accounts{display:grid;grid-template-columns:1fr 1.25fr .88fr}
+ .top>.seg.accounts button{padding:0 2px}
+ .filters .seg button[aria-pressed=true]{box-shadow:0 1px 4px #10245318}
+ .hero .line span{background:#14287358;border-radius:6px;padding:2px 6px}
+ .top small{margin-top:2px}
+ .filters{gap:8px;justify-content:space-between}
+ .seg:not(.tabs){padding:2px;flex:1}
+ .seg button{padding:0 6px;flex:1}
+ .filters .seg:first-child{flex:1.16}
+ .filters .seg:last-child button:first-child{flex:1.65}
+ section,.panel{border-radius:17px}
+ .device{padding:13px 15px 12px}
+ .device .flex svg{height:41px}
+ .device .flex small{font-size:11px}
+ .watch,.idle{margin:14px 0 12px}
+ .watch .reward{margin:2px 0 6px;font-size:14px}
+ .tag{font-size:10px}
+ .watch .tag{font-size:10px;display:inline-block}
+ .watch .reward:has(.tag){line-height:1.6}
+ .count strong{font-size:clamp(42px,12vw,59px)}
+ .count small{font-size:12px;margin-top:2px}
+ .foot{padding-top:9px;font-size:11px}
+ .heading{margin-bottom:12px}
+ .qrow{grid-template-columns:minmax(0,1fr) 52px 75px;grid-template-rows:auto auto;row-gap:1px;padding:10px 0;min-height:64px}
+ .qrow .flex,.qrow .id{grid-row:1/3}
+ .qrow .flex{gap:6px}
+ .qrow em{display:none}
+ .qrow .tag{display:inline-block}
+ .qhead{display:none}
+ .qrow .at{grid-column:3;grid-row:2;text-align:right;font-size:12px;color:var(--muted)}
+ .remain{grid-row:1;grid-column:3}
+ .qrow.outside .tag{display:inline-block}
+ .queue .heading small,.score .heading small,#log .heading small{text-align:right}
+ .stats{gap:2px}
+ .stats strong{font-size:27px}
+ .minor strong{font-size:19px}
+ .stats button{font-size:12px}
+ .record{grid-template-columns:1fr 1fr}
+ .record>:nth-child(even){justify-self:end}
+ .bag,.job{grid-template-columns:1fr 1fr;gap:4px}
+ .bag small,.job b{grid-column:span 2}
+ .panel{padding-block:7px}
+ .accounts,.filters{width:100%}
+ .accounts button{font-size:12px;padding:0 3px}
+ .accounts button:nth-child(2){flex:1.2}
+ .tokenTop h1{display:none}
+ .tokenTop{margin:14px 0 12px}
+ .updated{gap:5px;margin-bottom:14px}
+ .updated small{font-size:11px}
+ .hero{padding:20px}
+ .hero strong{font-size:53px}
+ .heroFoot{font-size:12px;margin-top:15px;padding-top:13px}
+ .hero button{margin:13px 0}
+ .flow{gap:17px}
+ .flow b{font-size:14px}
+ .quota .heading{margin-bottom:0}
+ .allow+.allow{padding-top:15px}
+ .allow>small{margin-top:7px}
+ .track{margin:9px 0}
+ .heading .seg{flex:none}
+ .heading .seg button{padding:0 12px}
+ .barbody{height:152px}
+ .typeRow{grid-template-columns:1.45fr .88fr .7fr .85fr;gap:4px;font-size:12px}
+ .typeRow .track{display:none}
+ .typeRow small{font-size:11px}
+ .compare{grid-template-columns:1fr 1fr}
+ .compare>div:first-child{grid-column:span 2}
+ .tip{font-size:11px}
+}
+@media(max-width:375px){
+ .wrap{width:calc(100% - 20px)}
+ .device{padding-inline:12px}
+ .tabs button{font-size:13px;padding:0 5px}
+ .badge{font-size:11px;gap:4px}
+ .watch .reward{font-size:13px}
+ .seg button{padding:0 4px;font-size:12px}
+ .filters{gap:4px}
+ .device .flex{font-size:13px}
+ .hero{padding:16px}
+ .typeRow{font-size:11px}
+ #sample{max-width:64px}
+}
+@media(max-width:349px){
+ .tabs svg,.badge svg{display:none}
+ .device .flex svg{width:28px}
+ .seg button{font-size:11px;padding:0 2px}
+ .filters{flex-wrap:wrap}
+ .heading{flex-wrap:wrap}
+ .device .line{flex-wrap:wrap}
+ .accounts button{font-size:11px}
+ .count strong{font-size:37px}
+ .watch .tag{display:none}
+ .filters>.seg{min-width:135px}
+ .top>.seg.accounts button{font-size:11px}
+}
+
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;padding-bottom:env(safe-area-inset-bottom,0px)}
+header{padding-top:env(safe-area-inset-top,0px)}
+header,main{padding-left:env(safe-area-inset-left,0px);padding-right:env(safe-area-inset-right,0px)}
+button{-webkit-appearance:none;appearance:none}
+select{font-size:16px}
+.count strong,.remain{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums lining-nums;white-space:nowrap}
+.count{min-width:3.6em}
+.watch>div:first-child,.device .flex>div{min-width:0;overflow-wrap:anywhere}
+.device .flex{min-width:0}
+dialog{max-height:calc(90dvh - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px))}
+.hero button{white-space:nowrap}
+.supply{line-height:1.6}
+@media(min-width:376px) and (max-width:719px){
+ .device .flex{font-size:15px;gap:8px}
+ .device .flex small{font-size:12px}
+ .device .foot{font-size:12px}
+ .watch .status{font-size:13px}
+ .watch h3{font-size:22px}
+ .device .badge{padding:5px 9px}
+ .filters button,.accounts button{font-size:13px}
+ .typeRow{min-height:37px}
+}
+@media(max-width:719px){
+ .wrap{max-width:620px}
+ .tabs button{font-size:clamp(13px,3.6vw,15px)}
+ .filters .seg button{flex:1 1 auto}
+ .filters .seg:last-child button:first-child{flex:1.5 1 auto}
+ .hero button{font-size:15px}
+ .count strong{font-size:clamp(41px,12.1vw,58px)}
+ .count .frozen{font-size:21px}
+ .updated small{font-size:12px}
+ .foot span:last-child{margin-left:auto}
+ .top>.seg.accounts button{line-height:1.3}
+}
+@media(max-width:375px){
+ .hero .line{gap:3px;font-size:13px}
+ .hero .line span{font-size:11px}
+ .badge{white-space:normal;max-width:42%}
+ .count strong{font-size:clamp(36px,11.8vw,44px)}
+ .watch .tag{display:none}
+ .watch .reward{font-size:13px}
+ .device .flex{gap:4px}
+ .tools{flex-shrink:0}
+ .tabs button{font-size:13px}
+ .updated small{font-size:11px}
+}
+@media(min-width:720px) and (max-width:899px){
+ .watch{margin:14px 0}
+ .device{padding:16px 20px}
+ .device .flex{font-size:16px}
+ .device .flex svg{height:44px;width:40px}
+ .hero strong{font-size:56px}
+ .hero button{margin:10px 0}
+ .heroFoot{margin-top:14px}
+}
+@media(min-width:900px) and (max-width:1099px){
+ .watch .tag{display:none}
+ .device .foot{font-size:12px}
+}
+@media(min-width:1100px) and (max-width:1240px){
+ .tokenGrid{grid-template-columns:365px minmax(0,1fr)}
+ .hero{padding:20px}
+ .qrow .flex{gap:7px}
+ .stats strong{font-size:28px}
+ .minor strong{font-size:20px}
+}
+@media(min-width:1100px) and (max-height:850px){
+ :root{--gap:16px;--pad:20px}
+ .bar,.tabs button{height:62px;min-height:62px}
+ .top{margin:19px 0 15px}
+ .watch{margin:15px 0 13px}
+ .qrow:not(.qhead){min-height:61px}
+ .barbody{height:145px}
+ .typeRow{min-height:33px}
+ .heading{margin-bottom:12px}
+ .count strong{font-size:62px}
+}
+@media(orientation:landscape) and (pointer:coarse) and (max-height:500px){
+ .wrap{width:calc(100% - 24px)}
+ .top{margin:12px 0}
+ .bar,.tabs button{height:52px;min-height:52px}
+ .count strong{font-size:42px}
+ .device{padding:12px 16px}
+ .device .foot{font-size:12px}
+ .watch{margin:10px 0}
+ .top small{margin-top:0}
+ .tabs button{font-size:14px}
+ .filters{gap:6px}
+ .seg button{padding-inline:8px}
+ .pair{grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr))}
+ .watch .tag{display:none}
+ .hero .line{flex-wrap:wrap}
+}
+
+@media(min-width:1100px){
+ .tokenGrid:has(#detail .typeRow):not(:has(#detail details[open])){grid-template-rows:auto auto;align-items:stretch}
+ .tokenGrid:has(#detail .typeRow):not(:has(#detail details[open]))>.stack{display:grid;grid-template-rows:subgrid;grid-row:span 2;align-items:stretch}
+ .tokenGrid .hero,.tokenGrid .quota{display:flex;flex-direction:column;justify-content:space-between}
+ .tokenGrid .hero button{justify-content:flex-start}
+ .tokenGrid .hero strong{font-size:clamp(64px,5.4vw,82px)}
+ .tokenGrid .hero .flow{font-size:15px}
+ .tokenGrid .hero .heroFoot{font-size:14px}
+ .tokenGrid .quota .allow{display:flex;flex-direction:column;justify-content:space-evenly;flex:auto}
+ .tokenGrid .quota .allow b{font-size:15px}
+ .tokenGrid .quota .track{height:12px}
+ .tokenGrid .quota .heading{margin-bottom:0}
+ .trend .pager:has(button:disabled+small+button:disabled){height:32px}
+}
+@media(max-height:710px) and (max-width:719px){
+ .hero{padding:14px 16px}
+ .hero strong{font-size:48px}
+ .hero button{margin:9px 0}
+ .heroFoot{padding-top:10px;margin-top:10px}
+ .allow{padding:10px 0}
+ .allow+.allow{padding-top:10px}
+ .quota{padding:13px 16px}
+ .device .watch{margin:10px 0}
+ .top{margin:12px 0}
+}
+
+.identity{display:flex;align-items:center;gap:12px}
+.identity .id{font-size:17px;font-weight:700}
+.identity small{font-size:13px}
+.device .identity small{border-left:1px solid color-mix(in srgb,var(--deep) 24%,transparent);padding-left:12px}
+.device .waves{top:24%;height:70%;opacity:.115}
+.outcomes{grid-template-columns:repeat(5,minmax(0,1fr));gap:0}
+.device .outcomes{border-bottom:1px solid color-mix(in srgb,var(--deep) 13%,transparent);margin:15px 0 0;padding-bottom:14px}
+.device .outcomes button{align-items:flex-start;gap:0}
+.device .outcomes button span{color:color-mix(in srgb,var(--ink) 32%,var(--muted));font-size:14px}
+.device .outcomes strong{font-size:32px;line-height:1.2;font-weight:670}
+.device .outcomes button:nth-child(4){position:relative}
+.device .outcomes button:nth-child(4):before{content:"";position:absolute;left:-18%;width:1px;height:68%;background:color-mix(in srgb,var(--deep) 16%,transparent)}
+.device .outcomes button:nth-child(n+4) strong{font-weight:550}
+.device .watch{margin:16px 0 14px}
+.device .count strong{font-size:clamp(46px,4.4vw,67px)}
+.device .count .frozen{font-size:24px}
+.win strong{color:var(--green)}
+.device .watch h3{font-size:23px}
+.device .idle{margin:12px 0}
+@media(max-width:1099px){.device .outcomes button{align-items:center}.device .outcomes button:nth-child(4):before{left:0}}
+@media(max-width:719px){
+ .drawTop h1{font-size:clamp(19px,5.3vw,23px);gap:8px}
+ .identity{gap:9px}
+ .identity .id{font-size:16px}
+ .identity small{font-size:12px}
+ .device .identity small{padding-left:9px}
+ .device .outcomes{margin:9px 0 0;padding-bottom:10px}
+ .device .outcomes button span{font-size:12px}
+ .device .outcomes strong{font-size:24px}
+ .device .watch{margin:10px 0 9px}
+ .device .watch h3{font-size:19px}
+ .device .watch .reward{margin:0 0 3px}
+ .device .count strong{font-size:clamp(36px,11.2vw,51px)}
+ .device .count .frozen{font-size:20px}
+ .device .idle{min-height:65px}
+ .device .foot{padding-top:8px}
+ .device .badge{font-size:12px;white-space:normal}
+ .drawTop .period{font-size:12px}
+}
+@media(max-width:375px){
+ .device .badge{font-size:11px}
+ .device .identity small{font-size:11px}
+ .device .outcomes{margin-top:6px;padding-bottom:7px}
+ .device .outcomes strong{font-size:22px}
+ .device .watch{margin:8px 0}
+ .device .foot{font-size:11px}
+ .drawTop h1{font-size:19px}
+}
+@media(max-height:710px) and (max-width:719px){
+ .device{padding-block:9px}
+ .device .watch{margin:6px 0}
+ .device .foot{padding-top:5px}
+ .pair{gap:10px}
+ .top.drawTop{gap:8px;margin:10px 0}
+}
+@media(orientation:landscape) and (pointer:coarse) and (max-height:500px){
+ .device .outcomes{padding-bottom:6px;margin:6px 0 0}
+ .device .outcomes strong{font-size:21px}
+ .device .watch{margin:6px 0}
+ .device .watch h3{font-size:19px}
+ .device .watch .reward{margin:0}
+ .device .count strong{font-size:41px}
+ .device .foot{padding-top:5px}
+ .device .identity small{font-size:12px}
+ .device .outcomes button span{font-size:12px}
+}
+
+#nav{font-weight:650;font-size:18px;display:flex;align-items:center;gap:9px}
+#nav svg{color:var(--blue)}
+.bar{gap:24px;height:62px}
+.logo{font-size:20px}
+.steps{display:flex;align-items:center;gap:10px;font-size:14px;color:var(--deep);font-weight:600}
+.steps i{height:1px;background:color-mix(in srgb,var(--deep) 24%,transparent);flex:1}
+.steps span:last-child{color:var(--muted)}
+.steps.hold span:nth-last-child(3){color:var(--amber);border-bottom:1px dashed}
+.device .foot{border:0;padding-top:10px;justify-content:flex-start}
+.device .foot span{margin-left:0}
+.identity{flex-wrap:wrap;gap:6px}
+.device .identity small{padding-left:7px;font-size:12px}
+.device .watch{margin:12px 0 18px}
+.device .badge{flex:none}
+.daily{margin-bottom:var(--gap);padding-block:16px}
+.daily .heading{margin-bottom:8px}
+.dailyBody{display:grid;grid-template-columns:1.85fr 1fr;align-items:center;gap:24px}
+.outrow{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));align-items:center;text-align:center}
+.outrow>:first-child{text-align:left}
+.outrow button{min-height:44px;font-size:16px}
+.outrow button span{display:none}
+.total{border-bottom:1px solid var(--line)}
+.total strong{font-size:26px}
+.headrow{font-size:13px;color:var(--muted)}
+.sub strong{font-weight:500}
+.costnote{border-left:1px solid var(--line);padding-left:24px}
+.payline{justify-content:space-between;width:100%;gap:6px}
+.payline strong{color:var(--blue);font-size:16px}
+.costnote small{margin-top:8px;line-height:1.7}
+.hour{margin-top:15px;color:var(--muted);font-size:13px;border-top:1px solid var(--line);padding-top:15px}
+.score .hour+.stats{grid-template-columns:repeat(3,1fr);border:0;padding-top:0;margin-top:6px}
+.score .stats:not(.outcomes) strong{font-size:24px}
+.hero button.peak{display:flex;align-items:center;justify-content:space-between;font-size:13px;font-weight:500;background:#0b195b4a;padding:10px 12px;border-radius:10px;margin:14px 0 0;gap:6px;text-align:left;white-space:normal;min-height:44px;width:100%}
+.peak span{flex:1}
+.peak b{display:block}
+.hero button.peak:hover{background:#071a644f}
+@media(max-width:899px){
+ .logo{display:none}
+ .dailyBody{display:block}
+ .costnote{border:0;border-top:1px solid var(--line);padding:0}
+ .costnote small{margin:0}
+}
+@media(max-width:719px){
+ .bar{height:48px;gap:5px}
+ #nav{font-size:16px}
+ .steps{gap:6px;font-size:12px}
+ .device .watch{margin:6px 0 10px}
+ .device .badge{font-size:11px;padding:4px 7px;max-width:43%}
+ .device .identity small{font-size:11px}
+ .device .foot{padding-top:7px;font-size:12px}
+ .device .watch .reward{margin:0}
+ .daily{padding:13px 14px}
+ .daily .heading{margin-bottom:10px}
+ .headrow{font-size:12px}
+ .outrow button{font-size:15px}
+ .total strong{font-size:21px}
+ .payline{font-size:13px}
+ .payline strong{font-size:14px}
+ .outrow .id{font-size:12px;gap:5px}
+ .hero button.peak{margin-top:10px;min-height:44px;padding:6px 10px}
+ .hero button.peak b{display:inline-block;margin-left:6px}
+ .hero button.peak span{font-size:12px}
+}
+@media(max-width:375px){
+ .device .identity small{font-size:10px;padding-left:5px}
+ .device .foot{font-size:11px}
+ .device .badge{max-width:40%;gap:3px}
+ .daily{padding-inline:11px}
+ .outrow .id i{width:7px;height:7px}
+ .headrow{font-size:11px}
+ .device .watch{margin:5px 0}
+ .hero button.peak{margin-top:7px}
+}
+@media(max-height:710px) and (max-width:719px){
+ .tokenTop{margin:8px 0}
+ .updated{margin-bottom:8px;gap:2px}
+ .quota .allow{padding-block:7px}
+ .device .watch{margin:3px 0}
+}
+@media(orientation:landscape) and (pointer:coarse) and (max-height:500px){
+ .device .watch{margin:4px 0}
+ .device .foot{padding-top:6px}
+ .steps{font-size:12px}
+ .bar{height:46px}
+}
+
+:root{--pad:16px;--gap:14px;--blue:light-dark(#215cd1,#8eb6ff);--bg:light-dark(#f5f6f8,#10141c);--ink:light-dark(#152135,#f1f4fb);--line:light-dark(#e1e6ee,#303a48);--muted:light-dark(#57667b,#acbbd0);--shadow:none}
+.wrap{width:95%;max-width:1480px}
+section,.panel{border-radius:13px}
+h2{font-size:16px;gap:7px}
+h2 svg{width:18px;height:18px}
+.bar{height:52px;gap:18px}
+.logo{display:none}
+.top.drawTop,.accountHead{margin:12px 0}
+.nowLine,.accountHead{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.nowLine small{margin:0}
+.nowLine h1{display:flex}
+.period{background:none;padding:0;font-size:14px}
+.seg{border-radius:9px}
+.seg button{border-radius:6px;min-height:31px}
+.device{background:var(--paper);border:1px solid var(--line);padding:15px 18px 12px}
+.device.active .oldhead{display:none}
+.device .watch{margin:0 0 12px}
+.device .watch .host{display:flex;align-items:center;gap:14px}
+.host .id{font-size:15px}
+.device .watch h3{font-size:20px;letter-spacing:0}
+.device .watch .reward{font-size:15px;margin:3px 0 0;color:var(--muted)}
+.device .watch .tag{display:inline-block}
+.device .count strong{font-size:46px;font-weight:630;letter-spacing:-.03em}
+.device .count .frozen{font-size:22px}
+.device .count small{font-size:12px;margin:0}
+.device .steps{font-size:13px;gap:8px}
+.steps i{height:2px;background:color-mix(in srgb,var(--deep) 40%,transparent)}
+.steps i:last-of-type,.hold i:nth-child(4){background:var(--line)}
+.device .foot{padding-top:8px;justify-content:space-between;font-size:13px}
+.device .foot small{font-size:12px;white-space:nowrap}
+.device:has(.hold) .foot span{color:var(--amber)}
+.device .idle{min-height:55px;margin:5px 0}
+.review{display:grid;grid-template-columns:1.08fr 1fr;grid-template-areas:"queue daily" "queue score";gap:var(--gap);align-items:start}
+.daily{grid-area:daily;padding:13px 16px 10px;margin:0}
+.dailyBody{display:block}
+.outrow button{min-height:32px}
+.total button{min-height:40px}
+.costnote{padding:0;border:0;display:flex;gap:12px;align-items:center;border-top:1px solid var(--line);margin-top:4px;justify-content:space-between;flex-wrap:wrap}
+.costnote small{font-size:12px;margin:0}
+.costnote .payline{width:auto;min-height:34px;font-size:13px}
+.costnote .payline strong{font-size:14px}
+.queue{grid-area:queue}
+.score{grid-area:score;padding:13px 16px 5px}
+.queue .heading,.daily .heading,.score .heading{margin-bottom:9px}
+.qrow:not(.qhead){min-height:64px}
+.stats.reasons{margin:4px 0 6px}
+.score .stats button{display:flex;flex-direction:row;align-items:center;gap:8px;min-height:35px}
+.score .stats:not(.outcomes) strong{font-size:19px}
+.score .stats.outcomes button{flex-direction:column}
+.def,.hour{font-size:12px}
+.hour{margin-top:7px;padding-top:7px}
+.score .hour+.stats{margin:2px 0 6px}
+.supply{padding:8px 10px;margin-bottom:6px;font-size:13px;gap:6px;border-radius:8px}
+.supply small{display:inline-block;margin:0 0 0 10px;font-size:12px}
+#log,.panel{padding-block:8px}
+#log{padding-top:14px}
+.record{padding-block:8px}
+.accountHead .top,.accountHead .updated{margin:0}
+.accountHead .updated{justify-content:flex-end;gap:15px}
+.updated small{font-size:12px}
+.updated b{font-size:14px}
+.hero,.hero.purple{color:var(--ink);background:var(--paper);border:1px solid var(--line);padding:18px}
+.hero .line b{font-size:16px}
+.hero .line span{background:none;color:var(--muted);padding:0}
+.totals{display:flex;align-items:center;gap:10px;justify-content:space-between}
+.hero .totals button,.hero .totals button:hover:not(:disabled){font-size:14px;gap:5px;min-height:50px;margin:14px 0;color:var(--ink)}
+.hero .totals button svg{color:var(--muted);width:15px}
+.hero .totals button strong{font-size:clamp(38px,3.8vw,56px);letter-spacing:-.04em;color:var(--blue)}
+.hero.purple .totals button strong{color:var(--violet)}
+.hero .flow{flex-direction:column;gap:3px;color:var(--muted)}
+.hero .flow span{display:flex;gap:8px;justify-content:space-between;font-size:13px}
+.hero .flow b{color:var(--ink);font-size:14px}
+.hero .heroFoot{font-size:13px;border:none;margin:0;padding:0}
+.hero button.peak,.hero button.peak:hover:not(:disabled){margin-top:12px;background:color-mix(in srgb,var(--blue) 7%,var(--paper));color:var(--blue);padding:9px;border-radius:8px}
+.hero button.peak span{display:flex;justify-content:space-between;flex-wrap:wrap;column-gap:4px}
+.hero button.peak b{margin:0;font-weight:600}
+.quota .heading{margin:0}
+.quota .allow,.quota .allow+.allow{padding:14px 0 10px}
+.quota .allow:last-child{padding-bottom:0}
+.quota .track,.tokenGrid .quota .track{height:8px;margin:10px 0}
+.quota .allow>small{margin-top:6px}
+.trend .heading,#detail .heading{margin-bottom:6px}
+.trend,#detail{padding-block:10px 6px}
+.barbody{height:142px}
+.plot{margin-top:14px}
+.typeRow{min-height:32px}
+.typeRow .track{height:6px;margin:5px 0}
+.typeRow:first-of-type b{color:var(--blue)}
+#detail details{margin-top:4px}
+.costSplit{padding:0 0 4px}
+@media(min-width:1100px){
+ .tokenGrid{grid-template-columns:max(360px,35%) minmax(0,1fr)}
+ .tokenGrid .hero .heroFoot{font-size:13px}
+ .tokenGrid .quota .allow b{font-size:14px}
+ .tokenGrid .quota .allow{justify-content:center}
+ .tokenGrid .quota .track{margin:13px 0}
+ .accountHead .updated{flex-direction:column;align-items:flex-end;gap:1px}
+ .review .queue{align-self:stretch;display:flex;flex-direction:column}
+ .review:has(.score details[open]) .queue{align-self:start;width:100%}
+ .qrow:not(.qhead){flex:1;max-height:86px}
+ .review .queue:has(.empty){align-self:start;width:100%}
+ .panel summary,#detail summary,.score summary{min-height:34px}
+}
+@media(max-width:1099px){
+ .review{grid-template-columns:1fr;grid-template-areas:"daily" "queue" "score"}
+ .updated{flex-direction:column;align-items:flex-start}
+ .accountHead .updated{gap:2px}
+ .hero .totals button strong{font-size:40px}
+ .tokenGrid>.stack:first-child{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .accountHead{gap:6px}
+ .hero .totals button{margin:20px 0}
+}
+@media(pointer:coarse),(max-width:719px){
+ .seg button,.outrow button,.total button,.score .stats button,.costnote .payline,.panel summary,#detail summary,.score summary{min-height:44px}
+}
+@media(max-width:719px){
+ :root{--gap:10px;--pad:13px}
+ .wrap{width:calc(100% - 22px)}
+ .bar{height:44px}
+ #nav{font-size:16px}
+ .top.drawTop{margin:7px 0 9px;gap:6px}
+ .nowLine{gap:4px;line-height:1.4}
+ .nowLine h1{font-size:14px}
+ .nowLine small,.nowLine .period{font-size:12px}
+ .device{padding:10px 13px;border-radius:0;border:0}
+ .pair:has(.device){border:1px solid var(--line);border-radius:13px;overflow:hidden;gap:0}
+ .device+.device{border-top:1px solid var(--line)}
+ .device .watch{margin:0 0 7px}
+ .host .id{font-size:13px}
+ .device .watch .host{gap:10px}
+ .device .watch h3{font-size:18px}
+ .device .watch .reward{font-size:13px;margin:1px 0 0}
+ .device .count strong{font-size:clamp(34px,9.6vw,43px)}
+ .device .count .frozen{font-size:19px}
+ .device .count small{font-size:11px}
+ .device .steps{font-size:12px;gap:6px}
+ .device .foot{padding-top:5px;font-size:12px;gap:3px}
+ .device .foot small{font-size:11px}
+ .device .foot span{gap:4px}
+ .device .foot svg{width:14px}
+ .daily,.score{padding:11px 13px 8px}
+ .queue .heading,.daily .heading,.score .heading{margin-bottom:5px}
+ .total strong{font-size:21px}
+ .costnote{gap:0}
+ .costnote .payline{width:100%}
+ .costnote small{font-size:11px}
+ .qrow:not(.qhead){padding:6px 0;min-height:53px}
+ .score .stats button{flex-direction:column;gap:0}
+ .score .stats button span{font-size:12px}
+ .score .stats:not(.outcomes) strong{font-size:21px}
+ .supply small{display:block;margin:0}
+ .accountHead{display:grid;grid-template-columns:1fr;margin:8px 0 10px;gap:6px}
+ .accountHead .updated{gap:1px}
+ .updated small{font-size:11px}
+ .tokenGrid>.stack:first-child{grid-template-columns:1fr;gap:0;border:1px solid var(--line);border-radius:13px;overflow:hidden}
+ .tokenGrid .hero,.tokenGrid .quota{border:0;border-radius:0}
+ .tokenGrid .quota{border-top:1px solid var(--line)}
+ .hero,.quota{padding:12px 14px}
+ .hero .totals button{margin:6px 0}
+ .hero .line b{font-size:14px}
+ .hero .line span,.hero .heroFoot{font-size:12px}
+ .hero .flow span{font-size:12px;gap:4px}
+ .hero .flow b{font-size:13px}
+ .hero button.peak{margin:8px 0 0;padding:7px 8px}
+ .quota .heading{display:none}
+ .quota .allow,.quota .allow+.allow{padding:0}
+ .quota .allow+.allow{border:0;padding-top:10px}
+ .tokenGrid .quota .track,.quota .track{height:6px;margin:5px 0}
+ .quota .allow>small{font-size:11px;margin:3px 0 0}
+ .allow .line small{font-size:11px}
+ .allow .line b{font-size:13px}
+ .barbody{height:112px}
+ .plot{margin-top:12px}
+ .typeRow{min-height:34px}
+ .typeRow>span:first-child{padding-bottom:3px;background:linear-gradient(to right,var(--blue) var(--part),var(--soft) var(--part)) bottom left/94% 3px no-repeat}
+ .trend,#detail{padding-top:7px}
+ .trend .heading,#detail .heading{margin-bottom:5px}
+ .heading .seg button{padding:0 9px}
+ .trend .pager small{font-size:11px}
+}
+@media(max-width:359px){
+ .device .foot{font-size:11px}
+ .device .watch .tag{display:none}
+ .hero .totals button strong{font-size:35px}
+ .hero button.peak>svg:first-child{display:none}
+ .hero .heroFoot{font-size:11px}
+ .steps span{white-space:nowrap}
+}
+
+#sample{font-size:13px;color:var(--muted)}
+#historyDay{height:44px;min-width:150px}
+.unsplit{background:var(--muted)!important}
+.barbody i,.track i{min-width:0}
+.columns button>span:last-child{font-size:11px}
+.hero .totals,.line,.identity,.flow,.steps,.host,.updated{flex-wrap:wrap}
+.host h3,.bag b,.record,.qrow,.typeRow,.accounts button,.notice,.daily,.compare,.job{overflow-wrap:anywhere}
+.typeRow{grid-template-columns:minmax(90px,1.25fr) minmax(60px,1.5fr) minmax(70px,.8fr) minmax(50px,.65fr) minmax(64px,.75fr)}
+.hero .totals button{white-space:normal;flex-wrap:wrap}
+.device .currentRoom{flex:1;min-width:0}
+.device .watch .host{row-gap:2px}
+.device .count strong{font-variant-numeric:tabular-nums}
+.device .count .frozen{font-size:20px}
+.pair:has(.device.solo){grid-template-columns:1fr}
+.seg.accounts button,.filters .seg button{white-space:normal;overflow-wrap:anywhere}
+.accountHead .top{min-width:0}
+.qrow .flex>div,.qrow .flex,.qrow .id,.record .id,.outrow span,.steps span,.outrow button{min-width:0;white-space:normal;overflow-wrap:anywhere}
+main,section,.tokenGrid,.stack,.review,.accountHead{min-width:0}
+@media(max-width:719px){
+.typeRow{grid-template-columns:1.4fr .85fr .72fr .83fr}
+.accountHead .top{width:100%}
+.hero .flow span{gap:4px}
+.seg.accounts button{font-size:12px}
+.device .count .frozen{font-size:17px}
+.nowLine small{font-size:11px}
+}
+</style></head>
+<body>
+<header><div class="wrap bar">
+<div id="nav">Token 用量</div>
+<div class="tools"><span id="sample" role="status">正在读取</span><button id="theme" aria-label="切换明暗"></button></div></div></header>
+<main class="wrap" id="app"><section class="skeleton"><i></i><i></i><i></i></section></main><dialog id="dialog"></dialog>
+<script id="DATA" type="application/json">
+{
+  "example": true,
+  "asOf": "2026-12-30T21:00:00+08:00",
+  "expiresAt": "2026-12-31T08:00:00+08:00",
+  "schedule": "每天 8、15、21 点",
+  "accounts": [
+    {
+      "name": "星河",
+      "days": [
+        {
+          "date": "2026-12-01",
+          "input": 187888889,
+          "output": 2111111,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 59247311,
+            "看板设计与维护": 40860215,
+            "微博和 B 站抽奖": 32688172,
+            "复盘与审查": 22473118,
+            "定时任务": 16344086,
+            "日常对话": 12258064,
+            "其他 / 分不清": 6129034
+          }
+        },
+        {
+          "date": "2026-12-02",
+          "input": 237333334,
+          "output": 2666666,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 75151515,
+            "看板设计与维护": 55757575,
+            "微博和 B 站抽奖": 38787878,
+            "复盘与审查": 26666666,
+            "定时任务": 21818181,
+            "日常对话": 14545454,
+            "其他 / 分不清": 7272731
+          }
+        },
+        {
+          "date": "2026-12-03",
+          "input": 197777778,
+          "output": 2222222,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 68750000,
+            "看板设计与维护": 35416666,
+            "微博和 B 站抽奖": 33333333,
+            "复盘与审查": 22916666,
+            "定时任务": 20833333,
+            "日常对话": 12500000,
+            "其他 / 分不清": 6250002
+          }
+        },
+        {
+          "date": "2026-12-04",
+          "input": 222500000,
+          "output": 2500000,
+          "extraTokens": 42750000,
+          "tasks": {
+            "抽奖程序修复": 64627659,
+            "看板设计与维护": 47872340,
+            "微博和 B 站抽奖": 38297872,
+            "复盘与审查": 26329787,
+            "定时任务": 26329787,
+            "日常对话": 14361702,
+            "其他 / 分不清": 7180853
+          }
+        },
+        {
+          "date": "2026-12-05",
+          "input": 245244445,
+          "output": 2755555,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 75705263,
+            "看板设计与维护": 60042105,
+            "微博和 B 站抽奖": 41768421,
+            "复盘与审查": 28715789,
+            "定时任务": 18273684,
+            "日常对话": 15663157,
+            "其他 / 分不清": 7831581
+          }
+        },
+        {
+          "date": "2026-12-06",
+          "input": 148333334,
+          "output": 1666666,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 50543478,
+            "看板设计与维护": 27717391,
+            "微博和 B 站抽奖": 26086956,
+            "复盘与审查": 17934782,
+            "定时任务": 13043478,
+            "日常对话": 9782608,
+            "其他 / 分不清": 4891307
+          }
+        },
+        {
+          "date": "2026-12-07",
+          "input": 286777778,
+          "output": 3222222,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 97653061,
+            "看板设计与维护": 59183673,
+            "微博和 B 站抽奖": 47346938,
+            "复盘与审查": 32551020,
+            "定时任务": 26632653,
+            "日常对话": 17755102,
+            "其他 / 分不清": 8877553
+          }
+        },
+        {
+          "date": "2026-12-08",
+          "input": 148333334,
+          "output": 1666666,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 42187500,
+            "看板设计与维护": 35937500,
+            "微博和 B 站抽奖": 25000000,
+            "复盘与审查": 17187500,
+            "定时任务": 15625000,
+            "日常对话": 9375000,
+            "其他 / 分不清": 4687500
+          }
+        },
+        {
+          "date": "2026-12-09",
+          "input": 187888889,
+          "output": 2111111,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 59247311,
+            "看板设计与维护": 34731182,
+            "微博和 B 站抽奖": 32688172,
+            "复盘与审查": 22473118,
+            "定时任务": 22473118,
+            "日常对话": 12258064,
+            "其他 / 分不清": 6129035
+          }
+        },
+        {
+          "date": "2026-12-10",
+          "input": 311500000,
+          "output": 3500000,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 103882978,
+            "看板设计与维护": 67021276,
+            "微博和 B 站抽奖": 53617021,
+            "复盘与审查": 36861702,
+            "定时任务": 23457446,
+            "日常对话": 20106382,
+            "其他 / 分不清": 10053195
+          }
+        },
+        {
+          "date": "2026-12-11",
+          "input": 267000000,
+          "output": 3000000,
+          "extraTokens": 51300000,
+          "tasks": {
+            "抽奖程序修复": 89100000,
+            "看板设计与维护": 62100000,
+            "微博和 B 站抽奖": 43200000,
+            "复盘与审查": 29700000,
+            "定时任务": 21600000,
+            "日常对话": 16200000,
+            "其他 / 分不清": 8100000
+          }
+        },
+        {
+          "date": "2026-12-12",
+          "input": 230411112,
+          "output": 2588888,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 70685393,
+            "看板设计与维护": 44505617,
+            "微博和 B 站抽奖": 41887640,
+            "复盘与审查": 28797752,
+            "定时任务": 23561797,
+            "日常对话": 15707865,
+            "其他 / 分不清": 7853936
+          }
+        },
+        {
+          "date": "2026-12-13",
+          "input": 267000000,
+          "output": 3000000,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 82421052,
+            "看板设计与维护": 56842105,
+            "微博和 B 站抽奖": 45473684,
+            "复盘与审查": 31263157,
+            "定时任务": 28421052,
+            "日常对话": 17052631,
+            "其他 / 分不清": 8526319
+          }
+        },
+        {
+          "date": "2026-12-14",
+          "input": 308533334,
+          "output": 3466666,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 95762376,
+            "看板设计与维护": 71049504,
+            "微博和 B 站抽奖": 49425742,
+            "复盘与审查": 33980198,
+            "定时任务": 33980198,
+            "日常对话": 18534653,
+            "其他 / 分不清": 9267329
+          }
+        },
+        {
+          "date": "2026-12-15",
+          "input": 267000000,
+          "output": 3000000,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 95806451,
+            "看板设计与维护": 49354838,
+            "微博和 B 站抽奖": 46451612,
+            "复盘与审查": 31935483,
+            "定时任务": 20322580,
+            "日常对话": 17419354,
+            "其他 / 分不清": 8709682
+          }
+        },
+        {
+          "date": "2026-12-16",
+          "input": 187888889,
+          "output": 2111111,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 56373626,
+            "看板设计与维护": 41758241,
+            "微博和 B 站抽奖": 33406593,
+            "复盘与审查": 22967032,
+            "定时任务": 16703296,
+            "日常对话": 12527472,
+            "其他 / 分不清": 6263740
+          }
+        },
+        {
+          "date": "2026-12-17",
+          "input": 123611112,
+          "output": 1388888,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 37371134,
+            "看板设计与维护": 29639175,
+            "微博和 B 站抽奖": 20618556,
+            "复盘与审查": 14175257,
+            "定时任务": 11597938,
+            "日常对话": 7731958,
+            "其他 / 分不清": 3865982
+          }
+        },
+        {
+          "date": "2026-12-18",
+          "input": 230411112,
+          "output": 2588888,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 76840425,
+            "看板设计与维护": 42138297,
+            "微博和 B 站抽奖": 39659574,
+            "复盘与审查": 27265957,
+            "定时任务": 24787234,
+            "日常对话": 14872340,
+            "其他 / 分不清": 7436173
+          }
+        },
+        {
+          "date": "2026-12-19",
+          "input": 171077778,
+          "output": 1922222,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 57090000,
+            "看板设计与维护": 34600000,
+            "微博和 B 站抽奖": 27680000,
+            "复盘与审查": 19030000,
+            "定时任务": 19030000,
+            "日常对话": 10380000,
+            "其他 / 分不清": 5190000
+          }
+        },
+        {
+          "date": "2026-12-20",
+          "input": 336222223,
+          "output": 3777777,
+          "extraTokens": 64600000,
+          "tasks": {
+            "抽奖程序修复": 98709677,
+            "看板设计与维护": 84086021,
+            "微博和 B 站抽奖": 58494623,
+            "复盘与审查": 40215053,
+            "定时任务": 25591397,
+            "日常对话": 21935483,
+            "其他 / 分不清": 10967746
+          }
+        },
+        {
+          "date": "2026-12-21",
+          "input": 281833334,
+          "output": 3166666,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 91833333,
+            "看板设计与维护": 53833333,
+            "微博和 B 站抽奖": 50666666,
+            "复盘与审查": 34833333,
+            "定时任务": 25333333,
+            "日常对话": 19000000,
+            "其他 / 分不清": 9500002
+          }
+        },
+        {
+          "date": "2026-12-22",
+          "input": 215577778,
+          "output": 2422222,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 70395833,
+            "看板设计与维护": 45416666,
+            "微博和 B 站抽奖": 36333333,
+            "复盘与审查": 24979166,
+            "定时任务": 20437500,
+            "日常对话": 13625000,
+            "其他 / 分不清": 6812502
+          }
+        },
+        {
+          "date": "2026-12-23",
+          "input": 326333334,
+          "output": 3666666,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 106764705,
+            "看板设计与维护": 74411764,
+            "微博和 B 站抽奖": 51764705,
+            "复盘与审查": 35588235,
+            "定时任务": 32352941,
+            "日常对话": 19411764,
+            "其他 / 分不清": 9705886
+          }
+        },
+        {
+          "date": "2026-12-24",
+          "input": 239311112,
+          "output": 2688888,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 71802197,
+            "看板设计与维护": 45208791,
+            "微博和 B 站抽奖": 42549450,
+            "复盘与审查": 29252747,
+            "定时任务": 29252747,
+            "日常对话": 15956043,
+            "其他 / 分不清": 7978025
+          }
+        },
+        {
+          "date": "2026-12-25",
+          "input": 171077778,
+          "output": 1922222,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 54532608,
+            "看板设计与维护": 37608695,
+            "微博和 B 站抽奖": 30086956,
+            "复盘与审查": 20684782,
+            "定时任务": 13163043,
+            "日常对话": 11282608,
+            "其他 / 分不清": 5641308
+          }
+        },
+        {
+          "date": "2026-12-26",
+          "input": 285788889,
+          "output": 3211111,
+          "extraTokens": 54910000,
+          "tasks": {
+            "抽奖程序修复": 91418367,
+            "看板设计与维护": 67826530,
+            "微博和 B 站抽奖": 47183673,
+            "复盘与审查": 32438775,
+            "定时任务": 23591836,
+            "日常对话": 17693877,
+            "其他 / 分不清": 8846942
+          }
+        },
+        {
+          "date": "2026-12-27",
+          "input": 209644445,
+          "output": 2355555,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 73642105,
+            "看板设计与维护": 37936842,
+            "微博和 B 站抽奖": 35705263,
+            "复盘与审查": 24547368,
+            "定时任务": 20084210,
+            "日常对话": 13389473,
+            "其他 / 分不清": 6694739
+          }
+        },
+        {
+          "date": "2026-12-28",
+          "input": 301611112,
+          "output": 3388888,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 88548387,
+            "看板设计与维护": 65591397,
+            "微博和 B 站抽奖": 52473118,
+            "复盘与审查": 36075268,
+            "定时任务": 32795698,
+            "日常对话": 19677419,
+            "其他 / 分不清": 9838713
+          }
+        },
+        {
+          "date": "2026-12-29",
+          "input": 223488889,
+          "output": 2511111,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 66202020,
+            "看板设计与维护": 52505050,
+            "微博和 B 站抽奖": 36525252,
+            "复盘与审查": 25111111,
+            "定时任务": 25111111,
+            "日常对话": 13696969,
+            "其他 / 分不清": 6848487
+          }
+        },
+        {
+          "date": "2026-12-30",
+          "input": 184154000,
+          "output": 1846000,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 63362637,
+            "看板设计与维护": 34747252,
+            "微博和 B 站抽奖": 32703296,
+            "复盘与审查": 22483516,
+            "定时任务": 14307692,
+            "日常对话": 12263736,
+            "其他 / 分不清": 6131871
+          }
+        }
+      ],
+      "weekly": {
+        "limit": 2000000000,
+        "remaining": 760000000,
+        "spentToday": 186000000,
+        "resetAt": "2027-01-04T08:00:00+08:00"
+      },
+      "extra": {
+        "limit": 10000000000,
+        "remaining": 8000000000,
+        "spentToday": 0,
+        "resetAt": null
+      }
+    },
+    {
+      "name": "云帆",
+      "days": [
+        {
+          "date": "2026-12-01",
+          "input": 326333334,
+          "output": 3666666,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 98659793,
+            "看板设计与维护": 68041237,
+            "微博和 B 站抽奖": 68041237,
+            "复盘与审查": 37422680,
+            "定时任务": 27216494,
+            "日常对话": 20412371,
+            "其他 / 分不清": 10206188
+          }
+        },
+        {
+          "date": "2026-12-02",
+          "input": 435111112,
+          "output": 4888888,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 132427184,
+            "看板设计与维护": 98252427,
+            "微博和 B 站抽奖": 85436893,
+            "复盘与审查": 46990291,
+            "定时任务": 38446601,
+            "日常对话": 25631067,
+            "其他 / 分不清": 12815537
+          }
+        },
+        {
+          "date": "2026-12-03",
+          "input": 380722223,
+          "output": 4277777,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 127050000,
+            "看板设计与维护": 65450000,
+            "微博和 B 站抽奖": 77000000,
+            "复盘与审查": 42350000,
+            "定时任务": 38500000,
+            "日常对话": 23100000,
+            "其他 / 分不清": 11550000
+          }
+        },
+        {
+          "date": "2026-12-04",
+          "input": 311500000,
+          "output": 3500000,
+          "extraTokens": 59850000,
+          "tasks": {
+            "抽奖程序修复": 86785714,
+            "看板设计与维护": 64285714,
+            "微博和 B 站抽奖": 64285714,
+            "复盘与审查": 35357142,
+            "定时任务": 35357142,
+            "日常对话": 19285714,
+            "其他 / 分不清": 9642860
+          }
+        },
+        {
+          "date": "2026-12-05",
+          "input": 339188889,
+          "output": 3811111,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 100474747,
+            "看板设计与维护": 79686868,
+            "微博和 B 站抽奖": 69292929,
+            "复盘与审查": 38111111,
+            "定时任务": 24252525,
+            "日常对话": 20787878,
+            "其他 / 分不清": 10393942
+          }
+        },
+        {
+          "date": "2026-12-06",
+          "input": 474666667,
+          "output": 5333333,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 155000000,
+            "看板设计与维护": 85000000,
+            "微博和 B 站抽奖": 100000000,
+            "复盘与审查": 55000000,
+            "定时任务": 40000000,
+            "日常对话": 30000000,
+            "其他 / 分不清": 15000000
+          }
+        },
+        {
+          "date": "2026-12-07",
+          "input": 400500000,
+          "output": 4500000,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 131029411,
+            "看板设计与维护": 79411764,
+            "微博和 B 站抽奖": 79411764,
+            "复盘与审查": 43676470,
+            "定时任务": 35735294,
+            "日常对话": 23823529,
+            "其他 / 分不清": 11911768
+          }
+        },
+        {
+          "date": "2026-12-08",
+          "input": 265022223,
+          "output": 2977777,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 72360000,
+            "看板设计与维护": 61640000,
+            "微博和 B 站抽奖": 53600000,
+            "复盘与审查": 29480000,
+            "定时任务": 26800000,
+            "日常对话": 16080000,
+            "其他 / 分不清": 8040000
+          }
+        },
+        {
+          "date": "2026-12-09",
+          "input": 241288889,
+          "output": 2711111,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 72948453,
+            "看板设计与维护": 42762886,
+            "微博和 B 站抽奖": 50309278,
+            "复盘与审查": 27670103,
+            "定时任务": 27670103,
+            "日常对话": 15092783,
+            "其他 / 分不清": 7546394
+          }
+        },
+        {
+          "date": "2026-12-10",
+          "input": 514222223,
+          "output": 5777777,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 164489795,
+            "看板设计与维护": 106122448,
+            "微博和 B 站抽奖": 106122448,
+            "复盘与审查": 58367346,
+            "定时任务": 37142857,
+            "日常对话": 31836734,
+            "其他 / 分不清": 15918372
+          }
+        },
+        {
+          "date": "2026-12-11",
+          "input": 425222223,
+          "output": 4777777,
+          "extraTokens": 81700000,
+          "tasks": {
+            "抽奖程序修复": 136442307,
+            "看板设计与维护": 95096153,
+            "微博和 B 站抽奖": 82692307,
+            "复盘与审查": 45480769,
+            "定时任务": 33076923,
+            "日常对话": 24807692,
+            "其他 / 分不清": 12403849
+          }
+        },
+        {
+          "date": "2026-12-12",
+          "input": 449944445,
+          "output": 5055555,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 132096774,
+            "看板设计与维护": 83172043,
+            "微博和 B 站抽奖": 97849462,
+            "复盘与审查": 53817204,
+            "定时任务": 44032258,
+            "日常对话": 29354838,
+            "其他 / 分不清": 14677421
+          }
+        },
+        {
+          "date": "2026-12-13",
+          "input": 364900000,
+          "output": 4100000,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 108090909,
+            "看板设计与维护": 74545454,
+            "微博和 B 站抽奖": 74545454,
+            "复盘与审查": 41000000,
+            "定时任务": 37272727,
+            "日常对话": 22363636,
+            "其他 / 分不清": 11181820
+          }
+        },
+        {
+          "date": "2026-12-14",
+          "input": 534000000,
+          "output": 6000000,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 159428571,
+            "看板设计与维护": 118285714,
+            "微博和 B 站抽奖": 102857142,
+            "复盘与审查": 56571428,
+            "定时任务": 56571428,
+            "日常对话": 30857142,
+            "其他 / 分不清": 15428575
+          }
+        },
+        {
+          "date": "2026-12-15",
+          "input": 329300000,
+          "output": 3700000,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 113288659,
+            "看板设计与维护": 58360824,
+            "微博和 B 站抽奖": 68659793,
+            "复盘与审查": 37762886,
+            "定时任务": 24030927,
+            "日常对话": 20597938,
+            "其他 / 分不清": 10298973
+          }
+        },
+        {
+          "date": "2026-12-16",
+          "input": 404455556,
+          "output": 4544444,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 116242105,
+            "看板设计与维护": 86105263,
+            "微博和 B 站抽奖": 86105263,
+            "复盘与审查": 47357894,
+            "定时任务": 34442105,
+            "日常对话": 25831578,
+            "其他 / 分不清": 12915792
+          }
+        },
+        {
+          "date": "2026-12-17",
+          "input": 209644445,
+          "output": 2355555,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 60871287,
+            "看板设计与维护": 48277227,
+            "微博和 B 站抽奖": 41980198,
+            "复盘与审查": 23089108,
+            "定时任务": 18891089,
+            "日常对话": 12594059,
+            "其他 / 分不清": 6297032
+          }
+        },
+        {
+          "date": "2026-12-18",
+          "input": 392588889,
+          "output": 4411111,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 125581632,
+            "看板设计与维护": 68867346,
+            "微博和 B 站抽奖": 81020408,
+            "复盘与审查": 44561224,
+            "定时任务": 40510204,
+            "日常对话": 24306122,
+            "其他 / 分不清": 12153064
+          }
+        },
+        {
+          "date": "2026-12-19",
+          "input": 328311112,
+          "output": 3688888,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 105346153,
+            "看板设计与维护": 63846153,
+            "微博和 B 站抽奖": 63846153,
+            "复盘与审查": 35115384,
+            "定时任务": 35115384,
+            "日常对话": 19153846,
+            "其他 / 分不清": 9576927
+          }
+        },
+        {
+          "date": "2026-12-20",
+          "input": 503344445,
+          "output": 5655555,
+          "extraTokens": 96710000,
+          "tasks": {
+            "抽奖程序修复": 141680412,
+            "看板设计与维护": 120690721,
+            "微博和 B 站抽奖": 104948453,
+            "复盘与审查": 57721649,
+            "定时任务": 36731958,
+            "日常对话": 31484536,
+            "其他 / 分不清": 15742271
+          }
+        },
+        {
+          "date": "2026-12-21",
+          "input": 407422223,
+          "output": 4577777,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 127106382,
+            "看板设计与维护": 74510638,
+            "微博和 B 站抽奖": 87659574,
+            "复盘与审查": 48212765,
+            "定时任务": 35063829,
+            "日常对话": 26297872,
+            "其他 / 分不清": 13148940
+          }
+        },
+        {
+          "date": "2026-12-22",
+          "input": 362922223,
+          "output": 4077777,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 113770000,
+            "看板设计与维护": 73400000,
+            "微博和 B 站抽奖": 73400000,
+            "复盘与审查": 40370000,
+            "定时任务": 33030000,
+            "日常对话": 22020000,
+            "其他 / 分不清": 11010000
+          }
+        },
+        {
+          "date": "2026-12-23",
+          "input": 492466667,
+          "output": 5533333,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 155037735,
+            "看板设计与维护": 108056603,
+            "微博和 B 站抽奖": 93962264,
+            "复盘与审查": 51679245,
+            "定时任务": 46981132,
+            "日常对话": 28188679,
+            "其他 / 分不清": 14094342
+          }
+        },
+        {
+          "date": "2026-12-24",
+          "input": 413355556,
+          "output": 4644444,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 118800000,
+            "看板设计与维护": 74800000,
+            "微博和 B 站抽奖": 88000000,
+            "复盘与审查": 48400000,
+            "定时任务": 48400000,
+            "日常对话": 26400000,
+            "其他 / 分不清": 13200000
+          }
+        },
+        {
+          "date": "2026-12-25",
+          "input": 295677778,
+          "output": 3322222,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 90322916,
+            "看板设计与维护": 62291666,
+            "微博和 B 站抽奖": 62291666,
+            "复盘与审查": 34260416,
+            "定时任务": 21802083,
+            "日常对话": 18687500,
+            "其他 / 分不清": 9343753
+          }
+        },
+        {
+          "date": "2026-12-26",
+          "input": 441044445,
+          "output": 4955555,
+          "extraTokens": 84740000,
+          "tasks": {
+            "抽奖程序修复": 135549019,
+            "看板设计与维护": 100568627,
+            "微博和 B 站抽奖": 87450980,
+            "复盘与审查": 48098039,
+            "定时任务": 34980392,
+            "日常对话": 26235294,
+            "其他 / 分不清": 13117649
+          }
+        },
+        {
+          "date": "2026-12-27",
+          "input": 324355556,
+          "output": 3644444,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 109333333,
+            "看板设计与维护": 56323232,
+            "微博和 B 站抽奖": 66262626,
+            "复盘与审查": 36444444,
+            "定时任务": 29818181,
+            "日常对话": 19878787,
+            "其他 / 分不清": 9939397
+          }
+        },
+        {
+          "date": "2026-12-28",
+          "input": 525100000,
+          "output": 5900000,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 147804123,
+            "看板设计与维护": 109484536,
+            "微博和 B 站抽奖": 109484536,
+            "复盘与审查": 60216494,
+            "定时任务": 54742268,
+            "日常对话": 32845360,
+            "其他 / 分不清": 16422683
+          }
+        },
+        {
+          "date": "2026-12-29",
+          "input": 474666667,
+          "output": 5333333,
+          "extraTokens": 0,
+          "tasks": {
+            "抽奖程序修复": 135145631,
+            "看板设计与维护": 107184466,
+            "微博和 B 站抽奖": 93203883,
+            "复盘与审查": 51262135,
+            "定时任务": 51262135,
+            "日常对话": 27961165,
+            "其他 / 分不清": 13980585
+          }
+        },
+        {
+          "date": "2026-12-30",
+          "input": 556000000,
+          "output": 2727000,
+          "extraTokens": 58727000,
+          "tasks": {
+            "抽奖程序修复": 182321442,
+            "看板设计与维护": 99982726,
+            "微博和 B 站抽奖": 117626736,
+            "复盘与审查": 64694705,
+            "定时任务": 41169357,
+            "日常对话": 35288021,
+            "其他 / 分不清": 17644013
+          }
+        }
+      ],
+      "weekly": {
+        "limit": 4000000000,
+        "remaining": 0,
+        "spentToday": 500000000,
+        "resetAt": "2027-01-04T08:00:00+08:00"
+      },
+      "extra": {
+        "limit": 1510000000000,
+        "remaining": 30200000000,
+        "spentToday": 58727000,
+        "resetAt": null
+      }
+    }
+  ],
+  "handoff": {
+    "unassigned": 860000,
+    "comparable": true,
+    "jobs": [
+      {
+        "name": "看板提速",
+        "local": 4000000,
+        "partner": 185000000,
+        "status": "做完"
+      },
+      {
+        "name": "活动汇总",
+        "local": 2200000,
+        "partner": 108000000,
+        "status": "做完"
+      },
+      {
+        "name": "修复检查",
+        "local": 5600000,
+        "partner": 92000000,
+        "status": "在做"
+      },
+      {
+        "name": "核对记录",
+        "local": 1200000,
+        "partner": 35000000,
+        "status": "卡住"
+      }
+    ]
+  }
+}
+</script>
+<script>
+const $=s=>document.querySelector(s), $$=s=>Array.from(document.querySelectorAll(s))
+const glyphs={
+gift:'M3 8h18v4H3z M5 12v9h14v-9M12 8v13M12 8C2 9 4 0 9 4Z M12 8c10 1 8-8 3-4Z',
+chart:'M4 20v-7h3v7zM11 20V4h3v16zM18 20V9h3v11z',
+moon:'M20 14A9 9 0 0 1 10 3a9 9 0 1 0 10 11Z',
+sun:'M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1 M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0',
+clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
+check:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 12l3 3 5-6',
+signal:'M4 10v4m4-8v12m4-16v20m4-15v10m4-7v4',
+next:'M4 12h16m-6-6 6 6-6 6', down:'M6 9l6 6 6-6',back:'M14 6l-6 6 6 6',right:'M10 6l6 6-6 6',
+list:'M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1',
+pin:'M8 4h8l-1 6 4 4H5l4-4ZM12 14v7',
+flag:'M5 21V4q4-2 8 0t7 0v10q-4 2-8 0t-7 0',
+info:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 11v5m0-9v.5',
+warn:'M12 3 2 20h20ZM12 9v4m0 3v.5',
+close:'M6 6l12 12M6 18 18 6',
+calendar:'M3 6h18v15H3ZM3 11h18M8 3v5m8-5v5',
+wallet:'M20 8H4V5l14-2v5M4 8v12h16V8M21 12h-6v4h6z',
+layers:'M12 3 2 8l10 5 10-5zM2 12l10 5 10-5M2 16l10 5 10-5',
+swap:'M3 8h17l-4-4M21 16H4l4 4',user:'M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M4 21a8 7 0 0 1 16 0',
+photo:'M3 5h18v15H3zM4 18l6-6 4 4 2-2 5 5M16 10h.1',
+target:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
+pie:'M10 3a9 9 0 1 0 11 11H10zM14 2v8h8a9 9 0 0 0-8-8Z'
+}
+function ic(n,w=18){return `<svg aria-hidden="true" width="${w}" height="${w}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><path d="${glyphs[n]}"/></svg>`}
+function seg(key,opts,val,cls=''){return `<div class="seg ${cls}">${opts.map((x,i)=>`<button data-go="${key}:${i}" aria-pressed="${i===val}">${x}</button>`).join('')}</div>`}
+const title=(n,s,tail='')=>`<div class="line heading"><h2>${ic(n,21)}${s}</h2>${tail}</div>`
+const fold=(s,content,cls='')=>`<details class="${cls}"><summary>${s}${ic('down',16)}</summary>${content}</details>`
+const alertLine=(s,c='danger')=>s?`<div class="notice ${c}" role="status">${ic(c==='good'?'check':c==='noticeBlue'?'info':'warn')}<span>${s}</span></div>`:''
+const skeleton=()=>`<div class="pair">${[0,1].map(()=>'<section class="skeleton"><i></i><i></i><i></i></section>').join('')}</div>`
+const dlg=$('#dialog')
+function modal(name,body){dlg.innerHTML=`<div class="line"><h2>${name}</h2><button aria-label="关闭" data-go="close">${ic('close',23)}</button></div>${body}`;if(!dlg.open)dlg.showModal();dlg.scrollTop=0}
+function theme(){document.documentElement.style.colorScheme=dark?'dark':'light';$('#theme').innerHTML=ic(dark?'sun':'moon',20)}
+$('#theme').onclick=()=>{dark=!dark;theme()}
+let dark=matchMedia('(prefers-color-scheme:dark)').matches
+const no='无数据', pad=n=>String(n).padStart(2,'0'), sum=a=>a.reduce((x,y)=>x+y,0)
+const obj=x=>!!x&&typeof x==='object'&&!Array.isArray(x), str=x=>typeof x==='string'&&!!x.trim()
+const ok=n=>Number.isSafeInteger(n)&&n>=0
+function esc(v){return str(v)?v.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])):no}
+const ms=x=>str(x)&&/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)$/.test(x)?Date.parse(x):NaN
+const local=n=>Number.isFinite(n)?new Date(n+28800000).toISOString():''
+const date=n=>local(n).slice(0,10),clock=x=>local(ms(x)).slice(11,19)||no
+const stamp=x=>local(ms(x)).slice(0,19).replace('T',' ')||no
+const dayMs=86400000
+let D=null,started,asof,expiry,oldFlag='',flagged=false,nextLoad,retry=0,failed=false
+const live=new URLSearchParams(location.search).get('live')==='1'
+const time=()=>D?.example===true?asof+Date.now()-started:Date.now()
+function freshness(){
+ const t=time()
+ if(failed)return '刷新失败 · 旧数据'
+ if(!D||!Number.isFinite(asof))return '截至时间无数据'
+ if(!Number.isFinite(expiry)||expiry<=asof)return '有效期无数据'
+ if(asof>t+60000)return '数据时间异常'
+ if(t>=expiry)return '旧数据 · 已过更新时限'
+ if(date(asof)!==date(t)&&isToken)return '旧数据 · 跨日未更新'
+ if(!isToken&&date(asof-8*3600000)!==date(t-8*3600000))return '旧数据 · 已跨抽奖日'
+ return ''
+}
+function status(){
+ oldFlag=freshness()
+ $('#sample').textContent=D?.example===true?'示例数据':D?.example===false?'只读快照':'无数据'
+ $('#sample').className=oldFlag?'danger':''
+}
+function paint(){
+ status()
+ try{$('#app').innerHTML=renderBoard();refreshClock()}catch(e){$('#app').innerHTML=alertLine('数据格式不完整 · 无数据');console.error(e)}
+}
+const bad=what=>`<p>${what} · 无数据</p>`
+const isArray=Array.isArray
+function bind(data){
+ if(!obj(data)||typeof data.example!=='boolean')throw Error('数据标记缺失')
+ if(D&&Number.isFinite(asof)&&(!Number.isFinite(ms(data.asOf))||ms(data.asOf)<asof))throw Error('数据回退')
+ if(D&&D.example===false&&data.example===true)throw Error('禁止回退到示例')
+ const same=D&&JSON.stringify(D)===JSON.stringify(data)
+ if(!same){
+  D=data;asof=ms(D.asOf);expiry=ms(D.expiresAt);started=Date.now()
+  if(dlg.open)dlg.close()
+  resetData()
+ }
+ const repaint=!same||failed
+ failed=false;retry=0
+ if(repaint)paint()
+}
+async function load(){
+ try{
+  if(!live){bind(JSON.parse($('#DATA').textContent));return}
+  const controller=new AbortController(),id=setTimeout(()=>controller.abort(),9000)
+  let data
+  try{
+   const res=await fetch('./data.json',{cache:'no-store',redirect:'error',signal:controller.signal})
+   if(!res.ok)throw Error('读取失败')
+   data=await res.json()
+  }finally{clearTimeout(id)}
+  bind(data)
+  nextLoad=setTimeout(load,Math.min(isToken?60000:120000,Math.max(15000,expiry-time())||30000))
+ }catch(e){
+  failed=true
+  if(!D){$('#sample').textContent='无数据';$('#app').innerHTML=alertLine('无数据 · 请检查数据文件和字段格式。'+(live?'正在重试。':''))}
+  else paint()
+  if(live)nextLoad=setTimeout(load,[5000,10000,20000,30000][Math.min(3,retry++)])
+ }
+}
+
+const isToken=true,refreshClock=()=>{},devicesAged=()=>false
+let account=0,range=0,weekly=0,selected=0,end=0,first=0,days=[],accounts=[],list=[],today=0
+const fmt=n=>!ok(n)?no:n>=1e8?+(n/1e8).toFixed(2)+' 亿':n>=1e4?+(n/1e4).toFixed(1)+' 万':n.toLocaleString('zh-CN')
+const num=n=>ok(n)?n.toLocaleString('zh-CN'):no
+const pct=(x,n)=>!ok(x)||!ok(n)||!n?no:x===0?'0%':x/n<.0001?'不足 0.01%':+(x/n*100).toFixed(2)+'%'
+const label=d=>days[d]?.slice(5).replace('-','/')||no
+const plus=arr=>arr.every(ok)&&ok(sum(arr))?sum(arr):null
+function resetData(){
+ const previous=days[selected],last=days.at(-1)
+ list=[0,1].map(i=>obj(D.accounts?.[i])?D.accounts[i]:{})
+ accounts=[...list.map(r=>esc(r.name)),'两边合计']
+ const day=date(asof),all=list.flatMap(r=>isArray(r.days)?r.days:[]).map(r=>r?.date).filter(x=>str(x)&&/^\d{4}-\d\d-\d\d$/.test(x)&&x<=day)
+ if(!day){days=[];return}
+ const lo=all.sort()[0]||day
+ const count=Math.min(3660,Math.round((Date.parse(day)-Date.parse(lo))/dayMs)+1)
+ days=Array.from({length:count},(_,i)=>new Date(Date.parse(day)-(count-i-1)*dayMs).toISOString().slice(0,10))
+ today=days.length-1
+ selected=end=previous&&previous!==last&&days.includes(previous)?days.indexOf(previous):today
+}
+function rec(a,d){
+ const arr=list[a]?.days
+ if(!isArray(arr)||!days[d])return {}
+ const match=arr.filter(x=>x?.date===days[d]);return match.length===1?match[0]:{}
+}
+function amount(a,d){
+ if(a===2)return plus([amount(0,d),amount(1,d)])
+ const r=rec(a,d);return plus([r.input,r.output])
+}
+function bonus(a,d){
+ if(a===2)return plus([bonus(0,d),bonus(1,d)])
+ const x=rec(a,d).extraTokens,n=amount(a,d)
+ return ok(x)&&ok(n)&&x<=n?x:null
+}
+function cost(d,a){
+ if(a===2)return combine([cost(d,0),cost(d,1)])
+ const tasks=rec(a,d).tasks
+ if(!obj(tasks)||!Object.keys(tasks).length||!Object.keys(tasks).every(str)||!ok(amount(a,d))||plus(Object.values(tasks))!==amount(a,d))return null
+ return tasks
+}
+function combine(arr){
+ if(!arr.length||arr.some(x=>!x))return null
+ const cats=Object.keys(arr[0])
+ if(arr.some(x=>Object.keys(x).length!==cats.length||cats.some(c=>!ok(x[c]))))return null
+ return Object.fromEntries(cats.map(c=>[c,plus(arr.map(x=>x[c]))]))
+}
+const rank=obj=>Object.entries(obj||{}).sort((a,b)=>b[1]-a[1])
+function rate(a,k){const r=list[a]?.[k];return r?.spentToday<=r?.limit?pct(r.spentToday,r.limit):no}
+const dayname=()=>oldFlag?'快照日':'今日'
+function hero(a){
+ const r=rec(a,today),n=amount(a,today),y=amount(a,today-1),[value,unit]=fmt(n).split(' ')
+ const peak=rank(cost(today,a))[0],weeklyPct=rate(a,'weekly'),extraPct=rate(a,'extra')
+ return `<section class="hero ${a?'purple':''}"><div class="line"><b>${accounts[a]} · ${dayname()}用量</b><span>${ok(y)&&ok(n)?y===n?'与前日持平':y?'比前日全天'+(y>n?'少 ':'多 ')+pct(Math.abs(n-y),y):'前日没用':'前日对比无数据'}</span></div>
+ <div class="totals"><button data-go="precise:${a}" aria-label="查看精确用量"><strong>${value}</strong>${unit||''} ${ok(n)?'Token':''}${ic('right',15)}</button>
+ <div class="flow"><span>输入 <b>${fmt(r.input)}</b></span><span>输出 <b>${fmt(r.output)}</b></span></div></div>
+ <div class="heroFoot">${dayname()}占免费周额度 <b>${weeklyPct}</b> · ${extraPct==='0%'?'没动额外额度（0%）':'占额外总额 '+extraPct}</div>
+ <button class="peak" data-go="peak:${a}">${ic('pie',16)}<span>${peak&&n?'最费 · '+esc(peak[0])+'<b>'+fmt(peak[1])+' · '+pct(peak[1],n)+'</b>':n===0?'当日用量为零':'任务分类无数据'}</span>${ic('right',16)}</button></section>`
+}
+function quota(a){
+ return `<section class="quota">${title('wallet','额度余额','<small>'+accounts[a]+'</small>')}
+ ${['weekly','extra'].map((key,i)=>{
+ const q=list[a][key]||{},n=q.limit,r=q.remaining,valid=ok(n)&&ok(r)&&n>0&&r<=n,reset=ms(q.resetAt)
+ return `<div class="allow"><div class="line"><b>${i?'额外额度':'免费周额度'}</b><b class="${i?'violet':'blue'}">${valid?'剩 '+pct(r,n)+' · '+fmt(r):no}</b></div>
+ ${valid?`<div class="track ${i?'stripe':''}"><i style="width:${100*(n-r)/n}%"></i></div>`:''}
+ <div class="line"><small>已用 ${valid?pct(n-r,n):no} / 共 ${fmt(n)}</small><small>${Number.isFinite(reset)?stamp(q.resetAt).slice(5,16)+' 重置':'重置时间无数据'}</small></div>
+ ${i?(q.spentToday===0?'':'<small>当日额外扣减 '+fmt(q.spentToday)+'</small>'):'<small>'+(!valid?'余额无数据':!r?'本周免费额度已用完':'缺逐日扣减记录，暂时算不出能否用到重置')+'</small>'}</div>`
+ }).join('')}</section>`
+}
+function transfers(){
+ const h=D.handoff,arr=h?.jobs
+ if(!isArray(arr))return '<section>'+bad('移交对照')+'</section>'
+ const vals=['local','partner'].map(k=>plus(arr.map(x=>x?.[k]))),saved=vals[1]-vals[0],can=h.comparable===true&&vals.every(ok)
+ return `<section class="transfer">${title('swap','移交对照','<small>'+label(today)+' · '+arr.length+' 件</small>')}
+ <div class="compare"><div><small>${accounts[0]}估计${can&&saved<0?'多花':'净省'}</small><strong>${can?fmt(Math.abs(saved)):'无数据'}</strong></div>${vals.map((v,i)=>`<div><small>${accounts[i]} 花了</small><b>${fmt(v)}</b><small>占该账号当天 ${pct(v,amount(i,today))}</small></div>`).join('')}</div>
+ <p>按自行完成与互联账户用量相同估算，扣除本账号转达和核对的用量。只估算 Token。</p>
+ ${fold('逐件看两边用量',arr.map(j=>`<div class="job"><b>${esc(j?.name)} · ${esc(j?.status)}</b>${[j?.local,j?.partner].map((n,i)=>`<span>${accounts[i]} ${fmt(n)}（${pct(n,amount(i,today))}）</span>`).join('')}</div>`).join('')+'<p>分不清归属的用量 · '+fmt(h.unassigned)+'，未计入节省。</p>')}</section>`
+}
+function chart(){
+ const start=range?0:Math.max(0,today-13)
+ const width=Math.min(innerWidth*.94,1440),limit=Math.floor(((innerWidth>=1100&&account!==2?width*.65:width)-98)/44)
+ const n=Math.min(today-start+1,Math.max(4,limit)),values=days.slice(start).map((d,i)=>amount(account,i+start))
+ end=Math.min(today,Math.max(start+n-1,end,selected));if(selected<end-n+1)end=Math.min(today,selected+n-1)
+ first=end-n+1
+ const high=Math.max(0,...values.filter(ok)),unit=high>=1e8?1e8:high>=1e4?1e4:1
+ const max=high?Math.ceil(high/unit/2)*2*unit:1
+ return `<section class="trend">${title('chart','每日用量',seg('range',['近 14 天','全部'],range))}
+ <div class="line legends"><span>${accounts[account]} · ${unit===1e8?'亿':unit===1e4?'万':''} Token</span><span><i></i>免费周额度 <i></i>额外额度</span></div>
+ <div class="plot"><div class="axis">${[4,3,2,1,0].map(i=>`<span>${high?+(max*i/4/unit).toFixed(2):'—'}</span>`).join('')}</div><div class="columns">
+ ${Array.from({length:n},(_,idx)=>{
+ const d=first+idx,val=amount(account,d),x=bonus(account,d)
+ return `<button data-go="pick:${d}" aria-pressed="${selected===d}" aria-label="${days[d]}，${fmt(val)}"><span class="barbody">${val?`<i class="${ok(x)?'':'unsplit'}" style="height:${val*100/max}%"><u style="height:${ok(x)?x*100/val:0}%"></u></i>`:'<small>'+(val===0?'0':'缺')+'</small>'}</span><span>${d===today&&!oldFlag?'今天':label(d)}</span></button>`
+ }).join('')}</div></div>
+ <div class="line pager"><button data-go="prev" aria-label="前几天" ${first===start?'disabled':''}>${ic('back')}</button><small>${label(first)}–${label(end)}${values.includes(null)?' · 缺表示无数据':''}${values.some((v,i)=>v&&!ok(bonus(account,start+i)))?' · 灰柱只有总数':''}</small><button data-go="next" aria-label="后几天" ${end===today?'disabled':''}>${ic('right')}</button></div></section>`
+}
+function detail(){
+ const start=weekly?selected-(new Date(days[selected]).getUTCDay()+6)%7:selected,stop=weekly?Math.min(today,start+6):selected
+ const total=amount(account,selected),x=bonus(account,selected)
+ const gather=shift=>combine(Array.from({length:stop-start+1},(_,i)=>cost(start+i-shift,account)))
+ const cats=gather(0),prev=gather(weekly?7:1),n=cats?sum(Object.values(cats)):null
+ const heading=title('pie','任务花费',seg('weekly',['按天','按周'],weekly))
+ const caption=weekly?'本周 '+(start<0?'记录不全':label(start)+'–'+label(stop)):days[selected]
+ return `<section id="detail">${heading}<div class="line tip"><span>${caption} · ${accounts[account]} · ${fmt(weekly?n:total)}</span><span>${prev?weekly?'比上周同期':'比前一天':'上期无数据'}</span></div>
+ ${weekly?'':`<div class="costSplit">免费 ${ok(x)?fmt(total-x):no} · 额外 ${fmt(x)} Token</div>`}
+ ${!cats?bad('任务分类不全'):rank(cats).map(([k,v])=>{
+ const past=prev?.[k],ratio=n?v*100/n:0
+ return `<div class="typeRow" style="--part:${ratio}%"><span>${esc(k)}</span><div class="track"><i style="width:${ratio}%"></i></div><b>${fmt(v)}</b><span>${pct(v,n)}</span><small>${ok(past)&&past?v===past?'持平':(v>past?'↑ ':'↓ ')+pct(Math.abs(v-past),past):no}</small></div>`
+ }).join('')}
+ ${fold('这些任务怎么分？','<p>每笔只算一次，按主要目的分。拿不准的归到其他。占比按所选时段的总用量算。</p>')}</section>`
+}
+function renderBoard(){
+ const head=`<div class="accountHead"><div class="top tokenTop">${seg('account',['本账号 · '+accounts[0],'互联账户 '+accounts[1],'两边对照'],account,'accounts')}</div>
+ <div class="line updated"><b class="${oldFlag?'danger':''}">${ic('clock',17)}数据截至 ${stamp(D.asOf)}</b><small>${esc(D.schedule)}更新 · 打开不消耗 Token</small></div></div>`
+ if(!days.length)return head+alertLine('日期无数据，无法读取用量。')
+ const warning=list.map((a,i)=>[i,a.weekly]).find(([i,q])=>(account===i||account===2)&&ok(q?.limit)&&q.limit>0&&ok(q.remaining)&&q.remaining/q.limit<=.1)
+ const tip=warning?accounts[warning[0]]+' 免费周额度还剩 '+pct(warning[1].remaining,warning[1].limit)+'。':''
+ const charts=`<div class="stack" id="charts">${chart()}${detail()}</div>`
+ return head+alertLine(oldFlag||tip,oldFlag?'danger':'amber')+(account===2?transfers()+`<div class="pair">${[0,1].map(i=>'<div class="stack">'+hero(i)+quota(i)+'</div>').join('')}</div>`+charts:`<div class="tokenGrid"><div class="stack">${hero(account)+quota(account)}</div>${charts}</div>`)+'<footer>北京时间自然日 · 柱高表示 Token 数量</footer>'
+}
+function clickBoard(k,v){
+ if(k==='precise'){
+  const a=list[v],r=rec(v,today)
+  return modal(accounts[v]+' · '+days[today],`<h3>${num(amount(v,today))} Token</h3><p>输入 ${num(r.input)}，输出 ${num(r.output)}。</p>`+['weekly','extra'].map((key,i)=>`<p>${i?'额外':'免费'}扣减 ${num(a[key]?.spentToday)} ÷ ${i?'额外总额':'周总额'} ${num(a[key]?.limit)} = ${rate(v,key)}</p>`).join(''))
+ }
+ if(k==='account'){account=v;paint();return}
+ if(k==='peak'){account=v;weekly=range=0;selected=end=today;paint();$('#detail').scrollIntoView({block:'start'});return}
+ if(k==='range'){range=v;weekly=0;selected=end=today}
+ if(k==='weekly')weekly=v
+ if(k==='pick'){selected=v;weekly=0}
+ if(k==='prev')selected=end=first-1
+ if(k==='next')selected=end=Math.min(today,end+end-first+1)
+ $('#charts').innerHTML=chart()+detail()
+ if(k==='pick'&&innerWidth<720)$('#detail').scrollIntoView({block:'nearest'})
+}
+
+document.addEventListener('click',e=>{
+ const el=e.target.closest('[data-go]');if(!el||!D)return
+ const [k,id]=el.dataset.go.split(':')
+ if(k==='close')return dlg.close()
+ clickBoard(k,+id,el)
+})
+let priorWidth=innerWidth
+addEventListener('resize',()=>{if(D&&innerWidth!==priorWidth&&isToken)paint();priorWidth=innerWidth})
+function checkAge(){
+ if(!D)return
+ if(freshness()!==oldFlag||devicesAged())paint()
+ else refreshClock()
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkAge()})
+theme();load()
+setInterval(checkAge,isToken?5000:1000)
+</script></body></html>

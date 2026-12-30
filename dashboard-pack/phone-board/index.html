@@ -1,0 +1,2790 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>手机抽奖</title><style>:root{
+ color-scheme:light dark;
+ --bg:light-dark(#f4f6fb,#0c111d);--paper:light-dark(#fff,#171e2c);--ink:light-dark(#151e34,#f0f4ff);--muted:light-dark(#606c82,#acbad2);--line:light-dark(#e7ebf3,#303a4e);--soft:light-dark(#eef1f7,#252f42);
+ --blue:light-dark(#245ae5,#89afff);--violet:light-dark(#7042c0,#c0a6ff);--green:light-dark(#087457,#60dec0);--amber:light-dark(#995300,#ffc477);--red:light-dark(#bc2d36,#ff9398);
+ --shadow:0 3px 12px #11244604,0 1px 2px #11244605;--gap:20px;--pad:24px
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 "Inter","Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums; -webkit-font-smoothing:antialiased}
+.wrap{width:94%;max-width:1440px;margin:auto}
+button,select,summary{font:inherit;color:inherit;border:0;background:none;cursor:pointer;min-height:44px;padding:0;touch-action:manipulation}
+button:disabled{opacity:.28;cursor:auto}
+button:hover:not(:disabled),summary:hover{color:var(--blue)}
+button,summary,.flex,.status,.period,.pin,.badge,.id,.def,.tools,.logo,.supply,h1,h2,.filters,.updated b,.foot span,.picker,.top small{display:inline-flex;align-items:center;gap:7px}
+button{justify-content:center}
+svg{flex:none;vertical-align:middle}
+b,strong,h1,h2,h3{font-weight:650}
+h1,h2,h3,p,figure{margin:0}
+h1{font-size:28px;letter-spacing:-.7px;gap:16px;flex-wrap:wrap}
+h2{font-size:18px;letter-spacing:-.25px;gap:10px}
+h2 svg{color:var(--blue)}
+h3{font-size:25px;letter-spacing:-.5px}
+small,p,.def,.foot,.labels,footer,.qhead,.tip,.legends{color:var(--muted);font-size:13px;font-weight:400}
+small,.reward{display:block}
+p{padding:10px 0;line-height:1.75}
+.line,.bar,.top,summary{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{background:var(--paper);border-bottom:1px solid var(--line)}
+.bar{height:72px;justify-content:flex-start;gap:44px}
+.logo{font-size:23px;font-weight:700;letter-spacing:-1px;gap:10px}
+.tools{margin-left:auto;gap:14px}
+.tools button{width:44px}
+.picker{position:relative;color:var(--muted);font-size:13px;min-height:44px;max-width:210px}
+.picker select{position:absolute;inset:0;opacity:0;width:100%}
+.picker:focus-within{outline:2px solid}
+.seg{display:flex;padding:3px;background:var(--line);border-radius:12px;gap:2px}
+.seg button{font-weight:500;padding:0 15px;min-width:44px;color:var(--muted);min-height:34px;border-radius:9px;white-space:nowrap;font-size:13px}
+.seg button[aria-pressed=true]{color:var(--blue);background:var(--paper);box-shadow:0 1px 4px #10245314;font-weight:650}
+.tabs{background:none;gap:18px;padding:0}
+.tabs button{position:relative;padding:0 8px;font-size:15px;min-height:72px}
+.tabs button[aria-pressed=true]{box-shadow:none;background:none}
+.tabs button[aria-pressed=true]:after{content:"";position:absolute;bottom:0;height:3px;background:currentColor;left:4px;right:4px;border-radius:4px}
+.top{margin:28px 0 22px}
+.top small{display:flex;margin-top:4px}
+.period,.badge,.pin,.tag,.status{font-size:13px;letter-spacing:0;line-height:1.5}
+.period,.pin,.badge,.notice,.tag{background:color-mix(in srgb,currentColor 9%,var(--paper));border-radius:8px;padding:4px 9px}
+.period,.good{color:var(--green)!important}
+.amber{color:var(--amber)!important}
+.danger{color:var(--red)!important}
+.blue,.noticeBlue{color:var(--blue)!important}
+.violet{color:var(--violet)}
+.filters{gap:14px}
+.notice{display:flex;gap:10px;align-items:center;padding:12px 16px;margin-bottom:16px;font-weight:500}
+.pair,.lower,.tokenGrid,.stack{display:grid;gap:var(--gap)}
+.pair{grid-template-columns:repeat(2,minmax(0,1fr));margin-bottom:var(--gap)}
+.solo{grid-template-columns:1fr}
+.lower{grid-template-columns:minmax(0,1.17fr) minmax(0,1fr);align-items:start}
+.stack{align-content:start;min-width:0}
+section,.panel,dialog{background:var(--paper);border:1px solid var(--line);box-shadow:var(--shadow);padding:var(--pad);border-radius:20px;min-width:0}
+.heading{margin-bottom:16px}
+.d0{--tone:light-dark(#347afb,#82b4ff);--deep:light-dark(#1249bf,#9dc4ff);--wash:light-dark(#e3efff,#14294a)}
+.d1{--tone:light-dark(#ff882d,#ffab69);--deep:light-dark(#b84c08,#ffb273);--wash:light-dark(#ffeddf,#36271f)}
+.d2{--deep:var(--muted)}
+.device{isolation:isolate;position:relative;overflow:hidden;border-color:color-mix(in srgb,var(--tone) 20%,var(--line));background:radial-gradient(ellipse at 99% 6%,color-mix(in srgb,var(--tone) 16%,var(--wash)),transparent 62%),linear-gradient(108deg,var(--paper),var(--wash));padding-bottom:16px;display:flex;flex-direction:column}
+.waves{position:absolute;right:-5%;width:85%;top:4%;height:90%;color:var(--tone);opacity:.18;z-index:-1;mask-image:linear-gradient(90deg,transparent 10%,#000 92%);pointer-events:none}
+.device .flex{gap:12px;font-size:17px}
+.device .flex b{color:var(--deep)}
+.device small{color:color-mix(in srgb,var(--ink) 25%,var(--muted))}
+.badge{color:var(--deep);font-weight:600;border-radius:20px;white-space:nowrap;padding:5px 12px}
+.watch,.idle{margin:24px 0 20px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex:1}
+.idle{min-height:94px;font-size:18px;font-weight:600;flex-wrap:wrap}
+.watch .reward{font-size:16px;margin:3px 0 9px;font-weight:500}
+.tag{color:var(--muted);font-size:11px;display:inline-block;background:var(--soft);padding:1px 5px;border-radius:5px;vertical-align:1px;white-space:nowrap}
+.watch .tag{color:var(--deep);background:color-mix(in srgb,var(--tone) 12%,transparent)}
+.status{font-weight:600;gap:5px}
+.count{text-align:right;flex:none}
+.count strong{font:650 clamp(54px,5.05vw,78px)/1.1 "Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:-.045em;color:var(--deep)}
+.count small{margin-top:6px;font-size:14px}
+.count .frozen{font-size:26px}
+.foot{border-top:1px solid color-mix(in srgb,var(--deep) 13%,transparent);padding-top:14px;color:color-mix(in srgb,var(--ink) 25%,var(--muted));flex-wrap:wrap;gap:6px}
+.foot svg{color:var(--deep)}
+.qrow{display:grid;grid-template-columns:1fr 15% 19% 16%;align-items:center;gap:4px;min-height:68px;border-bottom:1px solid var(--line);padding:7px 0}
+.qrow:last-child{border:0;padding-bottom:0}
+.qrow>:last-child{text-align:right}
+.qrow .flex{gap:14px}
+.qrow .reward,.qhead,.pin{font-size:12px}
+.qrow .reward{color:var(--muted);margin-top:3px}
+.qhead{min-height:auto;padding:0 0 10px}
+em{font-size:13px;color:var(--muted);font-style:normal;font-weight:600}
+.pin{color:var(--blue);padding:2px 6px;gap:3px;white-space:nowrap}
+.id{color:var(--deep);font-size:13px;font-weight:600;white-space:nowrap}
+.id i{width:9px;height:9px;background:currentColor;border-radius:50%;display:inline-block}
+.id.d1 i{border-radius:2px;transform:rotate(45deg)}
+.id.d2 i{background:none;border:1px dashed}
+.remain{font-size:17px}
+.outside,.outside .id{color:var(--muted)}
+.empty{text-align:center;margin:20px 0 0;padding:14px 0;color:var(--muted)}
+.slots{display:flex;gap:6px;margin-top:12px}
+.slots i{flex:1;border:1px dashed var(--muted);border-radius:7px;padding:10px 0;font-style:normal}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);margin:16px 0;gap:4px}
+.stats button{flex-direction:column;gap:2px;align-items:flex-start;font-size:13px}
+.stats button:hover strong{text-decoration:underline}
+.stats strong,.compare strong{font-size:32px;line-height:1.3}
+.stats.minor{border-top:1px solid var(--line);padding-top:14px}
+.minor strong{font-size:21px}
+.stats.two{grid-template-columns:1fr 1fr}
+.def{align-items:flex-start}
+.def svg{margin-top:2px}
+.supply{display:flex;background:var(--bg);border-radius:12px;padding:14px;gap:10px;font-weight:600;margin-bottom:14px}
+.supply svg{color:var(--blue)}
+.supply small{margin-top:3px}
+details{border-top:1px solid var(--line)}
+summary{font-size:13px;font-weight:500;list-style:none;color:var(--muted)}
+summary::-webkit-details-marker{display:none}
+details[open]>summary>svg{transform:rotate(180deg)}
+.score,.queue{padding-bottom:16px}
+.slice>button,.bykind button,.slice details button{width:100%;justify-content:space-between}
+.slice details{margin-left:14px}
+.panel,#log{margin-top:var(--gap)}
+.panel{padding-block:10px}
+.panel h2{color:var(--ink)}
+.bag,.job{display:grid;grid-template-columns:1fr 1.2fr 1.8fr;gap:10px;border-top:1px solid var(--line);padding:12px 0}
+.record{display:grid;grid-template-columns:1fr .8fr 2fr 1.55fr .7fr 1.2fr 1.3fr;gap:10px;align-items:center;padding:14px 0;border-bottom:1px solid var(--line)}
+.labels{padding:0 0 10px}
+.record .reward,.thumb{font-size:12px;color:var(--muted)}
+.thumb{justify-content:flex-start;color:var(--blue)}
+.thumb span,.proof{display:grid;place-items:center;background:linear-gradient(150deg,#52263c,#e44d58);color:white;border-radius:6px;padding:4px}
+.thumb span{width:27px;height:38px}
+.thumb i{width:14px;height:3px;background:#fcd4ab}
+.more{width:100%;color:var(--blue);margin-top:10px}
+dialog{width:min(590px,96%);max-height:85dvh;color:var(--ink);padding:18px}
+dialog::backdrop{background:#06102b66;backdrop-filter:blur(4px)}
+dialog .line button{width:44px}
+.mini .record{grid-template-columns:1fr 1fr;gap:7px}
+.mini .labels{display:none}
+.highlight{border-left:3px solid var(--blue);padding-left:14px}
+.proof{padding:26px 8px;margin:14px auto;max-width:280px;gap:26px;border-radius:18px}
+.proof small,.proof h2{color:white}
+.proof strong{background:#fff1db;color:#89282d;padding:10px;border-radius:22px}
+figure,footer{text-align:center}
+footer{padding:28px 0 42px}
+.skeleton i{display:block;height:24px;width:50%;background:var(--soft);border-radius:8px;margin:12px 0}
+.skeleton i:nth-child(2){height:78px;width:100%}
+
+.tokenTop{margin-bottom:12px}
+.updated{margin-bottom:20px;flex-wrap:wrap;gap:4px}
+.updated b{color:var(--blue);font-size:15px}
+.tokenGrid{grid-template-columns: minmax(350px,34%) minmax(0,1fr);align-items:start}
+.tokenGrid .pair{grid-template-columns:1fr}
+.hero{position:relative;isolation:isolate;overflow:hidden;background:radial-gradient(ellipse at 93% 12%,#427be9,transparent 57%),linear-gradient(125deg,#1739a9,#2359ee 85%);color:white;border:none}
+.hero.purple{background:radial-gradient(ellipse at 93% 12%,#8364e9,transparent 58%),linear-gradient(125deg,#372688,#6642d6)}
+.hero .waves{opacity:.35;color:#b3edff;top:7%;right:-8%;width:85%}
+.hero .line span,.heroFoot{font-size:13px}
+.hero button,.hero button:hover:not(:disabled){margin:18px 0 14px;color:white;gap:10px;align-items:baseline;font-size:16px}
+.hero button svg{align-self:center}
+.hero strong{font-size:64px;line-height:1.15;letter-spacing:-2.5px}
+.flow{display:flex;gap:24px}
+.flow b{margin-left:4px;font-size:16px}
+.heroFoot{border-top:1px solid #ffffff42;padding-top:16px;margin-top:20px}
+.allow{padding:15px 0}
+.allow+.allow{border-top:1px solid var(--line);padding:22px 0 4px}
+.allow>small{margin-top:12px}
+.track{background:var(--soft);height:10px;border-radius:10px;overflow:hidden;margin:12px 0}
+.track i,.barbody i,.legends i{background:light-dark(#4274f3,#84aaff);height:100%;display:block;border-radius:inherit}
+.stripe i,.legends i+i,.barbody u{background:repeating-linear-gradient(130deg,#9761e9 0 4px,#bd9ffb 4px 6px)}
+.legends i{width:10px;height:10px;border-radius:3px;display:inline-block;margin:0 4px 0 10px}
+.plot{display:flex;gap:8px;margin:22px 0 0}
+.axis{display:flex;flex-direction:column;justify-content:space-between;margin:-9px 0 22px;color:var(--muted);font-size:12px;min-width:18px;text-align:right}
+.columns{flex:1;display:flex;position:relative;min-width:0}
+.columns:before{content:'';position:absolute;inset:0 0 30px;background:linear-gradient(to bottom,var(--line) 1px,transparent 1px) 0 0/100% 25%;border-bottom:1px solid var(--line)}
+.columns button{flex:1 1 0px;padding:0;position:relative;flex-direction:column;gap:0;color:var(--muted);font-size:12px;min-width:0;border-radius:10px}
+.columns button>span:last-child{min-width:0;height:30px;line-height:30px}
+.barbody{min-width:0;height:178px;display:flex;align-items:flex-end;justify-content:center;width:100%}
+.barbody i{width:53%;max-width:44px;border-radius:6px 6px 0 0;overflow:hidden;background:light-dark(#799dfa,#6689dc)}
+.barbody u{display:block}
+.columns button[aria-pressed=true],.columns button:hover{background:color-mix(in srgb,var(--blue) 9%,transparent);color:var(--blue);font-weight:700}
+.columns button[aria-pressed=true] i{background:var(--blue)}
+.columns button[aria-pressed=true]>span:last-child{text-decoration:underline;text-underline-offset:4px}
+.pager small{text-align:center}.pager button{flex:none;width:44px;color:var(--muted)}
+.trend{padding-bottom:8px}
+ .columns{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}
+ .allow .line{flex-wrap:wrap;gap:4px}
+ .costSplit{font-size:12px;color:var(--muted);padding:6px 0 10px}
+ .supply{text-align:left;width:100%;justify-content:flex-start}
+ .supply>div{flex:1}
+ .supply small{line-height:1.6}
+ #dialog .badge{white-space:normal}
+ #dialog .bag{grid-template-columns:1fr 1fr}
+ #dialog .bag small{grid-column:span 2}
+ .top>.seg.accounts button{white-space:nowrap}
+ @media(max-width:719px){.picker{max-width:92px}.top small{font-size:13px}.supply{padding:12px}.score .heading{margin-bottom:4px}}
+ @media(max-width:359px){.picker{max-width:75px}}
+ .trend .line:has(button:disabled+small+button:disabled) button{visibility:hidden}
+ .id.d2{white-space:normal}
+ .minor button:has(span){min-width:0}
+ .mini .record .thumb{justify-content:flex-start}
+ @media(min-width:1100px){.lower:not(:has(.score details[open])) .score{min-height:100%;display:flex;flex-direction:column;justify-content:space-between}.score .heading{margin-bottom:6px}.score .supply{margin-top:8px}}
+ @media(max-width:719px){.queue .qrow .tag{font-size:10px}.record .tag{display:none}.filters .seg button{padding:0 4px}}
+.tip{margin-bottom:6px}
+.typeRow{display:grid;align-items:center;grid-template-columns:135px 1fr 90px 76px 80px;gap:12px;min-height:39px}
+.typeRow>:nth-child(n+3){text-align:right}
+.typeRow .track{height:7px}
+.typeRow:last-of-type i{background:var(--muted)}
+#detail{padding-bottom:10px;scroll-margin:12px}
+#detail details{margin-top:12px}
+.transfer{margin-bottom:var(--gap);padding-bottom:10px}
+.compare{display:grid;grid-template-columns:1.2fr 1fr 1fr;align-items:center;gap:12px}
+.compare strong{color:var(--blue)}
+.compare b{font-size:22px}
+@media(min-width:1100px){
+ .queue{min-height:100%}
+ .lower:has(.score details[open]) .queue{min-height:auto}
+}
+@media(max-width:1099px){
+ :root{--gap:16px;--pad:20px}
+ .bar{gap:25px}
+ .lower,.tokenGrid{grid-template-columns:1fr}
+ .tokenGrid>.stack:first-child{grid-template-columns:1fr 1fr}
+ .hero{display:flex;flex-direction:column;justify-content:center}
+ .hero button{justify-content:flex-start}
+ .watch{margin:18px 0}
+ .count strong{font-size:46px}
+ .watch .reward,.device .flex{font-size:14px}
+ .device .flex{gap:5px}
+ .device .flex svg{width:36px}
+ .badge{font-size:12px;padding:4px 7px}
+ .record{grid-template-columns:1fr .75fr 1.6fr 1.6fr .7fr 1.1fr 1fr;font-size:13px}
+ .stats button{align-items:center}
+ .seg button{padding:0 11px}
+ .top{flex-wrap:wrap}
+}
+@media(max-width:899px){
+ .pair,.tokenGrid>.stack:first-child{grid-template-columns:1fr}
+ .record{grid-template-columns:1fr 1fr 1.6fr;gap:8px}
+ .labels{display:none}
+ .logo{font-size:0;gap:0}
+ .tools,.bar,.tabs{gap:8px}
+ .count strong{font-size:58px}
+ .top{margin:18px 0}
+}
+@media(max-width:719px),(pointer:coarse){
+ .seg button{min-height:44px}
+}
+@media(max-width:719px){
+ :root{--pad:16px;--gap:14px}
+ .wrap{width:calc(100% - 28px)}
+ .bar,.tabs button{height:56px}
+ .bar,.tabs,.tools{gap:0}
+ .logo{display:none}
+ .tabs button{padding:0 7px;min-height:56px;font-size:14px;gap:5px}
+ .tabs svg{width:16px}
+ .picker{font-size:12px;gap:3px;white-space:nowrap}
+ #sample{max-width:78px;text-overflow:ellipsis;overflow:hidden}
+ .tools button{width:44px;margin-right:0}
+ h1{font-size:23px;gap:10px}
+ h2{font-size:17px;gap:7px}
+ h3{font-size:21px}
+ small,.foot,.def,.legends,.tip,.status,.period{font-size:12px}
+ .period{padding:3px 7px}
+ .top{gap:12px;margin:17px 0 14px;display:grid;grid-template-columns:minmax(0,1fr);justify-items:stretch}
+ .filters .seg:first-child{min-width:140px}
+ .top>.seg.accounts{display:grid;grid-template-columns:1fr 1.25fr .88fr}
+ .top>.seg.accounts button{padding:0 2px}
+ .filters .seg button[aria-pressed=true]{box-shadow:0 1px 4px #10245318}
+ .hero .line span{background:#14287358;border-radius:6px;padding:2px 6px}
+ .top small{margin-top:2px}
+ .filters{gap:8px;justify-content:space-between}
+ .seg:not(.tabs){padding:2px;flex:1}
+ .seg button{padding:0 6px;flex:1}
+ .filters .seg:first-child{flex:1.16}
+ .filters .seg:last-child button:first-child{flex:1.65}
+ section,.panel{border-radius:17px}
+ .device{padding:13px 15px 12px}
+ .device .flex svg{height:41px}
+ .device .flex small{font-size:11px}
+ .watch,.idle{margin:14px 0 12px}
+ .watch .reward{margin:2px 0 6px;font-size:14px}
+ .tag{font-size:10px}
+ .watch .tag{font-size:10px;display:inline-block}
+ .watch .reward:has(.tag){line-height:1.6}
+ .count strong{font-size:clamp(42px,12vw,59px)}
+ .count small{font-size:12px;margin-top:2px}
+ .foot{padding-top:9px;font-size:11px}
+ .heading{margin-bottom:12px}
+ .qrow{grid-template-columns:minmax(0,1fr) 52px 75px;grid-template-rows:auto auto;row-gap:1px;padding:10px 0;min-height:64px}
+ .qrow .flex,.qrow .id{grid-row:1/3}
+ .qrow .flex{gap:6px}
+ .qrow em{display:none}
+ .qrow .tag{display:inline-block}
+ .qhead{display:none}
+ .qrow .at{grid-column:3;grid-row:2;text-align:right;font-size:12px;color:var(--muted)}
+ .remain{grid-row:1;grid-column:3}
+ .qrow.outside .tag{display:inline-block}
+ .queue .heading small,.score .heading small,#log .heading small{text-align:right}
+ .stats{gap:2px}
+ .stats strong{font-size:27px}
+ .minor strong{font-size:19px}
+ .stats button{font-size:12px}
+ .record{grid-template-columns:1fr 1fr}
+ .record>:nth-child(even){justify-self:end}
+ .bag,.job{grid-template-columns:1fr 1fr;gap:4px}
+ .bag small,.job b{grid-column:span 2}
+ .panel{padding-block:7px}
+ .accounts,.filters{width:100%}
+ .accounts button{font-size:12px;padding:0 3px}
+ .accounts button:nth-child(2){flex:1.2}
+ .tokenTop h1{display:none}
+ .tokenTop{margin:14px 0 12px}
+ .updated{gap:5px;margin-bottom:14px}
+ .updated small{font-size:11px}
+ .hero{padding:20px}
+ .hero strong{font-size:53px}
+ .heroFoot{font-size:12px;margin-top:15px;padding-top:13px}
+ .hero button{margin:13px 0}
+ .flow{gap:17px}
+ .flow b{font-size:14px}
+ .quota .heading{margin-bottom:0}
+ .allow+.allow{padding-top:15px}
+ .allow>small{margin-top:7px}
+ .track{margin:9px 0}
+ .heading .seg{flex:none}
+ .heading .seg button{padding:0 12px}
+ .barbody{height:152px}
+ .typeRow{grid-template-columns:1.45fr .88fr .7fr .85fr;gap:4px;font-size:12px}
+ .typeRow .track{display:none}
+ .typeRow small{font-size:11px}
+ .compare{grid-template-columns:1fr 1fr}
+ .compare>div:first-child{grid-column:span 2}
+ .tip{font-size:11px}
+}
+@media(max-width:375px){
+ .wrap{width:calc(100% - 20px)}
+ .device{padding-inline:12px}
+ .tabs button{font-size:13px;padding:0 5px}
+ .badge{font-size:11px;gap:4px}
+ .watch .reward{font-size:13px}
+ .seg button{padding:0 4px;font-size:12px}
+ .filters{gap:4px}
+ .device .flex{font-size:13px}
+ .hero{padding:16px}
+ .typeRow{font-size:11px}
+ #sample{max-width:64px}
+}
+@media(max-width:349px){
+ .tabs svg,.badge svg{display:none}
+ .device .flex svg{width:28px}
+ .seg button{font-size:11px;padding:0 2px}
+ .filters{flex-wrap:wrap}
+ .heading{flex-wrap:wrap}
+ .device .line{flex-wrap:wrap}
+ .accounts button{font-size:11px}
+ .count strong{font-size:37px}
+ .watch .tag{display:none}
+ .filters>.seg{min-width:135px}
+ .top>.seg.accounts button{font-size:11px}
+}
+
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;padding-bottom:env(safe-area-inset-bottom,0px)}
+header{padding-top:env(safe-area-inset-top,0px)}
+header,main{padding-left:env(safe-area-inset-left,0px);padding-right:env(safe-area-inset-right,0px)}
+button{-webkit-appearance:none;appearance:none}
+select{font-size:16px}
+.count strong,.remain{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums lining-nums;white-space:nowrap}
+.count{min-width:3.6em}
+.watch>div:first-child,.device .flex>div{min-width:0;overflow-wrap:anywhere}
+.device .flex{min-width:0}
+dialog{max-height:calc(90dvh - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px))}
+.hero button{white-space:nowrap}
+.supply{line-height:1.6}
+@media(min-width:376px) and (max-width:719px){
+ .device .flex{font-size:15px;gap:8px}
+ .device .flex small{font-size:12px}
+ .device .foot{font-size:12px}
+ .watch .status{font-size:13px}
+ .watch h3{font-size:22px}
+ .device .badge{padding:5px 9px}
+ .filters button,.accounts button{font-size:13px}
+ .typeRow{min-height:37px}
+}
+@media(max-width:719px){
+ .wrap{max-width:620px}
+ .tabs button{font-size:clamp(13px,3.6vw,15px)}
+ .filters .seg button{flex:1 1 auto}
+ .filters .seg:last-child button:first-child{flex:1.5 1 auto}
+ .hero button{font-size:15px}
+ .count strong{font-size:clamp(41px,12.1vw,58px)}
+ .count .frozen{font-size:21px}
+ .updated small{font-size:12px}
+ .foot span:last-child{margin-left:auto}
+ .top>.seg.accounts button{line-height:1.3}
+}
+@media(max-width:375px){
+ .hero .line{gap:3px;font-size:13px}
+ .hero .line span{font-size:11px}
+ .badge{white-space:normal;max-width:42%}
+ .count strong{font-size:clamp(36px,11.8vw,44px)}
+ .watch .tag{display:none}
+ .watch .reward{font-size:13px}
+ .device .flex{gap:4px}
+ .tools{flex-shrink:0}
+ .tabs button{font-size:13px}
+ .updated small{font-size:11px}
+}
+@media(min-width:720px) and (max-width:899px){
+ .watch{margin:14px 0}
+ .device{padding:16px 20px}
+ .device .flex{font-size:16px}
+ .device .flex svg{height:44px;width:40px}
+ .hero strong{font-size:56px}
+ .hero button{margin:10px 0}
+ .heroFoot{margin-top:14px}
+}
+@media(min-width:900px) and (max-width:1099px){
+ .watch .tag{display:none}
+ .device .foot{font-size:12px}
+}
+@media(min-width:1100px) and (max-width:1240px){
+ .tokenGrid{grid-template-columns:365px minmax(0,1fr)}
+ .hero{padding:20px}
+ .qrow .flex{gap:7px}
+ .stats strong{font-size:28px}
+ .minor strong{font-size:20px}
+}
+@media(min-width:1100px) and (max-height:850px){
+ :root{--gap:16px;--pad:20px}
+ .bar,.tabs button{height:62px;min-height:62px}
+ .top{margin:19px 0 15px}
+ .watch{margin:15px 0 13px}
+ .qrow:not(.qhead){min-height:61px}
+ .barbody{height:145px}
+ .typeRow{min-height:33px}
+ .heading{margin-bottom:12px}
+ .count strong{font-size:62px}
+}
+@media(orientation:landscape) and (pointer:coarse) and (max-height:500px){
+ .wrap{width:calc(100% - 24px)}
+ .top{margin:12px 0}
+ .bar,.tabs button{height:52px;min-height:52px}
+ .count strong{font-size:42px}
+ .device{padding:12px 16px}
+ .device .foot{font-size:12px}
+ .watch{margin:10px 0}
+ .top small{margin-top:0}
+ .tabs button{font-size:14px}
+ .filters{gap:6px}
+ .seg button{padding-inline:8px}
+ .pair{grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr))}
+ .watch .tag{display:none}
+ .hero .line{flex-wrap:wrap}
+}
+
+@media(min-width:1100px){
+ .tokenGrid:has(#detail .typeRow):not(:has(#detail details[open])){grid-template-rows:auto auto;align-items:stretch}
+ .tokenGrid:has(#detail .typeRow):not(:has(#detail details[open]))>.stack{display:grid;grid-template-rows:subgrid;grid-row:span 2;align-items:stretch}
+ .tokenGrid .hero,.tokenGrid .quota{display:flex;flex-direction:column;justify-content:space-between}
+ .tokenGrid .hero button{justify-content:flex-start}
+ .tokenGrid .hero strong{font-size:clamp(64px,5.4vw,82px)}
+ .tokenGrid .hero .flow{font-size:15px}
+ .tokenGrid .hero .heroFoot{font-size:14px}
+ .tokenGrid .quota .allow{display:flex;flex-direction:column;justify-content:space-evenly;flex:auto}
+ .tokenGrid .quota .allow b{font-size:15px}
+ .tokenGrid .quota .track{height:12px}
+ .tokenGrid .quota .heading{margin-bottom:0}
+ .trend .pager:has(button:disabled+small+button:disabled){height:32px}
+}
+@media(max-height:710px) and (max-width:719px){
+ .hero{padding:14px 16px}
+ .hero strong{font-size:48px}
+ .hero button{margin:9px 0}
+ .heroFoot{padding-top:10px;margin-top:10px}
+ .allow{padding:10px 0}
+ .allow+.allow{padding-top:10px}
+ .quota{padding:13px 16px}
+ .device .watch{margin:10px 0}
+ .top{margin:12px 0}
+}
+
+.identity{display:flex;align-items:center;gap:12px}
+.identity .id{font-size:17px;font-weight:700}
+.identity small{font-size:13px}
+.device .identity small{border-left:1px solid color-mix(in srgb,var(--deep) 24%,transparent);padding-left:12px}
+.device .waves{top:24%;height:70%;opacity:.115}
+.outcomes{grid-template-columns:repeat(5,minmax(0,1fr));gap:0}
+.device .outcomes{border-bottom:1px solid color-mix(in srgb,var(--deep) 13%,transparent);margin:15px 0 0;padding-bottom:14px}
+.device .outcomes button{align-items:flex-start;gap:0}
+.device .outcomes button span{color:color-mix(in srgb,var(--ink) 32%,var(--muted));font-size:14px}
+.device .outcomes strong{font-size:32px;line-height:1.2;font-weight:670}
+.device .outcomes button:nth-child(4){position:relative}
+.device .outcomes button:nth-child(4):before{content:"";position:absolute;left:-18%;width:1px;height:68%;background:color-mix(in srgb,var(--deep) 16%,transparent)}
+.device .outcomes button:nth-child(n+4) strong{font-weight:550}
+.device .watch{margin:16px 0 14px}
+.device .count strong{font-size:clamp(46px,4.4vw,67px)}
+.device .count .frozen{font-size:24px}
+.win strong{color:var(--green)}
+.device .watch h3{font-size:23px}
+.device .idle{margin:12px 0}
+@media(max-width:1099px){.device .outcomes button{align-items:center}.device .outcomes button:nth-child(4):before{left:0}}
+@media(max-width:719px){
+ .drawTop h1{font-size:clamp(19px,5.3vw,23px);gap:8px}
+ .identity{gap:9px}
+ .identity .id{font-size:16px}
+ .identity small{font-size:12px}
+ .device .identity small{padding-left:9px}
+ .device .outcomes{margin:9px 0 0;padding-bottom:10px}
+ .device .outcomes button span{font-size:12px}
+ .device .outcomes strong{font-size:24px}
+ .device .watch{margin:10px 0 9px}
+ .device .watch h3{font-size:19px}
+ .device .watch .reward{margin:0 0 3px}
+ .device .count strong{font-size:clamp(36px,11.2vw,51px)}
+ .device .count .frozen{font-size:20px}
+ .device .idle{min-height:65px}
+ .device .foot{padding-top:8px}
+ .device .badge{font-size:12px;white-space:normal}
+ .drawTop .period{font-size:12px}
+}
+@media(max-width:375px){
+ .device .badge{font-size:11px}
+ .device .identity small{font-size:11px}
+ .device .outcomes{margin-top:6px;padding-bottom:7px}
+ .device .outcomes strong{font-size:22px}
+ .device .watch{margin:8px 0}
+ .device .foot{font-size:11px}
+ .drawTop h1{font-size:19px}
+}
+@media(max-height:710px) and (max-width:719px){
+ .device{padding-block:9px}
+ .device .watch{margin:6px 0}
+ .device .foot{padding-top:5px}
+ .pair{gap:10px}
+ .top.drawTop{gap:8px;margin:10px 0}
+}
+@media(orientation:landscape) and (pointer:coarse) and (max-height:500px){
+ .device .outcomes{padding-bottom:6px;margin:6px 0 0}
+ .device .outcomes strong{font-size:21px}
+ .device .watch{margin:6px 0}
+ .device .watch h3{font-size:19px}
+ .device .watch .reward{margin:0}
+ .device .count strong{font-size:41px}
+ .device .foot{padding-top:5px}
+ .device .identity small{font-size:12px}
+ .device .outcomes button span{font-size:12px}
+}
+
+#nav{font-weight:650;font-size:18px;display:flex;align-items:center;gap:9px}
+#nav svg{color:var(--blue)}
+.bar{gap:24px;height:62px}
+.logo{font-size:20px}
+.steps{display:flex;align-items:center;gap:10px;font-size:14px;color:var(--deep);font-weight:600}
+.steps i{height:1px;background:color-mix(in srgb,var(--deep) 24%,transparent);flex:1}
+.steps span:last-child{color:var(--muted)}
+.steps.hold span:nth-last-child(3){color:var(--amber);border-bottom:1px dashed}
+.device .foot{border:0;padding-top:10px;justify-content:flex-start}
+.device .foot span{margin-left:0}
+.identity{flex-wrap:wrap;gap:6px}
+.device .identity small{padding-left:7px;font-size:12px}
+.device .watch{margin:12px 0 18px}
+.device .badge{flex:none}
+.daily{margin-bottom:var(--gap);padding-block:16px}
+.daily .heading{margin-bottom:8px}
+.dailyBody{display:grid;grid-template-columns:1.85fr 1fr;align-items:center;gap:24px}
+.outrow{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));align-items:center;text-align:center}
+.outrow>:first-child{text-align:left}
+.outrow button{min-height:44px;font-size:16px}
+.outrow button span{display:none}
+.total{border-bottom:1px solid var(--line)}
+.total strong{font-size:26px}
+.headrow{font-size:13px;color:var(--muted)}
+.sub strong{font-weight:500}
+.costnote{border-left:1px solid var(--line);padding-left:24px}
+.payline{justify-content:space-between;width:100%;gap:6px}
+.payline strong{color:var(--blue);font-size:16px}
+.costnote small{margin-top:8px;line-height:1.7}
+.hour{margin-top:15px;color:var(--muted);font-size:13px;border-top:1px solid var(--line);padding-top:15px}
+.score .hour+.stats{grid-template-columns:repeat(3,1fr);border:0;padding-top:0;margin-top:6px}
+.score .stats:not(.outcomes) strong{font-size:24px}
+.hero button.peak{display:flex;align-items:center;justify-content:space-between;font-size:13px;font-weight:500;background:#0b195b4a;padding:10px 12px;border-radius:10px;margin:14px 0 0;gap:6px;text-align:left;white-space:normal;min-height:44px;width:100%}
+.peak span{flex:1}
+.peak b{display:block}
+.hero button.peak:hover{background:#071a644f}
+@media(max-width:899px){
+ .logo{display:none}
+ .dailyBody{display:block}
+ .costnote{border:0;border-top:1px solid var(--line);padding:0}
+ .costnote small{margin:0}
+}
+@media(max-width:719px){
+ .bar{height:48px;gap:5px}
+ #nav{font-size:16px}
+ .steps{gap:6px;font-size:12px}
+ .device .watch{margin:6px 0 10px}
+ .device .badge{font-size:11px;padding:4px 7px;max-width:43%}
+ .device .identity small{font-size:11px}
+ .device .foot{padding-top:7px;font-size:12px}
+ .device .watch .reward{margin:0}
+ .daily{padding:13px 14px}
+ .daily .heading{margin-bottom:10px}
+ .headrow{font-size:12px}
+ .outrow button{font-size:15px}
+ .total strong{font-size:21px}
+ .payline{font-size:13px}
+ .payline strong{font-size:14px}
+ .outrow .id{font-size:12px;gap:5px}
+ .hero button.peak{margin-top:10px;min-height:44px;padding:6px 10px}
+ .hero button.peak b{display:inline-block;margin-left:6px}
+ .hero button.peak span{font-size:12px}
+}
+@media(max-width:375px){
+ .device .identity small{font-size:10px;padding-left:5px}
+ .device .foot{font-size:11px}
+ .device .badge{max-width:40%;gap:3px}
+ .daily{padding-inline:11px}
+ .outrow .id i{width:7px;height:7px}
+ .headrow{font-size:11px}
+ .device .watch{margin:5px 0}
+ .hero button.peak{margin-top:7px}
+}
+@media(max-height:710px) and (max-width:719px){
+ .tokenTop{margin:8px 0}
+ .updated{margin-bottom:8px;gap:2px}
+ .quota .allow{padding-block:7px}
+ .device .watch{margin:3px 0}
+}
+@media(orientation:landscape) and (pointer:coarse) and (max-height:500px){
+ .device .watch{margin:4px 0}
+ .device .foot{padding-top:6px}
+ .steps{font-size:12px}
+ .bar{height:46px}
+}
+
+:root{--pad:16px;--gap:14px;--blue:light-dark(#215cd1,#8eb6ff);--bg:light-dark(#f5f6f8,#10141c);--ink:light-dark(#152135,#f1f4fb);--line:light-dark(#e1e6ee,#303a48);--muted:light-dark(#57667b,#acbbd0);--shadow:none}
+.wrap{width:95%;max-width:1480px}
+section,.panel{border-radius:13px}
+h2{font-size:16px;gap:7px}
+h2 svg{width:18px;height:18px}
+.bar{height:52px;gap:18px}
+.logo{display:none}
+.top.drawTop,.accountHead{margin:12px 0}
+.nowLine,.accountHead{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.nowLine small{margin:0}
+.nowLine h1{display:flex}
+.period{background:none;padding:0;font-size:14px}
+.seg{border-radius:9px}
+.seg button{border-radius:6px;min-height:31px}
+.device{background:var(--paper);border:1px solid var(--line);padding:15px 18px 12px}
+.device.active .oldhead{display:none}
+.device .watch{margin:0 0 12px}
+.device .watch .host{display:flex;align-items:center;gap:14px}
+.host .id{font-size:15px}
+.device .watch h3{font-size:20px;letter-spacing:0}
+.device .watch .reward{font-size:15px;margin:3px 0 0;color:var(--muted)}
+.device .watch .tag{display:inline-block}
+.device .count strong{font-size:46px;font-weight:630;letter-spacing:-.03em}
+.device .count .frozen{font-size:22px}
+.device .count small{font-size:12px;margin:0}
+.device .steps{font-size:13px;gap:8px}
+.steps i{height:2px;background:color-mix(in srgb,var(--deep) 40%,transparent)}
+.steps i:last-of-type,.hold i:nth-child(4){background:var(--line)}
+.device .foot{padding-top:8px;justify-content:space-between;font-size:13px}
+.device .foot small{font-size:12px;white-space:nowrap}
+.device:has(.hold) .foot span{color:var(--amber)}
+.device .idle{min-height:55px;margin:5px 0}
+.review{display:grid;grid-template-columns:1.08fr 1fr;grid-template-areas:"queue daily" "queue score";gap:var(--gap);align-items:start}
+.daily{grid-area:daily;padding:13px 16px 10px;margin:0}
+.dailyBody{display:block}
+.outrow button{min-height:32px}
+.total button{min-height:40px}
+.costnote{padding:0;border:0;display:flex;gap:12px;align-items:center;border-top:1px solid var(--line);margin-top:4px;justify-content:space-between;flex-wrap:wrap}
+.costnote small{font-size:12px;margin:0}
+.costnote .payline{width:auto;min-height:34px;font-size:13px}
+.costnote .payline strong{font-size:14px}
+.queue{grid-area:queue}
+.score{grid-area:score;padding:13px 16px 5px}
+.queue .heading,.daily .heading,.score .heading{margin-bottom:9px}
+.qrow:not(.qhead){min-height:64px}
+.stats.reasons{margin:4px 0 6px}
+.score .stats button{display:flex;flex-direction:row;align-items:center;gap:8px;min-height:35px}
+.score .stats:not(.outcomes) strong{font-size:19px}
+.score .stats.outcomes button{flex-direction:column}
+.def,.hour{font-size:12px}
+.hour{margin-top:7px;padding-top:7px}
+.score .hour+.stats{margin:2px 0 6px}
+.supply{padding:8px 10px;margin-bottom:6px;font-size:13px;gap:6px;border-radius:8px}
+.supply small{display:inline-block;margin:0 0 0 10px;font-size:12px}
+#log,.panel{padding-block:8px}
+#log{padding-top:14px}
+.record{padding-block:8px}
+.accountHead .top,.accountHead .updated{margin:0}
+.accountHead .updated{justify-content:flex-end;gap:15px}
+.updated small{font-size:12px}
+.updated b{font-size:14px}
+.hero,.hero.purple{color:var(--ink);background:var(--paper);border:1px solid var(--line);padding:18px}
+.hero .line b{font-size:16px}
+.hero .line span{background:none;color:var(--muted);padding:0}
+.totals{display:flex;align-items:center;gap:10px;justify-content:space-between}
+.hero .totals button,.hero .totals button:hover:not(:disabled){font-size:14px;gap:5px;min-height:50px;margin:14px 0;color:var(--ink)}
+.hero .totals button svg{color:var(--muted);width:15px}
+.hero .totals button strong{font-size:clamp(38px,3.8vw,56px);letter-spacing:-.04em;color:var(--blue)}
+.hero.purple .totals button strong{color:var(--violet)}
+.hero .flow{flex-direction:column;gap:3px;color:var(--muted)}
+.hero .flow span{display:flex;gap:8px;justify-content:space-between;font-size:13px}
+.hero .flow b{color:var(--ink);font-size:14px}
+.hero .heroFoot{font-size:13px;border:none;margin:0;padding:0}
+.hero button.peak,.hero button.peak:hover:not(:disabled){margin-top:12px;background:color-mix(in srgb,var(--blue) 7%,var(--paper));color:var(--blue);padding:9px;border-radius:8px}
+.hero button.peak span{display:flex;justify-content:space-between;flex-wrap:wrap;column-gap:4px}
+.hero button.peak b{margin:0;font-weight:600}
+.quota .heading{margin:0}
+.quota .allow,.quota .allow+.allow{padding:14px 0 10px}
+.quota .allow:last-child{padding-bottom:0}
+.quota .track,.tokenGrid .quota .track{height:8px;margin:10px 0}
+.quota .allow>small{margin-top:6px}
+.trend .heading,#detail .heading{margin-bottom:6px}
+.trend,#detail{padding-block:10px 6px}
+.barbody{height:142px}
+.plot{margin-top:14px}
+.typeRow{min-height:32px}
+.typeRow .track{height:6px;margin:5px 0}
+.typeRow:first-of-type b{color:var(--blue)}
+#detail details{margin-top:4px}
+.costSplit{padding:0 0 4px}
+@media(min-width:1100px){
+ .tokenGrid{grid-template-columns:max(360px,35%) minmax(0,1fr)}
+ .tokenGrid .hero .heroFoot{font-size:13px}
+ .tokenGrid .quota .allow b{font-size:14px}
+ .tokenGrid .quota .allow{justify-content:center}
+ .tokenGrid .quota .track{margin:13px 0}
+ .accountHead .updated{flex-direction:column;align-items:flex-end;gap:1px}
+ .review .queue{align-self:stretch;display:flex;flex-direction:column}
+ .review:has(.score details[open]) .queue{align-self:start;width:100%}
+ .qrow:not(.qhead){flex:1;max-height:86px}
+ .review .queue:has(.empty){align-self:start;width:100%}
+ .panel summary,#detail summary,.score summary{min-height:34px}
+}
+@media(max-width:1099px){
+ .review{grid-template-columns:1fr;grid-template-areas:"daily" "queue" "score"}
+ .updated{flex-direction:column;align-items:flex-start}
+ .accountHead .updated{gap:2px}
+ .hero .totals button strong{font-size:40px}
+ .tokenGrid>.stack:first-child{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .accountHead{gap:6px}
+ .hero .totals button{margin:20px 0}
+}
+@media(pointer:coarse),(max-width:719px){
+ .seg button,.outrow button,.total button,.score .stats button,.costnote .payline,.panel summary,#detail summary,.score summary{min-height:44px}
+}
+@media(max-width:719px){
+ :root{--gap:10px;--pad:13px}
+ .wrap{width:calc(100% - 22px)}
+ .bar{height:44px}
+ #nav{font-size:16px}
+ .top.drawTop{margin:7px 0 9px;gap:6px}
+ .nowLine{gap:4px;line-height:1.4}
+ .nowLine h1{font-size:14px}
+ .nowLine small,.nowLine .period{font-size:12px}
+ .device{padding:10px 13px;border-radius:0;border:0}
+ .pair:has(.device){border:1px solid var(--line);border-radius:13px;overflow:hidden;gap:0}
+ .device+.device{border-top:1px solid var(--line)}
+ .device .watch{margin:0 0 7px}
+ .host .id{font-size:13px}
+ .device .watch .host{gap:10px}
+ .device .watch h3{font-size:18px}
+ .device .watch .reward{font-size:13px;margin:1px 0 0}
+ .device .count strong{font-size:clamp(34px,9.6vw,43px)}
+ .device .count .frozen{font-size:19px}
+ .device .count small{font-size:11px}
+ .device .steps{font-size:12px;gap:6px}
+ .device .foot{padding-top:5px;font-size:12px;gap:3px}
+ .device .foot small{font-size:11px}
+ .device .foot span{gap:4px}
+ .device .foot svg{width:14px}
+ .daily,.score{padding:11px 13px 8px}
+ .queue .heading,.daily .heading,.score .heading{margin-bottom:5px}
+ .total strong{font-size:21px}
+ .costnote{gap:0}
+ .costnote .payline{width:100%}
+ .costnote small{font-size:11px}
+ .qrow:not(.qhead){padding:6px 0;min-height:53px}
+ .score .stats button{flex-direction:column;gap:0}
+ .score .stats button span{font-size:12px}
+ .score .stats:not(.outcomes) strong{font-size:21px}
+ .supply small{display:block;margin:0}
+ .accountHead{display:grid;grid-template-columns:1fr;margin:8px 0 10px;gap:6px}
+ .accountHead .updated{gap:1px}
+ .updated small{font-size:11px}
+ .tokenGrid>.stack:first-child{grid-template-columns:1fr;gap:0;border:1px solid var(--line);border-radius:13px;overflow:hidden}
+ .tokenGrid .hero,.tokenGrid .quota{border:0;border-radius:0}
+ .tokenGrid .quota{border-top:1px solid var(--line)}
+ .hero,.quota{padding:12px 14px}
+ .hero .totals button{margin:6px 0}
+ .hero .line b{font-size:14px}
+ .hero .line span,.hero .heroFoot{font-size:12px}
+ .hero .flow span{font-size:12px;gap:4px}
+ .hero .flow b{font-size:13px}
+ .hero button.peak{margin:8px 0 0;padding:7px 8px}
+ .quota .heading{display:none}
+ .quota .allow,.quota .allow+.allow{padding:0}
+ .quota .allow+.allow{border:0;padding-top:10px}
+ .tokenGrid .quota .track,.quota .track{height:6px;margin:5px 0}
+ .quota .allow>small{font-size:11px;margin:3px 0 0}
+ .allow .line small{font-size:11px}
+ .allow .line b{font-size:13px}
+ .barbody{height:112px}
+ .plot{margin-top:12px}
+ .typeRow{min-height:34px}
+ .typeRow>span:first-child{padding-bottom:3px;background:linear-gradient(to right,var(--blue) var(--part),var(--soft) var(--part)) bottom left/94% 3px no-repeat}
+ .trend,#detail{padding-top:7px}
+ .trend .heading,#detail .heading{margin-bottom:5px}
+ .heading .seg button{padding:0 9px}
+ .trend .pager small{font-size:11px}
+}
+@media(max-width:359px){
+ .device .foot{font-size:11px}
+ .device .watch .tag{display:none}
+ .hero .totals button strong{font-size:35px}
+ .hero button.peak>svg:first-child{display:none}
+ .hero .heroFoot{font-size:11px}
+ .steps span{white-space:nowrap}
+}
+
+#sample{font-size:13px;color:var(--muted)}
+#historyDay{height:44px;min-width:150px}
+.unsplit{background:var(--muted)!important}
+.barbody i,.track i{min-width:0}
+.columns button>span:last-child{font-size:11px}
+.hero .totals,.line,.identity,.flow,.steps,.host,.updated{flex-wrap:wrap}
+.host h3,.bag b,.record,.qrow,.typeRow,.accounts button,.notice,.daily,.compare,.job{overflow-wrap:anywhere}
+.typeRow{grid-template-columns:minmax(90px,1.25fr) minmax(60px,1.5fr) minmax(70px,.8fr) minmax(50px,.65fr) minmax(64px,.75fr)}
+.hero .totals button{white-space:normal;flex-wrap:wrap}
+.device .currentRoom{flex:1;min-width:0}
+.device .watch .host{row-gap:2px}
+.device .count strong{font-variant-numeric:tabular-nums}
+.device .count .frozen{font-size:20px}
+.pair:has(.device.solo){grid-template-columns:1fr}
+.seg.accounts button,.filters .seg button{white-space:normal;overflow-wrap:anywhere}
+.accountHead .top{min-width:0}
+.qrow .flex>div,.qrow .flex,.qrow .id,.record .id,.outrow span,.steps span,.outrow button{min-width:0;white-space:normal;overflow-wrap:anywhere}
+main,section,.tokenGrid,.stack,.review,.accountHead{min-width:0}
+@media(max-width:719px){
+.typeRow{grid-template-columns:1.4fr .85fr .72fr .83fr}
+.accountHead .top{width:100%}
+.hero .flow span{gap:4px}
+.seg.accounts button{font-size:12px}
+.device .count .frozen{font-size:17px}
+.nowLine small{font-size:11px}
+}
+</style></head>
+<body>
+<header><div class="wrap bar">
+<div id="nav">手机抽奖</div>
+<div class="tools"><span id="sample" role="status">正在读取</span><button id="theme" aria-label="切换明暗"></button></div></div></header>
+<main class="wrap" id="app"><section class="skeleton"><i></i><i></i><i></i></section></main><dialog id="dialog"></dialog>
+<script id="DATA" type="application/json">
+{
+  "example": true,
+  "asOf": "2026-12-30T20:26:00+08:00",
+  "expiresAt": "2026-12-30T20:29:00+08:00",
+  "period": "晚间抽奖中",
+  "nextCheck": "2026-12-31T03:00:00+08:00",
+  "notice": "",
+  "devices": [
+    {
+      "name": "华为",
+      "model": "Mate 20 Pro",
+      "account": "春风",
+      "updatedAt": "2026-12-30T20:25:48+08:00",
+      "state": "守房",
+      "currentId": "live-0",
+      "next": "开奖后去下一间",
+      "reason": ""
+    },
+    {
+      "name": "小米",
+      "model": "Civi 3",
+      "account": "秋月",
+      "updatedAt": "2026-12-30T20:25:23+08:00",
+      "state": "守房",
+      "currentId": "live-1",
+      "next": "开奖后再查",
+      "reason": ""
+    }
+  ],
+  "queue": [
+    {
+      "host": "果果同学",
+      "device": 0,
+      "type": "iPhone",
+      "prize": "iPhone 18 Pro",
+      "drawAt": "2026-12-30T20:36:10+08:00",
+      "reminded": true
+    },
+    {
+      "host": "小白说机",
+      "device": 1,
+      "type": "iPhone",
+      "prize": "iPhone 18",
+      "drawAt": "2026-12-30T20:39:45+08:00",
+      "reminded": false
+    },
+    {
+      "host": "雷哥聊手机",
+      "device": 0,
+      "type": "iPhone",
+      "prize": "iPhone 18 Pro",
+      "drawAt": "2026-12-30T20:42:50+08:00",
+      "reminded": false
+    },
+    {
+      "host": "小柔同学",
+      "device": 1,
+      "type": "MacBook",
+      "prize": "MacBook Air",
+      "drawAt": "2026-12-30T20:46:00+08:00",
+      "reminded": false
+    },
+    {
+      "host": "晨风数码",
+      "device": null,
+      "type": "iPhone",
+      "prize": "iPhone 18 Pro",
+      "drawAt": "2026-12-30T20:48:54+08:00",
+      "reminded": false
+    }
+  ],
+  "supply": {
+    "live": 6,
+    "iphone": 4,
+    "hour": "2026-12-30T14:00:00+08:00",
+    "allRounds": 12,
+    "iphoneRounds": 8
+  },
+  "rooms": [
+    {
+      "host": "阿辰数码",
+      "prize": "iPhone 18 Pro",
+      "note": "本小时没变"
+    },
+    {
+      "host": "小鹿开箱",
+      "prize": "iPhone 18 Pro Max",
+      "note": "本小时从 iPhone 18 换成这款"
+    },
+    {
+      "host": "果果同学",
+      "prize": "iPhone 18 Pro",
+      "note": "本小时没变"
+    },
+    {
+      "host": "小白说机",
+      "prize": "iPhone 18",
+      "note": "本小时没变"
+    },
+    {
+      "host": "橙子严选",
+      "prize": "蓝牙耳机",
+      "note": "本小时不去了，21:00 再看"
+    },
+    {
+      "host": "小松直播间",
+      "prize": null,
+      "note": "没看到福袋图标，待会再看"
+    }
+  ],
+  "days": {
+    "2026-12-30": [
+      {
+        "id": "2026-12-30-0",
+        "device": 0,
+        "host": "阿辰数码",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T08:03:00+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-1",
+        "device": 1,
+        "host": "小鹿开箱",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T08:18:32+08:00",
+        "entry": "已参加",
+        "result": "未中",
+        "reason": "没看到任务完成",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-2",
+        "device": 0,
+        "host": "果果同学",
+        "prize": "MacBook Air",
+        "type": "MacBook",
+        "drawAt": "2026-12-30T08:34:04+08:00",
+        "entry": "状态不明",
+        "result": "未中",
+        "reason": "没看清是否参加",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-3",
+        "device": 1,
+        "host": "小白说机",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T08:49:36+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-4",
+        "device": 0,
+        "host": "雷哥聊手机",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T09:05:08+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "钻石",
+        "paidAt": "2026-12-30T09:04:06+08:00",
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-5",
+        "device": 1,
+        "host": "小柔同学",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T09:20:40+08:00",
+        "entry": "只进房",
+        "result": "未参加",
+        "reason": "没看到福袋",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-6",
+        "device": 0,
+        "host": "晨风数码",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T09:36:12+08:00",
+        "entry": "没参加上",
+        "result": "未参加",
+        "reason": "返房时只剩 8 秒",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-7",
+        "device": 1,
+        "host": "橙子严选",
+        "prize": "iPad Air",
+        "type": "iPad 平板",
+        "drawAt": "2026-12-30T09:51:44+08:00",
+        "entry": "已参加",
+        "result": "未中",
+        "reason": "没看到任务完成",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-8",
+        "device": 0,
+        "host": "晴天好物",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T10:07:16+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-9",
+        "device": 1,
+        "host": "小松直播间",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T10:22:48+08:00",
+        "entry": "状态不明",
+        "result": "未中",
+        "reason": "没看清是否参加",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-10",
+        "device": 0,
+        "host": "阿辰数码",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T10:38:20+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "抖币",
+        "paidAt": "2026-12-30T10:37:18+08:00",
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-11",
+        "device": 1,
+        "host": "小鹿开箱",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T10:53:52+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-12",
+        "device": 0,
+        "host": "果果同学",
+        "prize": "红米 17C",
+        "type": "其他手机",
+        "drawAt": "2026-12-30T11:09:24+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-13",
+        "device": 1,
+        "host": "小白说机",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T11:24:56+08:00",
+        "entry": "已参加",
+        "result": "未中",
+        "reason": "没看到任务完成",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-14",
+        "device": 0,
+        "host": "雷哥聊手机",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T11:40:28+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-15",
+        "device": 1,
+        "host": "小柔同学",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T11:56:00+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-16",
+        "device": 0,
+        "host": "晨风数码",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T12:11:32+08:00",
+        "entry": "状态不明",
+        "result": "未中",
+        "reason": "没看清是否参加",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-17",
+        "device": 1,
+        "host": "橙子严选",
+        "prize": "MacBook Air",
+        "type": "MacBook",
+        "drawAt": "2026-12-30T12:27:04+08:00",
+        "entry": "没参加上",
+        "result": "未参加",
+        "reason": "面板打不开",
+        "fee": "钻石",
+        "paidAt": "2026-12-30T12:26:02+08:00",
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-18",
+        "device": 0,
+        "host": "晴天好物",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T12:42:36+08:00",
+        "entry": "只进房",
+        "result": "未参加",
+        "reason": "没看到福袋",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-19",
+        "device": 1,
+        "host": "小松直播间",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T12:58:08+08:00",
+        "entry": "已参加",
+        "result": "未中",
+        "reason": "没看到任务完成",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-20",
+        "device": 0,
+        "host": "阿辰数码",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T13:13:40+08:00",
+        "entry": "已确认",
+        "result": "待查",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-21",
+        "device": 1,
+        "host": "小鹿开箱",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T13:29:12+08:00",
+        "entry": "已确认",
+        "result": "待查",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-22",
+        "device": 0,
+        "host": "果果同学",
+        "prize": "iPad Air",
+        "type": "iPad 平板",
+        "drawAt": "2026-12-30T13:44:44+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-23",
+        "device": 1,
+        "host": "小白说机",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T14:00:16+08:00",
+        "entry": "状态不明",
+        "result": "待查",
+        "reason": "没看清是否参加",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-24",
+        "device": 0,
+        "host": "雷哥聊手机",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T14:15:48+08:00",
+        "entry": "已确认",
+        "result": "待查",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-25",
+        "device": 1,
+        "host": "小柔同学",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T14:31:20+08:00",
+        "entry": "已参加",
+        "result": "待查",
+        "reason": "没看到任务完成",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-26",
+        "device": 0,
+        "host": "晨风数码",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T20:03:00+08:00",
+        "entry": "已确认",
+        "result": "待查",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-27",
+        "device": 1,
+        "host": "橙子严选",
+        "prize": "红米 17C",
+        "type": "其他手机",
+        "drawAt": "2026-12-30T20:04:25+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-28",
+        "device": 0,
+        "host": "晴天好物",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T20:05:50+08:00",
+        "entry": "没参加上",
+        "result": "未参加",
+        "reason": "返房时只剩 8 秒",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-29",
+        "device": 1,
+        "host": "小松直播间",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T20:07:15+08:00",
+        "entry": "已确认",
+        "result": "待查",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-30",
+        "device": 0,
+        "host": "阿辰数码",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T20:08:40+08:00",
+        "entry": "状态不明",
+        "result": "待查",
+        "reason": "没看清是否参加",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-31",
+        "device": 1,
+        "host": "小鹿开箱",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T20:10:05+08:00",
+        "entry": "只进房",
+        "result": "未参加",
+        "reason": "没看到福袋",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-32",
+        "device": 0,
+        "host": "果果同学",
+        "prize": "MacBook Air",
+        "type": "MacBook",
+        "drawAt": "2026-12-30T20:11:30+08:00",
+        "entry": "已确认",
+        "result": "待查",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-33",
+        "device": 1,
+        "host": "小白说机",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T20:12:55+08:00",
+        "entry": "已确认",
+        "result": "待查",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-34",
+        "device": 0,
+        "host": "雷哥聊手机",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T20:14:20+08:00",
+        "entry": "已确认",
+        "result": "待查",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-35",
+        "device": 1,
+        "host": "小柔同学",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T20:15:45+08:00",
+        "entry": "已确认",
+        "result": "待查",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-36",
+        "device": 0,
+        "host": "晨风数码",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T20:17:10+08:00",
+        "entry": "已确认",
+        "result": "待查",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-37",
+        "device": 1,
+        "host": "橙子严选",
+        "prize": "iPad Air",
+        "type": "iPad 平板",
+        "drawAt": "2026-12-30T20:18:35+08:00",
+        "entry": "状态不明",
+        "result": "待查",
+        "reason": "没看清是否参加",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-38",
+        "device": 0,
+        "host": "晴天好物",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T20:20:00+08:00",
+        "entry": "已确认",
+        "result": "待查",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-30-39",
+        "device": 1,
+        "host": "小松直播间",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T20:21:25+08:00",
+        "entry": "没参加上",
+        "result": "未参加",
+        "reason": "面板打不开",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "live-0",
+        "device": 0,
+        "host": "阿辰数码",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T20:28:32+08:00",
+        "entry": "已确认",
+        "result": "未开奖",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "live-1",
+        "device": 1,
+        "host": "小鹿开箱",
+        "prize": "iPhone 18 Pro Max",
+        "type": "iPhone",
+        "drawAt": "2026-12-30T20:32:58+08:00",
+        "entry": "已参加",
+        "result": "未开奖",
+        "reason": "没看到“任务完成”",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      }
+    ],
+    "2026-12-29": [
+      {
+        "id": "2026-12-29-0",
+        "device": 0,
+        "host": "阿辰数码",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T08:03:00+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-1",
+        "device": 1,
+        "host": "小鹿开箱",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T08:18:32+08:00",
+        "entry": "已参加",
+        "result": "未中",
+        "reason": "没看到任务完成",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-2",
+        "device": 0,
+        "host": "果果同学",
+        "prize": "MacBook Air",
+        "type": "MacBook",
+        "drawAt": "2026-12-29T08:34:04+08:00",
+        "entry": "状态不明",
+        "result": "未中",
+        "reason": "没看清是否参加",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-3",
+        "device": 1,
+        "host": "小白说机",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T08:49:36+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-4",
+        "device": 0,
+        "host": "雷哥聊手机",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T09:05:08+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "钻石",
+        "paidAt": "2026-12-29T09:04:06+08:00",
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-5",
+        "device": 1,
+        "host": "小柔同学",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T09:20:40+08:00",
+        "entry": "只进房",
+        "result": "未参加",
+        "reason": "没看到福袋",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-6",
+        "device": 0,
+        "host": "晨风数码",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T09:36:12+08:00",
+        "entry": "没参加上",
+        "result": "未参加",
+        "reason": "返房时只剩 8 秒",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-7",
+        "device": 1,
+        "host": "橙子严选",
+        "prize": "iPad Air",
+        "type": "iPad 平板",
+        "drawAt": "2026-12-29T09:51:44+08:00",
+        "entry": "已参加",
+        "result": "未中",
+        "reason": "没看到任务完成",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-8",
+        "device": 0,
+        "host": "晴天好物",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T10:07:16+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-9",
+        "device": 1,
+        "host": "小松直播间",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T10:22:48+08:00",
+        "entry": "状态不明",
+        "result": "未中",
+        "reason": "没看清是否参加",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-10",
+        "device": 0,
+        "host": "阿辰数码",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T10:38:20+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "抖币",
+        "paidAt": "2026-12-29T10:37:18+08:00",
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-11",
+        "device": 1,
+        "host": "小鹿开箱",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T10:53:52+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-12",
+        "device": 0,
+        "host": "果果同学",
+        "prize": "红米 17C",
+        "type": "其他手机",
+        "drawAt": "2026-12-29T11:09:24+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-13",
+        "device": 1,
+        "host": "小白说机",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T11:24:56+08:00",
+        "entry": "已参加",
+        "result": "未中",
+        "reason": "没看到任务完成",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-14",
+        "device": 0,
+        "host": "雷哥聊手机",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T11:40:28+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-15",
+        "device": 1,
+        "host": "小柔同学",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T11:56:00+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-16",
+        "device": 0,
+        "host": "晨风数码",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T12:11:32+08:00",
+        "entry": "状态不明",
+        "result": "未中",
+        "reason": "没看清是否参加",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-17",
+        "device": 1,
+        "host": "橙子严选",
+        "prize": "MacBook Air",
+        "type": "MacBook",
+        "drawAt": "2026-12-29T12:27:04+08:00",
+        "entry": "没参加上",
+        "result": "未参加",
+        "reason": "面板打不开",
+        "fee": "钻石",
+        "paidAt": "2026-12-29T12:26:02+08:00",
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-18",
+        "device": 0,
+        "host": "晴天好物",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T12:42:36+08:00",
+        "entry": "只进房",
+        "result": "未参加",
+        "reason": "没看到福袋",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-19",
+        "device": 1,
+        "host": "小松直播间",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T12:58:08+08:00",
+        "entry": "已参加",
+        "result": "未中",
+        "reason": "没看到任务完成",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-20",
+        "device": 0,
+        "host": "阿辰数码",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T13:13:40+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-21",
+        "device": 1,
+        "host": "小鹿开箱",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T13:29:12+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-22",
+        "device": 0,
+        "host": "果果同学",
+        "prize": "iPad Air",
+        "type": "iPad 平板",
+        "drawAt": "2026-12-29T13:44:44+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-23",
+        "device": 1,
+        "host": "小白说机",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T14:00:16+08:00",
+        "entry": "状态不明",
+        "result": "未中",
+        "reason": "没看清是否参加",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-24",
+        "device": 0,
+        "host": "雷哥聊手机",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T14:15:48+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-25",
+        "device": 1,
+        "host": "小柔同学",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T14:31:20+08:00",
+        "entry": "已参加",
+        "result": "未中",
+        "reason": "没看到任务完成",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-26",
+        "device": 0,
+        "host": "晨风数码",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T20:03:00+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-27",
+        "device": 1,
+        "host": "橙子严选",
+        "prize": "红米 17C",
+        "type": "其他手机",
+        "drawAt": "2026-12-29T20:04:25+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-28",
+        "device": 0,
+        "host": "晴天好物",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T20:05:50+08:00",
+        "entry": "没参加上",
+        "result": "未参加",
+        "reason": "返房时只剩 8 秒",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-29",
+        "device": 1,
+        "host": "小松直播间",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T20:07:15+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-30",
+        "device": 0,
+        "host": "阿辰数码",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T20:08:40+08:00",
+        "entry": "状态不明",
+        "result": "未中",
+        "reason": "没看清是否参加",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-31",
+        "device": 1,
+        "host": "小鹿开箱",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T20:10:05+08:00",
+        "entry": "只进房",
+        "result": "未参加",
+        "reason": "没看到福袋",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-32",
+        "device": 0,
+        "host": "果果同学",
+        "prize": "MacBook Air",
+        "type": "MacBook",
+        "drawAt": "2026-12-29T20:11:30+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-33",
+        "device": 1,
+        "host": "小白说机",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T20:12:55+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-34",
+        "device": 0,
+        "host": "雷哥聊手机",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T20:14:20+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-29-35",
+        "device": 1,
+        "host": "小柔同学",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-29T20:15:45+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      }
+    ],
+    "2026-12-28": [
+      {
+        "id": "2026-12-28-0",
+        "device": 0,
+        "host": "阿辰数码",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T08:03:00+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-1",
+        "device": 1,
+        "host": "小鹿开箱",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T08:18:32+08:00",
+        "entry": "已参加",
+        "result": "未中",
+        "reason": "没看到任务完成",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-2",
+        "device": 0,
+        "host": "果果同学",
+        "prize": "MacBook Air",
+        "type": "MacBook",
+        "drawAt": "2026-12-28T08:34:04+08:00",
+        "entry": "状态不明",
+        "result": "未中",
+        "reason": "没看清是否参加",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-3",
+        "device": 1,
+        "host": "小白说机",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T08:49:36+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-4",
+        "device": 0,
+        "host": "雷哥聊手机",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T09:05:08+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "钻石",
+        "paidAt": "2026-12-28T09:04:06+08:00",
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-5",
+        "device": 1,
+        "host": "小柔同学",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T09:20:40+08:00",
+        "entry": "只进房",
+        "result": "未参加",
+        "reason": "没看到福袋",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-6",
+        "device": 0,
+        "host": "晨风数码",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T09:36:12+08:00",
+        "entry": "没参加上",
+        "result": "未参加",
+        "reason": "返房时只剩 8 秒",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-7",
+        "device": 1,
+        "host": "橙子严选",
+        "prize": "iPad Air",
+        "type": "iPad 平板",
+        "drawAt": "2026-12-28T09:51:44+08:00",
+        "entry": "已参加",
+        "result": "未中",
+        "reason": "没看到任务完成",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-8",
+        "device": 0,
+        "host": "晴天好物",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T10:07:16+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-9",
+        "device": 1,
+        "host": "小松直播间",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T10:22:48+08:00",
+        "entry": "状态不明",
+        "result": "未中",
+        "reason": "没看清是否参加",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-10",
+        "device": 0,
+        "host": "阿辰数码",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T10:38:20+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "抖币",
+        "paidAt": "2026-12-28T10:37:18+08:00",
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-11",
+        "device": 1,
+        "host": "小鹿开箱",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T10:53:52+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-12",
+        "device": 0,
+        "host": "果果同学",
+        "prize": "红米 17C",
+        "type": "其他手机",
+        "drawAt": "2026-12-28T11:09:24+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-13",
+        "device": 1,
+        "host": "小白说机",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T11:24:56+08:00",
+        "entry": "已参加",
+        "result": "未中",
+        "reason": "没看到任务完成",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-14",
+        "device": 0,
+        "host": "雷哥聊手机",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T11:40:28+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-15",
+        "device": 1,
+        "host": "小柔同学",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T11:56:00+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-16",
+        "device": 0,
+        "host": "晨风数码",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T12:11:32+08:00",
+        "entry": "状态不明",
+        "result": "未中",
+        "reason": "没看清是否参加",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-17",
+        "device": 1,
+        "host": "橙子严选",
+        "prize": "MacBook Air",
+        "type": "MacBook",
+        "drawAt": "2026-12-28T12:27:04+08:00",
+        "entry": "没参加上",
+        "result": "未参加",
+        "reason": "面板打不开",
+        "fee": "钻石",
+        "paidAt": "2026-12-28T12:26:02+08:00",
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-18",
+        "device": 0,
+        "host": "晴天好物",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T12:42:36+08:00",
+        "entry": "只进房",
+        "result": "未参加",
+        "reason": "没看到福袋",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-19",
+        "device": 1,
+        "host": "小松直播间",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T12:58:08+08:00",
+        "entry": "已参加",
+        "result": "未中",
+        "reason": "没看到任务完成",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-20",
+        "device": 0,
+        "host": "阿辰数码",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T13:13:40+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-21",
+        "device": 1,
+        "host": "小鹿开箱",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T13:29:12+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-22",
+        "device": 0,
+        "host": "果果同学",
+        "prize": "iPad Air",
+        "type": "iPad 平板",
+        "drawAt": "2026-12-28T13:44:44+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-23",
+        "device": 1,
+        "host": "小白说机",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T14:00:16+08:00",
+        "entry": "状态不明",
+        "result": "未中",
+        "reason": "没看清是否参加",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-24",
+        "device": 0,
+        "host": "雷哥聊手机",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T14:15:48+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-25",
+        "device": 1,
+        "host": "小柔同学",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T14:31:20+08:00",
+        "entry": "已参加",
+        "result": "未中",
+        "reason": "没看到任务完成",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-26",
+        "device": 0,
+        "host": "晨风数码",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T20:03:00+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-27",
+        "device": 1,
+        "host": "橙子严选",
+        "prize": "红米 17C",
+        "type": "其他手机",
+        "drawAt": "2026-12-28T20:04:25+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-28",
+        "device": 0,
+        "host": "晴天好物",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T20:05:50+08:00",
+        "entry": "没参加上",
+        "result": "未参加",
+        "reason": "返房时只剩 8 秒",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-29",
+        "device": 1,
+        "host": "小松直播间",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T20:07:15+08:00",
+        "entry": "已确认",
+        "result": "未中",
+        "reason": "",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-30",
+        "device": 0,
+        "host": "阿辰数码",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T20:08:40+08:00",
+        "entry": "状态不明",
+        "result": "未中",
+        "reason": "没看清是否参加",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      },
+      {
+        "id": "2026-12-28-31",
+        "device": 1,
+        "host": "小鹿开箱",
+        "prize": "iPhone 18 Pro",
+        "type": "iPhone",
+        "drawAt": "2026-12-28T20:10:05+08:00",
+        "entry": "只进房",
+        "result": "未参加",
+        "reason": "没看到福袋",
+        "fee": "免费",
+        "paidAt": null,
+        "proof": null
+      }
+    ]
+  }
+}
+</script>
+<script>
+const $=s=>document.querySelector(s), $$=s=>Array.from(document.querySelectorAll(s))
+const glyphs={
+gift:'M3 8h18v4H3z M5 12v9h14v-9M12 8v13M12 8C2 9 4 0 9 4Z M12 8c10 1 8-8 3-4Z',
+chart:'M4 20v-7h3v7zM11 20V4h3v16zM18 20V9h3v11z',
+moon:'M20 14A9 9 0 0 1 10 3a9 9 0 1 0 10 11Z',
+sun:'M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1 M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0',
+clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
+check:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 12l3 3 5-6',
+signal:'M4 10v4m4-8v12m4-16v20m4-15v10m4-7v4',
+next:'M4 12h16m-6-6 6 6-6 6', down:'M6 9l6 6 6-6',back:'M14 6l-6 6 6 6',right:'M10 6l6 6-6 6',
+list:'M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1',
+pin:'M8 4h8l-1 6 4 4H5l4-4ZM12 14v7',
+flag:'M5 21V4q4-2 8 0t7 0v10q-4 2-8 0t-7 0',
+info:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 11v5m0-9v.5',
+warn:'M12 3 2 20h20ZM12 9v4m0 3v.5',
+close:'M6 6l12 12M6 18 18 6',
+calendar:'M3 6h18v15H3ZM3 11h18M8 3v5m8-5v5',
+wallet:'M20 8H4V5l14-2v5M4 8v12h16V8M21 12h-6v4h6z',
+layers:'M12 3 2 8l10 5 10-5zM2 12l10 5 10-5M2 16l10 5 10-5',
+swap:'M3 8h17l-4-4M21 16H4l4 4',user:'M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M4 21a8 7 0 0 1 16 0',
+photo:'M3 5h18v15H3zM4 18l6-6 4 4 2-2 5 5M16 10h.1',
+target:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
+pie:'M10 3a9 9 0 1 0 11 11H10zM14 2v8h8a9 9 0 0 0-8-8Z'
+}
+function ic(n,w=18){return `<svg aria-hidden="true" width="${w}" height="${w}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linejoin="round" stroke-linecap="round"><path d="${glyphs[n]}"/></svg>`}
+function seg(key,opts,val,cls=''){return `<div class="seg ${cls}">${opts.map((x,i)=>`<button data-go="${key}:${i}" aria-pressed="${i===val}">${x}</button>`).join('')}</div>`}
+const title=(n,s,tail='')=>`<div class="line heading"><h2>${ic(n,21)}${s}</h2>${tail}</div>`
+const fold=(s,content,cls='')=>`<details class="${cls}"><summary>${s}${ic('down',16)}</summary>${content}</details>`
+const alertLine=(s,c='danger')=>s?`<div class="notice ${c}" role="status">${ic(c==='good'?'check':c==='noticeBlue'?'info':'warn')}<span>${s}</span></div>`:''
+const skeleton=()=>`<div class="pair">${[0,1].map(()=>'<section class="skeleton"><i></i><i></i><i></i></section>').join('')}</div>`
+const dlg=$('#dialog')
+function modal(name,body){dlg.innerHTML=`<div class="line"><h2>${name}</h2><button aria-label="关闭" data-go="close">${ic('close',23)}</button></div>${body}`;if(!dlg.open)dlg.showModal();dlg.scrollTop=0}
+function theme(){document.documentElement.style.colorScheme=dark?'dark':'light';$('#theme').innerHTML=ic(dark?'sun':'moon',20)}
+$('#theme').onclick=()=>{dark=!dark;theme()}
+let dark=matchMedia('(prefers-color-scheme:dark)').matches
+const no='无数据', pad=n=>String(n).padStart(2,'0'), sum=a=>a.reduce((x,y)=>x+y,0)
+const obj=x=>!!x&&typeof x==='object'&&!Array.isArray(x), str=x=>typeof x==='string'&&!!x.trim()
+const ok=n=>Number.isSafeInteger(n)&&n>=0
+function esc(v){return str(v)?v.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])):no}
+const ms=x=>str(x)&&/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)$/.test(x)?Date.parse(x):NaN
+const local=n=>Number.isFinite(n)?new Date(n+28800000).toISOString():''
+const date=n=>local(n).slice(0,10),clock=x=>local(ms(x)).slice(11,19)||no
+const stamp=x=>local(ms(x)).slice(0,19).replace('T',' ')||no
+const dayMs=86400000
+let D=null,started,asof,expiry,oldFlag='',flagged=false,nextLoad,retry=0,failed=false
+const live=new URLSearchParams(location.search).get('live')==='1'
+const time=()=>D?.example===true?asof+Date.now()-started:Date.now()
+function freshness(){
+ const t=time()
+ if(failed)return '刷新失败 · 旧数据'
+ if(!D||!Number.isFinite(asof))return '截至时间无数据'
+ if(!Number.isFinite(expiry)||expiry<=asof)return '有效期无数据'
+ if(asof>t+60000)return '数据时间异常'
+ if(t>=expiry)return '旧数据 · 已过更新时限'
+ if(date(asof)!==date(t)&&isToken)return '旧数据 · 跨日未更新'
+ if(!isToken&&date(asof-8*3600000)!==date(t-8*3600000))return '旧数据 · 已跨抽奖日'
+ return ''
+}
+function status(){
+ oldFlag=freshness()
+ $('#sample').textContent=D?.example===true?'示例数据':D?.example===false?'只读快照':'无数据'
+ $('#sample').className=oldFlag?'danger':''
+}
+function paint(){
+ status()
+ try{$('#app').innerHTML=renderBoard();refreshClock()}catch(e){$('#app').innerHTML=alertLine('数据格式不完整 · 无数据');console.error(e)}
+}
+const bad=what=>`<p>${what} · 无数据</p>`
+const isArray=Array.isArray
+function bind(data){
+ if(!obj(data)||typeof data.example!=='boolean')throw Error('数据标记缺失')
+ if(D&&Number.isFinite(asof)&&(!Number.isFinite(ms(data.asOf))||ms(data.asOf)<asof))throw Error('数据回退')
+ if(D&&D.example===false&&data.example===true)throw Error('禁止回退到示例')
+ const same=D&&JSON.stringify(D)===JSON.stringify(data)
+ if(!same){
+  D=data;asof=ms(D.asOf);expiry=ms(D.expiresAt);started=Date.now()
+  if(dlg.open)dlg.close()
+  resetData()
+ }
+ const repaint=!same||failed
+ failed=false;retry=0
+ if(repaint)paint()
+}
+async function load(){
+ try{
+  if(!live){bind(JSON.parse($('#DATA').textContent));return}
+  const controller=new AbortController(),id=setTimeout(()=>controller.abort(),9000)
+  let data
+  try{
+   const res=await fetch('./data.json',{cache:'no-store',redirect:'error',signal:controller.signal})
+   if(!res.ok)throw Error('读取失败')
+   data=await res.json()
+  }finally{clearTimeout(id)}
+  bind(data)
+  nextLoad=setTimeout(load,Math.min(isToken?60000:120000,Math.max(15000,expiry-time())||30000))
+ }catch(e){
+  failed=true
+  if(!D){$('#sample').textContent='无数据';$('#app').innerHTML=alertLine('无数据 · 请检查数据文件和字段格式。'+(live?'正在重试。':''))}
+  else paint()
+  if(live)nextLoad=setTimeout(load,[5000,10000,20000,30000][Math.min(3,retry++)])
+ }
+}
+
+const isToken=false
+let device=0,all=0,drill=[],photos=[],day,keys=[],today,devices=[],names=[],ageState=''
+const kinds=['iPhone','其他手机','iPad 平板','MacBook'],stages=['已确认','已参加','状态不明','没参加上','只进房']
+const results=['中奖','未中','待查','未开奖','未参加']
+const who=d=>`<span class="id d${d??2}"><i></i>${d===null?'待定':names[d]||no}</span>`
+const scope=()=>`${device?names[device-1]:'双台'} · ${all?'全部奖品':'只看 iPhone'}`
+const reward=r=>`<span class="reward">${esc(r?.prize)} <small class="tag">${esc(r?.type)}</small></span>`
+const statusText=s=>`<span class="status ${s===0?'good':s<3?'amber':''}">${ic(s===0?'check':s===2?'info':'clock',16)}${['已参加并确认','已参加，还没确认','状态不明','没参加上','只进了直播间'][s]||no}</span>`
+const timeAt=sec=>[Math.floor(sec/3600)%24,Math.floor(sec/60)%60].map(pad).join(':')
+function resetData(){
+ today=date(asof-8*3600000)
+ keys=[...new Set([today,...Object.keys(obj(D.days)?D.days:{}).filter(k=>/^\d{4}-\d\d-\d\d$/.test(k)&&k<=today)])].sort().reverse()
+ day=today;devices=[0,1].map(d=>obj(D.devices?.[d])?D.devices[d]:{})
+ names=devices.map(a=>esc(a.name))
+}
+const stale=d=>{const x=ms(devices[d]?.updatedAt);return !Number.isFinite(x)||time()-x>180000||x>time()+60000}
+const age=()=>devices.map((_,d)=>stale(d)).join()
+const devicesAged=()=>ageState!==age()
+const timer=(x,stop=false)=>!Number.isFinite(ms(x))?no:stop?'旧数据':`<span data-end="${ms(x)}">等更新</span>`
+function refreshClock(){
+ const t=time()
+ $$('[data-end]').forEach(el=>{const n=Math.ceil((Number(el.dataset.end)-t)/1000),s=n>0?pad(Math.floor(n/60))+':'+pad(n%60):'等更新';if(el.textContent!==s)el.textContent=s})
+}
+function normalize(r){
+ const m=ms(r.drawAt),dt=local(m),s=stages.indexOf(r.entry),pay=['免费','钻石','抖币'].indexOf(r.fee)
+ return {...r,s,pay,d:r.device,k:kinds.indexOf(r.type),result:results.includes(r.result)?r.result:no,t:(date(m)===date(m-28800000)?0:86400)+Number(dt.slice(11,13))*3600+Number(dt.slice(14,16))*60+Number(dt.slice(17,19))}
+}
+function rows(key=today){
+ const src=D.days?.[key]
+ if(!key||!isArray(src))return null
+ const ids=new Set()
+ for(const r of src){
+  if(!obj(r)||!str(r.id)||ids.has(r.id)||![0,1].includes(r.device)||!kinds.includes(r.type)||date(ms(r.drawAt)-28800000)!==key)return null
+  ids.add(r.id)
+ }
+ return src.map(normalize).filter(r=>(!device||device===r.d+1)&&(all||!r.k)).sort((a,b)=>b.t-a.t)
+}
+function card(d){
+ const a=devices[d],old=oldFlag||stale(d),stamp=clock(a.updatedAt),ts=`<small class="${old?'danger':''}">${old?'数据停在':'更新于'} ${stamp}</small>`
+ const src=D.days?.[today],found=isArray(src)?src.filter(x=>obj(x)&&x.device===d&&str(x.id)&&x.id===a.currentId):[]
+ const r=found.length===1?normalize(found[0]):null
+ const idle=a.state!=='守房'||!r
+ if(idle)return `<section class="device d${d} paused"><div class="line"><div class="identity">${who(d)}${ts}</div><span class="badge">${ic('clock',15)}${esc(a.state)}</span></div><div class="idle">${a.state==='守房'?'本轮无数据':esc(a.reason)}</div><div class="foot">${ic('next',16)}${esc(a.next)}</div></section>`
+ const steps=r.s<0||r.s>2?'<small>参加进度 · 无数据</small>':`<div class="steps ${r.s?'hold':''}"><span>✓ 已进房</span><i></i><span>${r.s===2?'参加不明':'✓ 已参加'}</span><i></i><span>${r.s?'未确认':'✓ 已确认'}</span><i></i><span>${r.result==='未开奖'?'等开奖':r.result}</span></div>`
+ const hint=old?'等待新数据':(r.reason!==''?esc(r.reason)+'，':'')+esc(a.next)
+ return `<section class="device active d${d}"><div class="watch"><div class="currentRoom"><div class="host">${who(d)}<h3>${esc(r.host)}</h3></div>${reward(r)}</div><div class="count"><strong class="${old?'frozen':''}">${timer(r.drawAt,old)}</strong><small>${clock(r.drawAt)} 开奖</small></div></div>
+ ${old?'':steps}<div class="foot line"><span>${ic(r.s?'info':'next',16)}${hint}</span>${ts}</div>
+ ${r.pay!==0?'<small>'+fee(r)+'</small>':''}${!all&&r.k?'<small>当前奖品不计入 iPhone 战绩</small>':''}</section>`
+}
+function queue(){
+ const valid=isArray(D.queue)&&D.queue.every(r=>obj(r)&&(r.device===null||[0,1].includes(r.device))&&kinds.includes(r.type)&&Number.isFinite(ms(r.drawAt))&&typeof r.reminded==='boolean')
+ const items=valid?D.queue.filter(r=>!device||r.device===device-1).sort((a,b)=>Number(b.reminded)-Number(a.reminded)||ms(a.drawAt)-ms(b.drawAt)):[]
+ const n=items.filter(r=>all||r.type===kinds[0]).length
+ return `<section class="queue">${title('list','接下来',`<small>${scope()} · ${valid?n+' 轮':no}</small>`)}
+ <div class="qhead qrow"><span>直播间 / 奖品</span><span>手机</span><span>开奖时间</span><span>倒计时</span></div>
+ ${items.map((r,i)=>{const outside=!all&&r.type!==kinds[0];return `<div class="qrow ${outside?'outside':''}"><div class="flex"><em>${pad(i+1)}</em><div><b>${esc(r.host)}</b> ${r.reminded?`<span class="pin">${ic('pin',13)}你提醒的</span>`:''}${reward(r)}${outside?'<small>不计入 iPhone</small>':''}</div></div>${who(r.device)}<span class="at">${clock(r.drawAt)}</span><b class="remain">${timer(r.drawAt,oldFlag)}</b></div>`}).join('')}
+ ${items.length<4?`<div class="empty">${!valid?'排队轮次无数据':items.length?'暂时只有这 '+items.length+' 轮排队':'接下来暂时没有排队的轮次'}<div class="slots">${Array.from({length:4},(_,i)=>`<i>${!valid?no:i<items.length?'已排':'空位'}</i>`).join('')}</div></div>`:''}</section>`
+}
+const metrics=[
+ ['守房',r=>r.s<3,'留在直播间等开奖。只进房看一眼不算。'],
+ ['已参加',r=>r.s<2,'已完成参加动作，包含确认和参加后还没确认的轮次。'],
+ ['已确认',r=>r.s===0,'参加后再次打开福袋，明写任务完成、等待开奖。'],
+ ['待查',r=>r.result==='待查','所有已开奖但还没查清的轮次，包括参加情况不明的。'],
+ ['参加没确认',r=>r.s===1,'参加了，没再看到任务完成。'],
+ ['状态不明',r=>r.s===2,'没看清是否参加。'],
+ ['未中',r=>r.result==='未中','已查明没有中奖。'],
+ ['中奖',r=>r.result==='中奖','只认中奖卡或通知。'],
+ ['钻石',r=>r.pay===1,'每笔 1 钻石。'],['抖币',r=>r.pay===2,'每笔 1 抖币。']
+]
+function stat(label,rs,desc='',cls='',value=rs.length){
+ const i=drill.push({label,rs,desc})-1
+ return `<button aria-label="${label} ${value}" class="${cls}" data-go="drill:${i}"><span>${label}</span><strong>${value}</strong></button>`
+}
+const stats=(rs,ids,cls='')=>`<div class="stats ${cls}">${ids.map(i=>{let [n,f,t]=metrics[i];return stat(n,rs.filter(f),t,i===3?'amber':'')}).join('')}</div>`
+const complete=rs=>rs&&rs.every(r=>r.s>=0&&r.result!==no)
+function dailyPanel(rs){
+ const head=title('chart',oldFlag?'上次战绩':'今日战绩',`<small>${scope()}</small>`)
+ if(!complete(rs))return '<section class="daily">'+head+bad('记录未齐，汇总')+'</section>'
+ const columns=[1,2,7,6,3],paid=rs.filter(r=>r.pay>0)
+ const bill=[1,2].map(i=>paid.filter(r=>r.pay===i).length)
+ const row=(label,arr,kind)=>`<div class="outrow ${kind}">${label}${columns.map(i=>stat(metrics[i][0],arr.filter(metrics[i][1]),metrics[i][2],i===3?'amber':i===7&&arr.some(metrics[i][1])?'good':'')).join('')}</div>`
+ return `<section class="daily">${head}<div class="dailyBody"><div class="counts"><div class="outrow headrow"><span>设备</span>${columns.map(i=>'<span>'+metrics[i][0]+'</span>').join('')}</div>${row('<b>'+(device?names[device-1]:'合计')+'</b>',rs,'total')}${device?'':[0,1].map(d=>row(who(d),rs.filter(r=>r.d===d),'sub')).join('')}</div>
+ <div class="costnote">${rs.some(r=>r.pay<0)?bad('实际付费'):stat('实际付费',paid,'按实际支付分列，钻石和抖币不相加。','payline',bill[0]+' 钻石 · '+bill[1]+' 抖币 ›')}<small>待查含所有已开奖、还没查清的轮次。${clock(D.nextCheck)===no?'补查时间无数据':clock(D.nextCheck).slice(0,5)+' 补查'}</small></div></div></section>`
+}
+function supply(rs){
+ const s=D.supply||{},h=ms(s.hour),known=Number.isFinite(h)&&h+3600000<=asof&&date(h-28800000)===today
+ const sub=known&&complete(rs)?rs.filter(r=>ms(r.drawAt)>=h&&ms(r.drawAt)<h+3600000):null
+ const count=all?s.allRounds:s.iphoneRounds
+ return (sub?`<div class="hour">${clock(s.hour).slice(0,5)}–${local(h+3600000).slice(11,16)} · 最近有完整记录的一小时</div>`+stats(sub,[0,1,2],'minor'):'')+`<div class="supply">${ic('signal',17)}<div>确认在播 ${fmt(s.live)} 间，其中 iPhone ${fmt(s.iphone)} 间<small>${known&&ok(count)?(all?'全部':'iPhone')+' 能抽 '+count+' 轮/小时 · 双台共用':'供给还没测到 · 无数据'}</small></div></div>`
+}
+const fmt=n=>ok(n)?n:no
+function score(rs){
+ const head=title('target',oldFlag?'上次卡点':'今天卡在哪',`<small>${scope()}</small>`)
+ if(!complete(rs))return '<section class="score">'+head+bad('卡点')+supply(rs)+'</section>'
+ const groups=[['白天',8,15],['晚间',20,25.5],['凌晨',25.5,32]]
+ if(rs.some(r=>r.t>=54000&&r.t<72000))groups.splice(1,0,['提前开抽',15,20])
+ const parts=groups.map(([name,a,b])=>{
+ const sub=rs.filter(r=>r.t>=a*3600&&r.t<b*3600&&r.s<2)
+ return `<div class="slice">${stat(name+' '+timeAt(a*3600)+'–'+timeAt(b*3600),sub,'按开奖时刻算参加轮次。')}${fold('逐小时',Array.from({length:Math.ceil(b)-Math.floor(a)},(_,i)=>{
+ const h=Math.floor(a)+i;return stat(timeAt(Math.max(a,h)*3600)+'–'+timeAt(Math.min(b,h+1)*3600),sub.filter(r=>Math.floor(r.t/3600)===h),'这一段参加的轮次。')
+ }).join(''))}</div>`
+ }).join('')
+ return `<section class="score">${head}
+ <div class="stats reasons">${stat('没参加上',rs.filter(r=>r.s===3),'看到符合条件的福袋，但没完成参加。')}${stat('参加没确认',rs.filter(r=>r.s===1),metrics[4][2])}${stat('状态不明',rs.filter(r=>r.s===2),metrics[5][2])}${stat('只进房',rs.filter(r=>r.s===4),'没看到福袋或奖品不合适，不算参加失败。')}</div>
+ <small class="def">${ic('info',15)}点数字看原因。进房后没看到福袋，不算参加失败。</small>${supply(rs)}
+ ${fold('按手机、时段和奖品查看',stats(rs,[0,4,5],'minor')+devices.map((a,d)=>device&&device!==d+1?'':`<div class="identity">${who(d)}<small>${esc(a.model)} · ${esc(a.account)}</small></div>`+stats(rs.filter(r=>r.d===d),[0,1,2,4,5],'minor outcomes')).join('')+'<p>按参加轮次看 · 北京时间早上 8 点算新一天</p>'+parts+'<div class="bykind">'+kinds.map((k,i)=>i&&!all?'':stat(k,rs.filter(r=>r.s<2&&r.k===i),'参加了这类奖品的轮次。')).join('')+'</div>')}
+ </section>`
+}
+function bags(){
+ return fold(`<h2>${ic('gift',21)}福袋情况</h2>`,!isArray(D.rooms)?bad('各直播间'):`<p>双台共用 · 含所有奖品</p>${D.rooms.map(r=>`<div class="bag"><b>${esc(r?.host)}</b><span>${esc(r?.prize)}</span><small>${esc(r?.note)}</small></div>`).join('')||'没有观察记录'}`,'panel')
+}
+const fee=r=>r.pay<0?no:r.pay===0?'没付费':'1 '+r.fee+' · '+clock(r.paidAt)
+function record(r){
+ const p=r.proof
+ const index=r.s===0&&obj(p)&&p.id===r.id&&ms(p.at)<ms(r.drawAt)&&/^data:image\/(?:png|jpeg);base64,[a-zA-Z0-9+/]+=*$/.test(p.image)?photos.push(p)-1:-1
+ return `<div class="record"><span>${r.t>=86400?'次日 ':''}${clock(r.drawAt)}</span>${who(r.d)}<div><b>${esc(r.host)}</b>${reward(r)}</div><div>${statusText(r.s)}<small>${r.reason===''?'':esc(r.reason)}</small></div><b class="${r.result==='待查'?'amber':r.result==='中奖'?'good':''}">${r.result}</b><span>${fee(r)}</span>${index<0?'<small>暂无参与成功截图</small>':`<button class="thumb" data-go="photo:${index}"><img loading="lazy" width="30" alt="截图" src="${p.image}">参与成功</button>`}</div>`
+}
+function records(rs,mini=false){
+ if(!rs)return bad('记录')
+ if(!rs.length)return '<p>没有符合条件的记录</p>'
+ return `<div class="${mini?'mini':''}"><div class="record labels"><span>开奖时间</span><span>手机</span><span>直播间 / 奖品</span><span>参加情况</span><span>结果</span><span>付费</span><span>开奖前截图</span></div>${rs.map(record).join('')}</div>`
+}
+function archive(){
+ const rs=rows(day)
+ return `<label>抽奖日 <select id="historyDay">${keys.map((k,i)=>`<option value="${i}" ${day===k?'selected':''}>${k||no}</option>`).join('')}</select></label><p>${scope()} · 当天 08:00 到次日 08:00 前</p>${complete(rs)?stats(rs,[7,6,3,2,0,1,4,5],'minor')+(rs.some(r=>r.pay<0)?bad('付费'):stats(rs,[8,9],'minor two')):bad('历史汇总')}${fold('查看当天记录','<div id="pastRows"></div>','lazyPast')}`
+}
+document.addEventListener('change',e=>{if(e.target.id==='historyDay'){day=keys[+e.target.value];$('#archive').innerHTML=archive()}})
+document.addEventListener('toggle',e=>{
+ if(!e.target.open||!e.target.isConnected)return
+ if(e.target.matches('.lazy')&&!$('#archive').children.length)$('#archive').innerHTML=archive()
+ if(e.target.matches('.lazyPast'))$('#pastRows').innerHTML=records(rows(day))
+},true)
+function renderBoard(){
+ drill=[];photos=[];ageState=age()
+ const rs=rows()
+ const head=`<div class="top drawTop"><div class="nowLine"><h1><span class="period ${oldFlag?'danger':''}">${ic('signal',16)}${esc(D.period)}</span></h1><small>${ic('clock',14)} 数据截至 ${stamp(D.asOf)}</small></div><div class="filters">${seg('device',['总览',...names],device)}${seg('all',['只看 iPhone','全部'],all)}</div></div>`
+ const note=[oldFlag,D.notice===''?'':str(D.notice)?esc(D.notice):'提醒状态无数据'].filter(Boolean).join(' · ')
+ return head+alertLine(note)+`<div class="pair ${device?'solo':''}">${devices.map((a,d)=>!device||d+1===device?card(d):'').join('')}</div>
+ <div class="review">${dailyPanel(rs)}${queue()}${score(rs)}</div>${bags()}
+ <section id="log">${title('calendar',oldFlag?'上次记录':'今日记录',`<small>${scope()} · 按开奖时间从晚到早</small>`)}<div id="rows">${records(rs?.slice(0,4))}</div>${rs?.length>4?`<button class="more" data-go="more">再看 ${rs.length-4} 条记录 ${ic('down')}</button>`:''}</section>
+ ${fold(`<h2>${ic('clock',21)}历史战绩</h2>`,'<div id="archive"></div>','panel lazy')}
+ <footer>北京时间 08:00 起算一天</footer>`
+}
+function clickBoard(k,v,el){
+ if(k==='device')device=v
+ if(k==='all')all=v
+ if(k==='more'){$('#rows').insertAdjacentHTML('beforeend',rows().slice(4).map(record).join(''));el.remove();return}
+ if(k==='drill'){
+ const {label,rs,desc}=drill[v]
+ modal((el.closest('.outrow')?el.closest('.outrow').firstElementChild.textContent+' · ':'')+label+' · '+rs.length+(['钻石','抖币','实际付费'].includes(label)?' 笔':' 轮'),`<p>${desc}</p><div class="highlight">${records(rs,true)}</div>`);return
+ }
+ if(k==='photo'){modal('参与成功（开奖前截的）',`<img style="width:100%" alt="参与凭据" src="${photos[v].image}">`);return}
+ paint()
+}
+
+document.addEventListener('click',e=>{
+ const el=e.target.closest('[data-go]');if(!el||!D)return
+ const [k,id]=el.dataset.go.split(':')
+ if(k==='close')return dlg.close()
+ clickBoard(k,+id,el)
+})
+let priorWidth=innerWidth
+addEventListener('resize',()=>{if(D&&innerWidth!==priorWidth&&isToken)paint();priorWidth=innerWidth})
+function checkAge(){
+ if(!D)return
+ if(freshness()!==oldFlag||devicesAged())paint()
+ else refreshClock()
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkAge()})
+theme();load()
+setInterval(checkAge,isToken?5000:1000)
+</script></body></html>
