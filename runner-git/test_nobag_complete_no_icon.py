@@ -34,6 +34,8 @@ def make_wait_icon(mode):
         elapsed = clock.now - 1000.0
         if mode == "all_timeout":
             return None
+        if mode == "long_gap" and elapsed >= 2:
+            return None
         if mode in ("tail_timeout", "tail_empty") and elapsed >= 25:
             return None if mode == "tail_timeout" else {"lines": []}
         return good
@@ -41,7 +43,7 @@ def make_wait_icon(mode):
         elapsed = clock.now - 1000.0
         if mode == "all_timeout":
             return None
-        if mode == "tail_timeout" and elapsed >= 25:
+        if mode in ("tail_timeout", "long_gap") and elapsed >= (25 if mode == "tail_timeout" else 2):
             return None
         return {"lines": []}
     ns = {
@@ -67,8 +69,9 @@ def make_wait_icon(mode):
         "icon_hits": lambda d: [],
         "alog": lambda *a, **k: None,
         "_unified": types.SimpleNamespace(
-            icon_complete=lambda stable, kind, waited, truncated=False:
-                stable >= 1 and kind == "in_room" and waited >= 30.0 and not truncated),
+            icon_complete=lambda stable, kind, waited, truncated=False, last_frame_gap_s=None:
+                stable >= 1 and kind == "in_room" and waited >= 30.0 and not truncated
+                and (last_frame_gap_s is None or last_frame_gap_s <= 10.0)),
     }
     return extract("wait_icon", ns), good
 
@@ -88,6 +91,15 @@ class TestCompleteNoIcon(unittest.TestCase):
         hit, d, wm = wait_icon("秦磊", 30)
         self.assertTrue(wm["complete"], wm)
         self.assertIs(d, good)
+
+    def test_long_gap_not_complete_no_cooldown(self):
+        # 秦磊12:11型: 约29秒盲区不判完整观察, 不记无图标冷却不计强停
+        wait_icon, good = make_wait_icon("long_gap")
+        hit, d, wm = wait_icon("秦磊", 30)
+        self.assertIsNone(hit)
+        self.assertFalse(wm["complete"], wm)
+        self.assertEqual(wm["reason"], "read_gap_unknown")
+        self.assertFalse(wm["ui_unresolved"], wm)
 
     def test_all_timeout_still_unresolved(self):
         wait_icon, _ = make_wait_icon("all_timeout")
