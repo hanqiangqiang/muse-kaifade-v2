@@ -1453,7 +1453,11 @@ if __name__ == "__main__":
             _drawing = _act_age <= 180 or guarding()
             if hands_off():
                 fails = 0; time.sleep(30); continue
-            if _act_age > 180 and not guarding() and (ok_adb or not incident or (not incident.get("refused") and "last_resume" not in incident)):
+            _lk2 = None
+            try: _lk2 = read_lock() if DeviceLock is not None else None
+            except Exception: pass
+            _dead2 = not (_lk2 and _lk2.get("owner") == "runner" and pid_alive(_lk2.get("pid"), _lk2.get("started_at")))
+            if ((_act_age > 180 or _dead2) and not guarding() and (ok_adb or not incident or (not incident.get("refused") and "last_resume" not in incident))):
                 # 走resume_dead_runner统一入口: 维护持锁时等释放再拉, 不许探活失败分支绕锁反复拉起
                 if incident and not ok_adb:
                     incident["last_resume"] = time.time()

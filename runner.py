@@ -1056,6 +1056,11 @@ def _patrol_defer_blockers(cl, rooms, now):
         elif gate_until and not (user_named or known_next or guarding_room):
             # 主动巡查停; 已排/已守/点名/已知下一轮执行不受影响
             reason, until = "non_iphone_this_hour", gate_until
+        elif _identity_unknown_until(name) > now and not (
+                user_named or known_next or guarding_room):
+            # 身份读不清暂缓到整点; 点名/已知下一轮/守房不受影响
+            reason, until = ("identity_unknown_this_hour",
+                             _identity_unknown_until(name))
         elif room_next_scan(name) > now:
             reason = ("non_iphone_this_hour" if gate_until
                       else "cooldown")
@@ -1148,6 +1153,14 @@ def _patrol_mark_result(room, result):
             cl.mark_deferred(
                 entry.room, now, reason=result,
                 cooldown_until=now + _PATROL_DEFERRED_RESULTS[result])
+        elif result == "room_blocked" and \
+                _identity_unknown_until(entry.room) > now:
+            # 暂缓到整点记deferred不记missed: 不拖住整遍巡房,
+            # 也不冒充已看; 新一轮清单由暂缓判断继续拦到整点。
+            cl.mark_deferred(
+                entry.room, now,
+                reason="identity_unknown_this_hour",
+                cooldown_until=_identity_unknown_until(entry.room))
         else:
             cl.mark_missed(entry.room, now,
                            reason=result or "unknown_result",
@@ -1242,9 +1255,12 @@ def _pick_patrol_candidate_b6(rooms, now, flips_exhausted=False):
             return {"action": "guard_first",
                     "empty_reason": mod.EMPTY_GUARD_INTERRUPT,
                     "counts": cl.counts()}
-        if dec["action"] == "round_done" and cl.counts()["complete"]:
+        if dec["action"] == "round_done":
+            # 全部看清或漏点重试用尽暂缓本遍都收尾换新清单;
+            # 后者complete=False, empty_reason分开记不冒充已看。
             return {"action": "round_done",
-                    "empty_reason": mod.EMPTY_ROUND_COMPLETE,
+                    "empty_reason": dec.get("empty_reason")
+                    or mod.EMPTY_ROUND_COMPLETE,
                     "counts": cl.counts()}
         return {"action": "temporarily_unable",
                 "wait_until": dec.get("wait_until") or now + 120,
@@ -1284,9 +1300,11 @@ def _patrol_main_b6(rooms, d):
         _PATROL_FLIP_BUDGET[0] >= 12
     if _PATROL_NEEDS_REFRESH[0] or not cl.entries or stale \
             or _complete:
-        if cl.entries and cl.counts()["complete"]:
+        if cl.entries and cl.counts()["round_done"]:
             alog("列表页", "巡房清单",
-                 f"整遍完成 empty_reason={mod.EMPTY_ROUND_COMPLETE} "
+                 f"整遍收尾 empty_reason="
+                 f"{mod.EMPTY_ROUND_COMPLETE if cl.counts()['complete'] else getattr(mod, 'EMPTY_ROUND_DONE_MISSED_FINAL', 'round_done_missed_final')} "
+                 f"漏点用尽{cl.counts().get('missed_final', 0)}间暂缓本遍 "
                  f"{_patrol_counts_text(cl)}")
             alog("列表页", "供给",
                  f"巡房供给 确认在播{cl.counts().get('total', len(cl.entries))}间 "
@@ -1381,7 +1399,7 @@ def _patrol_main_b6(rooms, d):
             wait_s = max(1.0, min(60.0, sel["wait_until"] - now))
             alog("列表页", "巡房清单",
                  f"{'本次暂时无法继续(非整遍完成)' if sel['action'] == 'temporarily_unable' else '只剩冷却房'} "
-                 f"empty_reason={sel['empty_reason']} "
+                 f"empty_reason={sel.get('empty_reason')} "
                  f"下次处理{iso(sel['wait_until'])} "
                  f"合法等待{wait_s:.0f}秒 {_patrol_counts_text(cl)}")
             if probe_no_progress(rooms, legit_wait=True):
@@ -1390,14 +1408,16 @@ def _patrol_main_b6(rooms, d):
             return True
         # round_done(全部看清) / guard_first
         alog("列表页", "巡房清单",
-             f"本轮无房可去 empty_reason={sel['empty_reason']} "
+             f"本轮无房可去 empty_reason={sel.get('empty_reason')} "
              f"{_patrol_counts_text(cl)}")
         if sel["action"] == "guard_first":
             return True
-        if not cl.counts()["complete"]:
-            # 漏点/暂缓/待看存在: 不刷新不重头, 合法等待后续巡
+        if not cl.counts()["round_done"]:
+            # 还有待看/可重试漏点: 不刷新不重头, 合法等待后续巡
             wait_for_patrol_queue(30)
             return True
+        # 整遍收尾(含漏点重试用尽暂缓本遍): 换新清单重新发现,
+        # 漏点房下一遍再看, 不在本遍无限重试拖住其他房。
         _PATROL_NEEDS_REFRESH[0] = True
         _save_patrol_state()
         # pace rounds: a very short round waits legitimately so the
@@ -2203,6 +2223,14 @@ def _join_confirmed_gate(room, d):
     """Confirmation gate: switch off = old join_confirmed(panel,
     full, lines) verbatim; switch on = payconfirm over the anchored
     task area only (chat / icon-area text never enters)."""
+    # 平台简化页(陈伯实证): 已参与+福袋+人已参与/倒计时, 无未达成无待办
+    # =平台已接受参加(2026-12-30用户定已参与算确认); 仍须核验重开同轮在先。
+    _ptxt, _prows = panel(d)
+    if ("已参与" in _ptxt and "福袋" in _ptxt
+            and any(k in _ptxt for k in ("人已参与", "人已参加", "倒计时"))
+            and "未达成" not in _ptxt
+            and not panel_pending_tasks(_ptxt, texts(d))):
+        return True
     mod = batch3_module()
     if mod is None:
         return join_confirmed(panel(d)[0], " ".join(texts(d)), texts(d), room)
@@ -2665,6 +2693,7 @@ YIELD_EVENTS = []  # {ts,room,draw,target} 60秒无接管自愈检查
 _BIZ_ALERTED = {}
 _PATROL_LOG_AT = {}
 _PATROL_PEER_REFRESH_AT = [0.0]
+_JOIN_PRIMARY_LAST_PATROL_AT = [0.0]  # 分工: 华为参加优先, 巡房节流计时
 _USER_QUEUE_IMPORT_LOCK = threading.Lock()
 _coord_pub_at = [0]
 _state_alerts = set()
@@ -3316,6 +3345,65 @@ def record_uncertain_cooldown(room, secs):
                              st.get("period_skip_until") or 0)
     nobag_until[rk] = st["next_scan_at"]; save_room_state()
     return int(st["next_scan_at"] - now)
+
+# 身份读不清暂缓(2026-12-30): 同房连续2次进房名片读不清(每次已复读3次)
+# 就本自然小时不再主动巡查, 整点再看。与奖品自然小时口径分开:
+# 无图标不触发本暂缓(那是record_no_icon的普通冷却); 明确未关注/
+# 仿冒店(block_*)不计读不清次数, 照旧立刻拦。只拦主动巡查:
+# 已排队返房/用户提醒/已守房走队列路径, 不受本暂缓影响。
+_IDENTITY_UNKNOWN_DEFER_AFTER = 2
+_IDENTITY_UNREADABLE_ACTIONS = ("reread_name", "hold_followed_unknown")
+
+def _identity_unknown_until(room):
+    return room_state.get(room_key(room), {}).get(
+        "identity_unknown_until", 0) or 0
+
+def note_identity_result(room, result, expected=None):
+    """巡查(expected is None)结果记账: 连续身份读不清达阈值时
+    暂缓到下个整点。返回暂缓到期epoch, 未暂缓返回0。"""
+    if expected is not None:
+        return 0
+    rk, st = _rstate(room); now = time.time()
+    if result != "room_blocked":
+        # 任何非拦截结果都证明这趟身份没卡住, 连续计数清零
+        if st.get("identity_unknown_streak"):
+            st["identity_unknown_streak"] = 0
+            save_room_state()
+        return 0
+    dec = (globals().get("_LAST_IDENTITY_DECISION") or [None])[0] or {}
+    if dec.get("target_room") not in (None, room):
+        dec = {}
+    action = dec.get("action")
+    if action and action not in _IDENTITY_UNREADABLE_ACTIONS:
+        # 明确未关注/仿冒/串房: 名片读清了, 不算读不清, 照旧拦
+        if st.get("identity_unknown_streak"):
+            st["identity_unknown_streak"] = 0
+            save_room_state()
+        return 0
+    hour = int(now // 3600)
+    if st.get("identity_unknown_hour") != hour:
+        st["identity_unknown_hour"] = hour
+        st["identity_unknown_streak"] = 0
+    st["identity_unknown_streak"] = \
+        st.get("identity_unknown_streak", 0) + 1
+    st["identity_unknown_last_at"] = now
+    if st["identity_unknown_streak"] < _IDENTITY_UNKNOWN_DEFER_AFTER:
+        save_room_state()
+        return 0
+    until = (hour + 1) * 3600.0
+    st["identity_unknown_until"] = until
+    st["identity_unknown_streak"] = 0
+    # next_scan_at同步: 旧扫屏路径(batch6关)也认这个冷却;
+    # 只取max, 不缩短已有更长冷却, 不动奖品停巡字段。
+    st["next_scan_at"] = max(st.get("next_scan_at", 0) or 0, until)
+    nobag_until[rk] = st["next_scan_at"]
+    save_room_state()
+    alog(room, "身份保护",
+         f"连续{_IDENTITY_UNKNOWN_DEFER_AFTER}次进房名片读不清, "
+         f"本小时暂缓主动巡查到{iso(until)}, 整点再看; "
+         "已排队返房/用户提醒不受影响")
+    return until
+
 # 可能已参加状态持久化: 点击参加前先落盘, 崩溃重启不丢, 绝不因状态不明自动退房
 POSSIBLY_JOINED_PATH = os.path.join(STATE_DIR, "possibly_joined.json")
 _ROUND = ContextVar("join_round", default=None)
@@ -4021,6 +4109,56 @@ def refresh_patrol_peer(now=None, force=False):
     return COORD_PEER[0]
 
 
+def _peer_alive_now(peer, now):
+    return bool(peer) and now - float(peer.get("ts", 0) or 0) <= 180
+
+def _peer_guarding(peer, now):
+    guard = (peer or {}).get("guard") or {}
+    return bool(guard) and (guard.get("state") == "unknown"
+                            or float(guard.get("draw_epoch", 0) or 0) > now)
+
+def _division_defer_join(cfg, q, peer, now):
+    """分工(2026-12-30用户定: 小米多巡华为去抽): prefer_peer台(小米)
+    发现/排队的普通轮先让华为参加; 华为守房中/离线、用户提醒、续守、
+    或只剩<=75秒华为还没接(小米接手门槛40秒)时小米自己参加不漏轮。"""
+    if not cfg.get("prefer_peer") or not q:
+        return False
+    if q.get("shared_from") == "user" or q.get("_recover_guard"):
+        return False
+    if not _peer_alive_now(peer, now) or _peer_guarding(peer, now):
+        return False
+    return float(q.get("draw", 0) or 0) - now > 75
+
+def _join_primary_patrol_wait(cfg, queue_items, peer, now, last_patrol_at):
+    """华为参加优先: 小米在巡(活着且未守房)时, 队列已有20分钟内
+    合格轮就不新开巡房、等返房参加; 无队列时巡房节流45秒一间,
+    小米连续巡。小米守房/离线时华为恢复全巡不节流。"""
+    if cfg.get("patrol_role") != "join_primary":
+        return 0.0
+    if not _peer_alive_now(peer, now) or _peer_guarding(peer, now):
+        return 0.0
+    for q in (queue_items or []):
+        draw = float(q.get("draw", 0) or 0)
+        if now < draw <= now + 1200 and q.get("eligible") is not False \
+                and q.get("followed_known") is not False:
+            return 30.0
+    return max(0.0, min(30.0, 45.0 - (now - float(last_patrol_at or 0))))
+
+def _division_wait(wait_s):
+    """分工等待: 每2秒导入用户提醒, 队列轮到返房时刻立刻回主循环。"""
+    _probe_legit_begin("queue_wait")
+    try:
+        end = time.time() + max(0.0, wait_s)
+        while time.time() < end:
+            import_user_queue()
+            now = time.time()
+            if any(float(q.get("draw", 0) or 0) - now <= CFG.get("return_lead_s", 180)
+                   for q in queue):
+                return
+            time.sleep(min(2.0, max(0.0, end - time.time())))
+    finally:
+        _probe_legit_end()
+
 def _peer_has_claimed_round(q, now, peer=None, peer_claimed_fn=None):
     if peer is None:
         peer = COORD_PEER[0] if "COORD_PEER" in globals() else None
@@ -4502,7 +4640,7 @@ def ocr():
             return _run_logical_read(_b4, lambda: _ocr_once(t0))
         except Exception as e:
             clog("ocr_fail", str(e))
-            raise
+            return {"lines": [], "ocr_failed": True, "err": str(e)}
     last = None
     for i in range(3):
         try:
@@ -4510,7 +4648,7 @@ def ocr():
         except Exception as e:
             last = e; _patrol_sleep(2)
     clog("ocr_fail", str(last))
-    raise last
+    return {"lines": [], "ocr_failed": True, "err": str(last)}
 def ocr_safe():
     try: return ocr()
     except Exception: return None
@@ -6173,6 +6311,50 @@ def _after_draw_read_next(room, draw_epoch, frame=None):
     return info
 
 
+def _cd_decision(now, anchor_epoch, current_epoch, secs):
+    """守房倒计时回写判定(纯函数, 可离线测)。
+    anchor=参加时记的开奖锚点(守房结束判断只认它, 永不改);
+    current=当前显示值(GUARD.draw_epoch, 看板读它)。
+    返回 (accept, candidate_epoch, reason)。"""
+    if secs is None:
+        return False, None, "unreadable"          # 读不清不覆盖
+    if anchor_epoch - now <= 10:
+        return False, None, "last_10s"            # 开奖前最后10秒不改
+    candidate = now + secs
+    if abs(candidate - current_epoch) > 90:
+        return False, candidate, "jump_gt_90"     # 多半读到下一轮/别的图标
+    if abs(candidate - anchor_epoch) > 90:
+        return False, candidate, "drift_gt_90"    # 防小步漂移走远
+    return True, candidate, "ok"
+
+def _guard_countdown_refresh(room, anchor_epoch):
+    """守房中读一帧面板倒计时回写 GUARD.draw_epoch(看板随 write_status 跟上)。
+    只读屏: 不点按、不退房; 确认同房才采信。读不清/差>90/最后10秒不覆盖。"""
+    try:
+        if anchor_epoch - time.time() <= 10:
+            return
+        d = ocr_safe()
+        if not d or not same_host(room, d):
+            return
+        secs = find_cd(d)
+        accept, candidate, reason = _cd_decision(
+            time.time(), anchor_epoch, GUARD.get("draw_epoch", anchor_epoch), secs)
+        if not accept:
+            if reason in ("jump_gt_90", "drift_gt_90"):
+                alog(room, "守房倒计时回写",
+                     f"不采信 secs={secs} candidate={iso(candidate)} "
+                     f"anchor={iso(anchor_epoch)} reason={reason}")
+            return
+        old = GUARD.get("draw_epoch", anchor_epoch)
+        GUARD["draw_epoch"] = candidate
+        GUARD["draw_epoch_anchor"] = anchor_epoch
+        GUARD["draw_epoch_source"] = "guard_panel"
+        if abs(candidate - old) >= 3:
+            alog(room, "守房倒计时回写",
+                 f"secs={secs} {iso(old)}->{iso(candidate)} anchor={iso(anchor_epoch)}")
+    except Exception as e:
+        alog(room, "守房倒计时回写", f"异常不覆盖 {type(e).__name__}: {e}")
+
 def stay(room, draw_epoch, prize="", confirmed=False, passive=False,
          record_join=True):
     global GUARD
@@ -6194,6 +6376,8 @@ def stay(room, draw_epoch, prize="", confirmed=False, passive=False,
     _b5stay = batch5_module()
     end = draw_epoch if _b5stay is not None else draw_epoch + 10
     while time.time() < end:
+        if not passive:
+            _guard_countdown_refresh(room, draw_epoch)
         write_status(room, "守房等开奖", "参加成功" if confirmed else "已点参加未确认守房")
         if not passive: ensure_screen_awake(room)  # 守房中息屏只唤醒不退房, 亮屏不按键
         time.sleep(min(20, max(1, end - time.time())))
@@ -6949,6 +7133,11 @@ def _join_panel_inner(room, d, secs, prize):
                                          "join_remaining": None, "result": res, "confirmed": False})
                 return False
             diag_shot(room, "join-no-button")
+            _ntxt, _ = panel(d)
+            if "会员红包" in _ntxt and "参与条件" not in _ntxt:
+                _ROUND.get()["member_card_no_button"] = True
+                alog(room, "参加", "会员红包浮卡无任务按钮, 关卡换槽位不退房")
+                return False
             alog(room, "参加", "面板无参加按钮，状态不明"); return False
         txt, _ = panel(d)
         chosen_kind = join_button_kind(chosen)
@@ -7951,6 +8140,28 @@ def handle_panel(room, d, _retry=0, expected=None):
     _joined = join_panel(room, d, secs, prize)
     if _joined:
         return "joined"
+    if _ROUND.get().pop("member_card_no_button", None) and _retry == 0:
+        # 旭旭会员浮卡: 关卡后按当前帧图标换槽重开真福袋面板, 只重试一次,
+        # 点福袋总预算6次仍由open_panel计数管, 不新写点按路径。
+        if _is_guarding():
+            return "fail"
+        key(4); _patrol_sleep(2)
+        _d2 = ocr_safe()
+        if _d2 is None or is_live_list(_d2):
+            return "fail"
+        room_frame(room, _d2)
+        _hit2 = icon_hits(_d2)
+        if not _hit2:
+            _patrol_sleep(2); _d2 = ocr_safe()
+            if _d2 is None or is_live_list(_d2):
+                return "fail"
+            room_frame(room, _d2); _hit2 = icon_hits(_d2)
+        if not _hit2:
+            return "fail"
+        _d3 = open_panel(room, _hit2)
+        if _d3 is None:
+            return "fail"
+        return handle_panel(room, _d3, _retry=1, expected=expected)
     return "low_gate_deferred" if _ROUND.get().get("deferred_prize") else "fail"
 
 def icon_wait_for(room):
@@ -8140,6 +8351,7 @@ def check_room(room, ax, ay, claimed=False, expected=None):
         batch1_record("record_entry", _B1_CTX["round_id"], room,
                       _b1_outcome, action="check_room")
     note_room_read_result(room, result, expected=expected)
+    note_identity_result(room, result, expected=expected)
     if expected is None:
         _mark = globals().get("_patrol_mark_result")
         if _mark is not None:
@@ -8771,6 +8983,25 @@ def find_in_list(room, deadline=None, record=None):
     finally:
         _PATROL_CUTOFF[0] = previous
 
+
+def _card_partial_hit(name, room):
+    """找卡部分命中(用户定读到一部分也算): 关注名与卡名共享连续片段
+    >=2字且>=关注名一半; 单字不算; 小小101读小小不算(防误认);
+    仿冒同款/旗舰/店不算。例: 彩虹夫好润 对 彩虹夫妇 共享彩虹夫3字命中。"""
+    n = room_key(name); r = room_key(room)
+    if not n or not r or len(r) < 2:
+        return False
+    if any(k in str(name) for k in ("同款", "旗舰")) or str(name).endswith("店"):
+        return False
+    if r == "小小101" and n == "小小":
+        return False
+    need = max(2, (len(r) + 1) // 2)
+    for ln in range(len(r), need - 1, -1):
+        for i in range(len(r) - ln + 1):
+            if r[i:i+ln] in n:
+                return True
+    return False
+
 def _find_in_list_inner(room, deadline=None, record=None):
     # 关注主播在列表顶部「直播中」区(2026-12-16小米实测), 下面是推荐服装店:
     # 先回顶部, 只在顶部2屏找, 没找到回顶部下拉刷新再找一遍, 不往下翻进推荐区。
@@ -8791,11 +9022,20 @@ def _find_in_list_inner(room, deadline=None, record=None):
                          _b4.exact_name_match(name, _rec.get("list_alias"))):
                     _LAST_LIST_TITLE[room] = name
                     return ax, ay
+                if is_followed(room) and _card_partial_hit(name, room):
+                    _LAST_LIST_TITLE[room] = name
+                    return ax, ay
                 continue
             # 列表实际候选严格匹配(Codex三轮): 国岳同款店在国岳前行也不点仿冒行
             if COORD is not None and hasattr(COORD, "same_room_strict"):
                 if COORD.same_room_strict(name, room) and is_followed(name): return ax, ay
             elif room_key(name) == room_key(room): return ax, ay
+        # 精确没找到再部分命中: 目标房本身已关注才点, 进房后身份再核
+        if is_followed(room):
+            for name, ax, ay in rooms:
+                if _card_partial_hit(name, room):
+                    _LAST_LIST_TITLE[room] = name
+                    return ax, ay
         return None
     for round_ in range(2):
         if past(): return None
@@ -9407,6 +9647,20 @@ def probe_no_progress(rooms, now=None, legit_wait=False):
                 return False
             navigate_to_list()
             return True
+        # 合法等待只免强停不免报警: 墙钟满10分钟零真进房/参加
+        # 产出就报警(巡房停摆曾被合法等待掩盖近2小时)。只报警,
+        # 不强停; 强停仍走上面的无响应弹窗判定。10分钟限频。
+        _no_output_s = now - _last_business_progress[0]
+        if not _guarding and _no_output_s >= 600 and \
+                now - _BIZ_ALERTED.get("patrol_no_entry_output", 0) > 600:
+            _BIZ_ALERTED["patrol_no_entry_output"] = now
+            _alert("PATROL_NO_ENTRY_OUTPUT", room="列表页",
+                   no_output_s=int(_no_output_s),
+                   legit_wait=bool(_pdec["legit_wait"]),
+                   message="满10分钟零真进房/参加产出, 合法等待不掩盖")
+            alog("列表页", "探活",
+                 f"产出报警 满{_no_output_s:.0f}秒零真进房/参加 "
+                 f"legit_wait={_pdec['legit_wait']} 只报警不强停")
         _last_probe_check[0] = now
         alog("列表页", "探活",
              f"5分钟无进展只检查不强停 action={_pdec['action']} "
@@ -9465,6 +9719,13 @@ def probe_no_progress(rooms, now=None, legit_wait=False):
         navigate_to_list()
         return True
     if legit_wait:
+        _no_output_s = now - _last_business_progress[0]
+        if _no_output_s >= 600 and \
+                now - _BIZ_ALERTED.get("patrol_no_entry_output", 0) > 600:
+            _BIZ_ALERTED["patrol_no_entry_output"] = now
+            _alert("PATROL_NO_ENTRY_OUTPUT", room="列表页",
+                   no_output_s=int(_no_output_s), legit_wait=True,
+                   message="满10分钟零真进房/参加产出, 合法等待不掩盖")
         _last_probe_check[0] = now
         alog("列表页", "探活", "5分钟无新参加但在合法扫列表/冷却/排队, 只检查无响应弹窗, 不强停")
         return False
@@ -9855,6 +10116,14 @@ def main():
                         _BIZ_ALERTED[("low_gate", room_key(q.get("room","")))] = time.time()
                         alog(q["room"], "队列取舍", f"低价值门禁(iPhone优先)不返房: {_low_block}, 条目保留巡房找iPhone")
                     save_queue(); q = None
+            if q and _division_defer_join(CFG, q, COORD_PEER[0], time.time()):
+                # 小米多巡: 普通轮先让华为参加, 本机继续巡房找新轮;
+                # 15秒后复核, 华为守房/离线或剩<=75秒时小米自己接。
+                q["_claim_retry_at"] = time.time() + 15
+                if time.time() - _BIZ_ALERTED.get(("division_defer", room_key(q.get("room", ""))), 0) > 120:
+                    _BIZ_ALERTED[("division_defer", room_key(q.get("room", "")))] = time.time()
+                    alog(q["room"], "分工", "小米多巡华为去抽: 本轮先让华为参加, 小米继续巡房")
+                save_queue(); q = None
             if q:
                 _patrol_interrupt_for_guard()
                 if q is not queue[0]:
@@ -9959,6 +10228,17 @@ def main():
                     continue
                 _PATROL_NEEDS_LIST[0] = False
             _patrol_peer = refresh_patrol_peer()
+            _div_wait = _join_primary_patrol_wait(
+                CFG, queue, _patrol_peer, time.time(),
+                _JOIN_PRIMARY_LAST_PATROL_AT[0])
+            if _div_wait > 0:
+                if time.time() - _BIZ_ALERTED.get("division_patrol_wait", 0) > 300:
+                    _BIZ_ALERTED["division_patrol_wait"] = time.time()
+                    alog("列表页", "分工", "小米多巡华为去抽: 华为等队列返房参加/巡房节流, 小米连续巡房")
+                _division_wait(_div_wait)
+                continue
+            if CFG.get("patrol_role") == "join_primary":
+                _JOIN_PRIMARY_LAST_PATROL_AT[0] = time.time()
             _pblocked, _pnxt, _pto = patrol_deadline(
                 queue, time.time(), CFG["return_lead_s"], peer=_patrol_peer)
             if _pblocked:

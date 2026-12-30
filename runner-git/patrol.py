@@ -26,6 +26,8 @@ EMPTY_NOBODY_LIVE = "nobody_live"
 EMPTY_GUARD_INTERRUPT = "guard_interrupt"
 EMPTY_ROUND_COMPLETE = "round_complete"
 EMPTY_TEMPORARILY_UNABLE = "temporarily_unable"  # 本次暂时无法继续, 非整遍完成
+EMPTY_ROUND_DONE_MISSED_FINAL = "round_done_missed_final"  # 整遍收尾: 漏点重试用尽暂缓本遍(不冒充已看)
+MISSED_MAX_ATTEMPTS = 3  # 首次点不到 + 重试2次; 第3次仍点不到暂缓本遍
 
 
 def patrol_mode(enabled: bool) -> str:
@@ -156,14 +158,25 @@ class PatrolChecklist:
         e = self._entry(room)
         e.attempts = int(getattr(e, "attempts", 0) or 0) + 1
         e.state, e.reason, e.updated_at = MISSED, reason, now
-        if e.attempts > 2:
-            e.reason = reason + "|missed_final"
+        if e.attempts >= MISSED_MAX_ATTEMPTS:
+            # 首次+重试2次仍点不到: 暂缓本遍, 不再排重试时间;
+            # next_room不得把它复活, 整遍靠其余房走完后收尾换新清单。
+            if "missed_final" not in e.reason:
+                e.reason = reason + "|missed_final"
             e.next_retry_at = 0.0
             e.cooldown_until = 0.0
             return e
         e.next_retry_at = now + float(retry_after_s)
         e.cooldown_until = e.next_retry_at
         return e
+
+    @staticmethod
+    def is_missed_final(entry) -> bool:
+        """漏点重试用尽(暂缓本遍)。旧状态文件只有reason后缀也认。"""
+        return bool(entry is not None and entry.state == MISSED
+                    and (int(getattr(entry, "attempts", 0) or 0)
+                         >= MISSED_MAX_ATTEMPTS
+                         or "missed_final" in (entry.reason or "")))
 
     def set_cooldown(self, room, until):
         self._entry(room).cooldown_until = until
@@ -246,6 +259,12 @@ class PatrolChecklist:
         ready, cooling = [], []
         for idx, e in enumerate(self.entries):
             if e.state == MISSED:
+                if self.is_missed_final(e):
+                    # 重试用尽暂缓本遍: 不进ready也不进cooling,
+                    # 既不复活重试, 也不拖住整遍等它。
+                    e.next_retry_at = 0.0
+                    e.cooldown_until = 0.0
+                    continue
                 # 漏点到下次处理时间回待看重试; 未到记暂时无法继续
                 if e.next_retry_at and now >= e.next_retry_at:
                     e.state, e.reason = PENDING, ""
@@ -284,6 +303,12 @@ class PatrolChecklist:
             return {"action": "round_done", "room": None,
                     "empty_reason": EMPTY_ROUND_COMPLETE,
                     "counts": self.counts()}
+        if self.counts()["round_done"]:
+            # 待看0且无可重试漏点(只剩已看/暂缓/漏点用尽):
+            # 整遍收尾换新清单; complete仍False, 漏点不冒充已看。
+            return {"action": "round_done", "room": None,
+                    "empty_reason": EMPTY_ROUND_DONE_MISSED_FINAL,
+                    "counts": self.counts()}
         return {"action": "temporarily_unable", "room": None,
                 "wait_until": now + 120.0, "legit_wait": True,
                 "empty_reason": self.empty_scan_reason(now),
@@ -299,6 +324,8 @@ class PatrolChecklist:
             return EMPTY_NOT_READ_CLEAR
         if all(e.state == SEEN for e in self.entries):
             return EMPTY_ROUND_COMPLETE
+        if self.counts()["round_done"]:
+            return EMPTY_ROUND_DONE_MISSED_FINAL
         if any(e.state == MISSED for e in self.entries):
             return EMPTY_TEMPORARILY_UNABLE
         if any(e.state == DEFERRED and e.reason == "not_read_clear"
@@ -318,10 +345,12 @@ class PatrolChecklist:
         # 继续, complete必须False(应看1已看0漏点1不得报完成)。
         c["all_seen"] = c["should"] > 0 and c["seen"] == c["should"]
         c["complete"] = c["all_seen"]
-        _retryable = [e for e in self.entries if e.state == MISSED and "missed_final" not in (e.reason or "")]
+        _retryable = [e for e in self.entries if e.state == MISSED
+                      and not self.is_missed_final(e)]
         c["missed_final"] = c["missed"] - len(_retryable)
         c["round_done"] = (c["should"] == 0) or (c["pending"] == 0 and not _retryable)
-        c["temporarily_unable"] = not c["complete"]
+        # 整遍已收尾(哪怕有漏点用尽)就不是暂时无法继续
+        c["temporarily_unable"] = not c["round_done"]
         c["missed_reasons"] = {e.room: {"reason": e.reason,
                                         "next_retry_at": e.next_retry_at}
                                for e in self.entries if e.state == MISSED}
@@ -351,6 +380,24 @@ class PatrolChecklist:
     @classmethod
     def from_json(cls, s):
         return cls.from_dict(json.loads(s))
+
+
+def no_entry_output_alarm(now, last_output_at, guarding=False,
+                          legit_wait=False, threshold_s=600.0):
+    """探活按产出报警: 合法等待只免强停, 不免报警。
+
+    last_output_at=最近一次真进房读清/参加的墙钟时间。守房中不报
+    (守房本身是产出); 其余情况哪怕标了合法等待, 满threshold秒
+    零进房产出就报警, 防巡房停摆被合法等待掩盖。只报警不强停,
+    强停仍走无响应弹窗判定。"""
+    if guarding or not last_output_at:
+        return {"alarm": False, "reason": "guarding_or_no_anchor",
+                "no_output_s": 0.0}
+    gap = float(now) - float(last_output_at)
+    return {"alarm": gap >= float(threshold_s),
+            "reason": "no_entry_output" if gap >= float(threshold_s)
+                      else "within_threshold",
+            "no_output_s": gap, "legit_wait": bool(legit_wait)}
 
 
 # ------------------------------------------------- 6.2 自然小时非iPhone停新巡
