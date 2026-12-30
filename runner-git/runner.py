@@ -3633,7 +3633,7 @@ ROOM_ALIAS = {"澳门cocc": "澳门coco", "王都来": "王都归来",
 # 标题后缀截断变体: 前缀命中即归到同一房(遥发服装降温来.../怡丽丝尔面霜居..等)
 ROOM_PREFIX_ALIAS = (("高眭眭", "高芋芋"), ("遥发服装", "遥发服装"), ("怡丽丝尔", "怡丽丝尔"),
                      ("佰澳朗德", "佰澳朗德儿童"), ("百澳朗德", "佰澳朗德儿童"),
-                     ("植然方适", "植然方适"), ("宜婴红山茶花", "孙铱"), ("孙铱", "孙铱"), ("国岳", "国岳"), ("刘媛媛", "刘媛媛"), ("琦儿", "琦儿"), ("孙坚", "孙坚"), ("巴图", "巴图"), ("贾乃亮", "贾乃亮"), ("潮爸老刘", "潮爸老刘"), ("彩虹夫妇", "彩虹夫妇"))
+                     ("植然方适", "植然方适"), ("宜婴红山茶花", "孙铱"), ("孙铱", "孙铱"), ("国岳", "国岳"), ("刘媛媛", "刘媛媛"), ("琦儿", "琦儿"), ("孙坚", "孙坚"), ("巴图", "巴图"), ("贾乃亮", "贾乃亮"), ("潮爸老刘", "潮爸老刘"), ("彩虹夫妇", "彩虹夫妇"), ("秦磊", "秦磊"))
 def room_key(name):
     # OCR房名变体归一做冷却/去重键: 同房不同读法必须同键, 否则别名绕冷却重复进房。
     # 2026-12-15实测拆键: 1215潮爸老刘/潮爸老刘、遥发服装降温来2万/4万/遥发服装、
@@ -5856,13 +5856,16 @@ def wait_icon(room, wait=30, selected_return=False):
             d = ocr_safe() if _full else ocr_region_safe((0, 170, 360, 260))
         _poll_ms.append(int((time.time() - _pt) * 1000))
         if d is None or (_full and not d.get("lines")):
-            last_d = None
+            # 末帧超时/空帧不丢已读到的完整帧: 完整观察结论靠stable_reads/
+            # last_kind, 清掉last_d会让调用方把完整观察无图标误记
+            # ui_unresolved进真读不清计数(2026-12-30 09:20-09:25秦磊等
+            # 完整观察无图标满3次误强停抖音52秒)。从没读到帧时last_d仍None。
             empty_streak += 1
             if d is None:
                 alog(room, "等图标", "读屏超时，不盲点，等待重试", t0)
             wake_tries, lock_stop = maybe_wake_in_wait(room, empty_streak, wake_tries)
             if lock_stop:
-                return None, last_d, {"icon_first_seen_s": None, "complete": False, "ui_unresolved": True}
+                return None, None, {"icon_first_seen_s": None, "complete": False, "ui_unresolved": True}
             if wake_tries and empty_streak >= 2:
                 empty_streak = 0
             _patrol_sleep(3 if d is None else 0.5); continue
@@ -8826,11 +8829,14 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
         # 列表页面能读清、只是房名对不上/没进房, 不是读不到:
         # 单独结果清零连续计数, 返房重试逻辑与ui_unresolved相同。
         return "ui_unresolved_list"
-    if not hit and d is None:
+    if not hit and d is None and not wm.get("complete"):
         # 等图标全程读屏失败(502/超时)没有帧,不是身份不明
         # (2026-12-30 01:18新版首巡同型room_blocked漏点)。
+        # 完整观察无图标(wm.complete)不走这里: 末帧超时/空帧丢帧也不能
+        # 把无图标误记ui_unresolved, 落到下面记nobag冷却不清真读不清计数
+        # (2026-12-30 09:25完整观察无图标满3次误强停抖音)。
         return "ui_unresolved"
-    if not hit and not same_host(room, d):
+    if not hit and d is not None and not same_host(room, d):
         return "room_blocked"
     if not hit and wm.get("reason") == "patrol_deadline":
         exit_room(room); return "patrol_deadline"  # 不计无图标不冷却, 立刻返队列轮
