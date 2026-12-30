@@ -4110,8 +4110,43 @@ def refresh_patrol_peer(now=None, force=False):
     return COORD_PEER[0]
 
 
-def _peer_alive_now(peer, now):
-    return bool(peer) and now - float(peer.get("ts", 0) or 0) <= 180
+_PEER_STOPPED_DOING = ("停抽", "待命", "离线", "显示配置", "通道",
+                       "整理阶段", "中间时段", "刷视频")
+
+def _peer_alive_now(peer, now, max_age_s=90):
+    """分工用对端存活: 状态停更超90秒或明确停抽/待命/离线就不算活着。
+    通用协同离线仍是coord.peer_alive的180秒, 这里只管分工干等/让轮,
+    收紧不影响认领/接管口径。2026-12-30实测: 小米09:08启动先发布
+    巡房清单刷新ts, 随即两条标准不满足退出, 停抽发布被10秒节流吞掉,
+    华为09:09按180秒判小米活着在巡干等123秒, 清单3间没人看。"""
+    if not peer:
+        return False
+    if any(s in str(peer.get("doing") or "") for s in _PEER_STOPPED_DOING):
+        return False
+    return now - float(peer.get("ts", 0) or 0) <= max_age_s
+
+def _peer_patrolling(peer, now):
+    """对方真在巡房的证据: 状态新鲜(<=90秒)且近240秒内有真巡房动作
+    (查房认领/看清/暂缓)。只有刚刷新的ts不算: 启动发布后立刻退出的
+    离线台没有新巡房动作, 华为必须全巡不干等。小米真巡时每间房都
+    认领/看清发布, 240秒足够覆盖一间房+合法等待; 证据过期华为先巡,
+    查房去重120秒防双看同一间, 分工在小米下一次认领后自动恢复。"""
+    if not _peer_alive_now(peer, now):
+        return False
+    last = 0.0
+    for ts in (peer.get("recent_checks") or {}).values():
+        try:
+            last = max(last, float(ts or 0))
+        except (TypeError, ValueError):
+            pass
+    for rec in (peer.get("patrol_checks") or {}).values():
+        if isinstance(rec, dict):
+            for k in ("claimed_at", "seen_clear_at", "deferred_at"):
+                try:
+                    last = max(last, float(rec.get(k) or 0))
+                except (TypeError, ValueError):
+                    pass
+    return bool(last) and now - last <= 240
 
 def _peer_guarding(peer, now):
     guard = (peer or {}).get("guard") or {}
@@ -4131,12 +4166,13 @@ def _division_defer_join(cfg, q, peer, now):
     return float(q.get("draw", 0) or 0) - now > 75
 
 def _join_primary_patrol_wait(cfg, queue_items, peer, now, last_patrol_at):
-    """华为参加优先: 小米在巡(活着且未守房)时, 队列已有20分钟内
-    合格轮就不新开巡房、等返房参加; 无队列时巡房节流45秒一间,
-    小米连续巡。小米守房/离线时华为恢复全巡不节流。"""
+    """华为参加优先: 小米真在巡(有近240秒巡房证据且未守房)时, 队列
+    已有20分钟内合格轮就不新开巡房、等返房参加; 无队列时巡房节流
+    45秒一间, 小米连续巡。小米守房/离线/没在巡/状态停更超90秒时
+    华为恢复全巡不节流不干等。"""
     if cfg.get("patrol_role") != "join_primary":
         return 0.0
-    if not _peer_alive_now(peer, now) or _peer_guarding(peer, now):
+    if not _peer_patrolling(peer, now) or _peer_guarding(peer, now):
         return 0.0
     for q in (queue_items or []):
         draw = float(q.get("draw", 0) or 0)
@@ -9857,6 +9893,9 @@ def main():
     if not _gok:
         alog("通道","停抽",f"两条标准不满足不启动: {_greason}")
         restore_original(f"两条标准不满足: {_greason}")
+        # 强制发布停抽标记: 启动日志刚刷新过共享ts, 普通发布会被10秒
+        # 节流吞掉, 对方会误判本机活着在巡(2026-12-30 09:09华为干等)。
+        coord_publish("停抽离线", force=True)
         _cleanup_locks(lock)
         return
     if organize_gate(pj=load_possibly_joined()) == "organize_wait" or gap_gate(pj=load_possibly_joined()) == "gap_wait":
@@ -9876,6 +9915,7 @@ def main():
             return
     if CFG.get("mode") == "live" and not h.get("ok"):
         alog("通道", "跳过", f"手机/识图health不通, 不启动live health={h}; 两条标准仍满足暂留抽奖配置等通道恢复, 条件失效由watchdog恢复原版")
+        coord_publish("停抽离线", force=True)
         _cleanup_locks(lock)
         return
     qualification_table()
