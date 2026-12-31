@@ -1158,7 +1158,7 @@ def _patrol_defer_blockers(cl, rooms, now):
 
 # 只有看清才计已看: joined/queued/nobag/skip/already/readonly
 # 证明面板读清; fail/retry_queue没看清不计已看。
-_PATROL_SEEN_RESULTS = {"joined", "joined_unknown", "queued", "nobag",
+_PATROL_SEEN_RESULTS = {"joined", "joined_unknown", "queued", "nobag", "host_ended",
                         "skip", "already", "readonly"}
 _PATROL_DEFERRED_RESULTS = {"skip_claimed": 60, "patrol_deadline": 30, "read_gap_unknown": 120,
                             "gap_pause": 300, "low_gate_deferred": 120,
@@ -6134,7 +6134,13 @@ def wait_icon(room, wait=30, selected_return=False, urgent_wait=False):
                 _d2 = _fh(room, d, "wait_icon")
                 if _d2 is not None:
                     d = _d2; last_d = d
-            last_kind = "list_page" if is_live_list(d) else ("loading" if any(k in " ".join(texts(d)) for k in ("加载中", "正在加载", "网络异常", "点击重试")) else ("in_room" if page_stable(d) else "unknown"))
+            _alltxt = " ".join(texts(d))
+            if "直播已结束" in _alltxt and any(k in _alltxt for k in ("开播通知", "提前预约", "预约", "已结束")):
+                alog(room, "等图标", "主播已结束直播(host_ended),不记无图标冷却", t0,
+                     icon_complete=False, icon_reason="host_ended")
+                return None, d, {"icon_first_seen_s": None, "complete": False,
+                                 "ui_unresolved": False, "reason": "host_ended"}
+            last_kind = "list_page" if is_live_list(d) else ("loading" if any(k in _alltxt for k in ("加载中", "正在加载", "网络异常", "点击重试")) else ("in_room" if page_stable(d) else "unknown"))
             if last_kind == "in_room" and not same_host(room, d):
                 if host_state(room, d) == "other":
                     _idec = (globals().get("_LAST_IDENTITY_DECISION")
@@ -6395,6 +6401,7 @@ def open_panel(room, hit, prefer_slot=None):
         if popup_kind(alltxt):
             kind = popup_kind(alltxt)
             COUPON_SLOTS.add(cx); _taps[0] = max(0, _taps[0]-1); _bag_tap_refund(room)
+            _capture_draw_result(room, d)
             alog(room, "点图标", f"{method}({cx},{cy})误开{kind}弹窗，按X关闭不领取，关后换边", t0,
                  tap={"x": cx, "y": cy, "method": method})
             d2 = room_frame(room, close_popup(room, d, context="open_panel"))  # 房内不用返回键, 会退房; 返回关后复读屏
@@ -6417,6 +6424,7 @@ def open_panel(room, hit, prefer_slot=None):
             if popup_kind(" ".join(texts(d))):
                 kind = popup_kind(" ".join(texts(d)))
                 COUPON_SLOTS.add(cx); _taps[0] = max(0, _taps[0]-1); _bag_tap_refund(room)
+                _capture_draw_result(room, d)
                 alog(room, "点图标", f"{method}({cx},{cy})复读误开{kind}弹窗，按X关闭不领取，关后换边", t0,
                      tap={"x": cx, "y": cy, "method": method})
                 d2 = room_frame(room, close_popup(room, d, context="open_panel"))
@@ -6621,6 +6629,29 @@ def diag_shot(room, tag, force=False):
         alog(room, "问题截图", f"{tag} 失败 {e}", t0)
     return None
 
+_LAST_DRAW_RESULT = [None]
+def _capture_draw_result(room, frame):
+    """开奖结果帧保留(2026-12-31 dot第60/61轮): ally22:20/22:41/23:01
+    原始OCR读到未中奖,却在open_panel嵌套关弹窗时丢帧,stay只读旧
+    result_frame记待查。凡正向读到未中奖/中奖弹窗,关弹窗前先存
+    同房结果帧+时刻,stay按开奖窗口取用,不增加等待/截图。"""
+    if frame is None:
+        return None
+    txt = " ".join(texts(frame))
+    if "未中奖" in txt or ("中奖" in txt and "本轮" in txt and "抽中" in txt):
+        _LAST_DRAW_RESULT[0] = {"room": room, "ts": time.time(),
+                                "txt": txt, "frame": frame}
+        return _LAST_DRAW_RESULT[0]
+    return None
+
+def _draw_result_txt(room, draw_epoch):
+    cap = _LAST_DRAW_RESULT[0]
+    if cap and cap.get("room") == room and \
+            draw_epoch - 5 <= cap.get("ts", 0) <= draw_epoch + 25:
+        return cap.get("txt") or ""
+    return ""
+
+
 def _after_draw_read_next(room, draw_epoch, frame=None):
     """开奖后读下一轮进原开奖..开奖+10秒窗口: 关结果弹窗/找图标/
     开面板/读秒数奖品/分类/停巡记录嵌套共用同一截止; 未清按时
@@ -6636,6 +6667,7 @@ def _after_draw_read_next(room, draw_epoch, frame=None):
     if d is None and time.time() < deadline:
         d = ocr_safe()
     info["frame"] = info["result_frame"] = d
+    _capture_draw_result(room, d)
     if d is not None and same_host(room, d):
         _txt = " ".join(texts(d))
         if popup_kind(_txt) == "开奖结果" or "未中奖" in _txt:
@@ -6656,6 +6688,10 @@ def _after_draw_read_next(room, draw_epoch, frame=None):
             draw_epoch, time.time(), read_clear=False)
         return info
     d2 = open_panel(room, hits)
+    _cap = _LAST_DRAW_RESULT[0]
+    if _cap and _cap.get("room") == room:
+        info["result_frame"] = _cap.get("frame") or info["result_frame"]
+        info["result_txt"] = _cap.get("txt") or ""
     if d2 is None or time.time() > deadline:
         info["decision"] = _b5.next_round_decision(
             draw_epoch, time.time(), read_clear=False)
@@ -6775,6 +6811,9 @@ def stay(room, draw_epoch, prize="", confirmed=False, passive=False,
     if "_LAST_STAY_FRAME" in globals():
         _LAST_STAY_FRAME[0] = d
     txt = " ".join(texts(d)) if same_host(room, d) else ""
+    _cap_txt = _draw_result_txt(room, draw_epoch)
+    if _cap_txt and "未中奖" not in txt:
+        txt = _cap_txt + " " + txt
     if batch3_module() is not None and txt:
         # 事后查通知定性: only an explicit payment notification
         # determines the ledger; balance movement never does.
@@ -8795,7 +8834,7 @@ def icon_wait_for(room):
 # queued/fail, 中间两次读清没清零, 加上房名对不上算读不到两次,
 # 凑满3次误关抖音重开。skip_claimed/patrol_deadline/gap_pause
 # 没进房没读屏, 中性不清零也不计数。
-_READ_OK_RESULTS = {"nobag", "joined", "joined_unknown", "skip", "retry_queue",
+_READ_OK_RESULTS = {"nobag", "host_ended", "joined", "joined_unknown", "skip", "retry_queue",
                     "low_gate_deferred", "room_blocked", "queued", "fail",
                     "already", "readonly", "panelfail", "ui_unresolved_list"}
 
@@ -9441,6 +9480,9 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
             if _cnt is not None and _sup is not None and _cnt[0] == 0:
                 _sup[0] = True
         return "wrong_room" if _estate == "wrong" else "ui_unresolved"
+    if not hit and wm.get("reason") == "host_ended":
+        alog(room, "跳过", "主播已结束直播(host_ended),不记无图标冷却不算程序漏轮")
+        exit_room(room); return "host_ended"
     if not hit and wm.get("reason") == "list_page":
         diag_shot(room, "entry-list")
         # 列表没有主播名片，无需退房。仅巡房退避，返房交 return_to 按剩余时间重试。
@@ -9969,6 +10011,9 @@ def return_to(q):
             if r == "low_gate_deferred":
                 q["_claim_retry_at"] = time.time() + 15
                 return "defer_prize"
+            if r == "host_ended":
+                alog(room, "返房", f"主播已结束直播(host_ended) prize={q.get('prize')} draw={iso(q['draw'])},不记错过不算程序漏轮")
+                return
             if r == "room_blocked":
                 alog(room, "返房", "身份不明，停止旧房操作，按返房余量决定重试或记错过")
                 if remaining > 120 and not q.get("_return_retries"): return "retain"
@@ -10047,7 +10092,7 @@ def return_to(q):
         diag_shot(room, "queue-entry-unreadable", force=True)
         alog(room, "返房", f"队列轮进房读不清重试到开奖前{max(0, int(q['draw'] - time.time()))}秒仍没读清, 不盲点, 截图留证记错过/状态不明")
     else:
-        alog(room, "返房", "图标未出现且不满足重进条件，记错过去下一间")
+        alog(room, "返房", f"图标未出现且不满足重进条件，记错过去下一间 prize={q.get('prize')} draw={iso(q['draw'])} category={'unknown_prize' if not q.get('prize') or '未知' in str(q.get('prize')) else 'target_missed'}")
     stats["missed"].append(room)
 
 PAY_KEYS = ["立即支付", "放弃支付", "继续支付", "实付", "收银台", "确认付款", "立即抢购"]
