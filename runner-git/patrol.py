@@ -416,7 +416,7 @@ EXPLICIT_NON_TARGET_PRODUCTS = (
     "保护套", "儿童手表", "扫地机器人", "大疆相机", "相机", "耳机",
     "FreeBuds", "面霜", "香水", "手环", "充电器", "数据线", "钢化膜", "表带",
     "支架", "空调", "冰箱", "洗衣机", "电视机", "音箱", "音响", "键盘",
-    "鼠标")
+    "鼠标", "洗护组合", "洗护")
 _ACCESSORY_RE = re.compile(
     r"(?:iPhone|iPad|MacBook|华为|小米|苹果|红米|Redmi|OPPO|vivo|三星|"
     r"Samsung|荣耀|一加|OnePlus|真我|realme)[^，。；]{0,24}?"
@@ -441,7 +441,7 @@ def prize_category(text, room=None):
     # 会员红包标记不整房放行。
     for prod in EXPLICIT_NON_TARGET_PRODUCTS:
         if prod.lower() in t.lower():
-            if prod in ("FreeBuds", "面霜", "香水") and re.search(
+            if prod in ("FreeBuds", "面霜", "香水", "洗护组合", "洗护") and re.search(
                     r"iPhone|苹果\s*(?:1[678]|Duo|Air|手机)", t, re.I):
                 continue  # 混奖保留目标名称, 不误停iPhone轮
             return "other_product"

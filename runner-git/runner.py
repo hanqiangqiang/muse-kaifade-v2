@@ -3029,13 +3029,13 @@ EXPLICIT_NON_TARGET_PRODUCTS = (
     "电动自行车", "电瓶车", "电动车", "自行车", "摩托车", "Osmo", "大疆", "拍立得", "一次成像", "洗衣凝珠", "洗衣液",
     "凝珠", "手机壳", "保护壳", "保护套", "儿童手表", "扫地机器人", "大疆相机",
     "相机", "耳机", "FreeBuds", "面霜", "香水", "手环", "充电器", "数据线", "钢化膜", "表带", "支架",
-    "空调", "冰箱", "洗衣机", "电视机", "音箱", "音响", "键盘", "鼠标")
+    "空调", "冰箱", "洗衣机", "电视机", "音箱", "音响", "键盘", "鼠标", "洗护组合", "洗护")
 def explicit_non_target_product(seg):
     """奖品段明确读到不抽的产品名才返回该产品, 否则None(纯函数可单测)。"""
     t = normalize_prize_text(seg or "") if "normalize_prize_text" in globals() else (seg or "")
     for p in EXPLICIT_NON_TARGET_PRODUCTS:
         if p.lower() in t.lower():
-            if p in ("FreeBuds", "面霜", "香水"):
+            if p in ("FreeBuds", "面霜", "香水", "洗护组合", "洗护"):
                 if is_target_prize(t):
                     continue  # 混奖保留原目标名称，避免清洗后丢失手机门禁依据。
                 # seg 可能还带任务、评论或赠品，新增词只认主奖正文。
@@ -5876,6 +5876,31 @@ def room_frame(room, d):
             d = d2
     raise RoomLost("无法确认原主播，停止本次房内操作")
 
+
+def room_frame_verify(room, d):
+    """核验阶段帧(2026-12-31 20:39憨憨金: 已参加iPhone17, 核验重开
+    名牌被大标题压住读不清被身份保护拦, 确认层没过记待查)。
+    已参加轮次核验优先: 帧已正向证实目标面板/直播界面/弹窗且无
+    仿冒名牌、无面板专属名不一致时, 名片读不清/名字变体不拦;
+    列表/锁屏/登录/仿冒/专属名不一致仍抛RoomLost拦。"""
+    try:
+        return room_frame(room, d)
+    except RoomLost:
+        if not d or is_live_list(d) or is_lock_screen(d) or is_login_page(d):
+            raise
+        _np = _host_nameplate(d) or ""
+        if re.search(r"同款|旗舰|店$", _np) and room not in _np:
+            raise
+        _mm = globals().get("_panel_owner_mismatch")
+        if _mm is not None and _mm(room, panel(d)[0]):
+            raise
+        _view = verification_view(d, room)
+        if _view in ("target_panel", "room_visible", "other_popup"):
+            alog(room, "身份保护",
+                 f"核验阶段名片读不清/变体不拦(view={_view}), 已参加核验优先继续")
+            return d
+        raise
+
 def comment_composer_ok(room, d):
     """点去发表评论后评论框/键盘遮住顶部名片(2026-12-20 23:14陈泽原始帧:
     名片消失, 预设评论+发送钮在屏), same_host必误拦、评论发不出连丢四轮
@@ -6965,7 +6990,7 @@ def reopen_panel_verify(room, d):
     读屏确认, 返回None交状态不明守房。中间帧OCR不明时只复读、不追加点击；
     最终仍必须正向证实目标面板且倒计时同轮。join_confirmed保留现行确认门。"""
     t0 = time.time()
-    room_frame(room, d)
+    room_frame_verify(room, d)
     slot = LAST_PANEL_SLOT
     expected = find_cd(d)
     if expected is None:
@@ -6992,7 +7017,7 @@ def reopen_panel_verify(room, d):
         # 核验入口被优惠券/转盘等弹窗挡住(我是晴天2026-12-30): 先关
         # 弹窗再复读证实, 不直接放弃核验记状态不明。
         _kind0 = popup_kind(" ".join(texts(d)))
-        d = room_frame(room, close_popup(room, d, context="verify"))
+        d = room_frame_verify(room, close_popup(room, d, context="verify"))
         _entry = verification_view(d, room)
         alog(room, "确认", f"核验入口{_kind0}弹窗已处理, view={_entry}", t0)
     if not slot or _entry not in ("target_panel", "room_visible"):
@@ -7014,14 +7039,14 @@ def reopen_panel_verify(room, d):
                     _d = ocr_safe()
                     if _d is None:
                         break  # budget exhausted/502: unknown, no tap
-                    current = room_frame(room, _d)
+                    current = room_frame_verify(room, _d)
                     view = verification_view(current, room)
             return current, view
         for delay in delays:
             if view not in ("unknown", "unreadable"):
                 break
             time.sleep(delay)
-            current = room_frame(room, ocr_safe())
+            current = room_frame_verify(room, ocr_safe())
             view = verification_view(current, room)
         return current, view
 
@@ -7034,7 +7059,7 @@ def reopen_panel_verify(room, d):
         x = max(xs, key=lambda l: l["y"]) if xs else None
         tap(x["x"], x["y"]) if x else tap(*slot)
         time.sleep(1.2 if _close_try == 0 else 2)
-        d2 = room_frame(room, ocr_safe())
+        d2 = room_frame_verify(room, ocr_safe())
         d2, view = _read_until_classified(d2)
         if view == "target_panel":
             d = d2
@@ -7043,7 +7068,7 @@ def reopen_panel_verify(room, d):
     if view == "other_popup" and popup_kind(" ".join(texts(d2))):
         # 关面板后优惠券弹窗拦截(Astra保留): 关券后仍须正向证实回直播界面
         _kind = popup_kind(" ".join(texts(d2)))
-        d2 = room_frame(room, close_popup(room, d2, context="verify"))
+        d2 = room_frame_verify(room, close_popup(room, d2, context="verify"))
         d2, view = _read_until_classified(d2)
         alog(room, "确认", f"再点开核验: 关面板后{_kind}弹窗已处理, view={view}", t0)
     if view != "room_visible":
@@ -7087,11 +7112,11 @@ def reopen_panel_verify(room, d):
         # 23:19:06面板其实已开任务已完成。等页面反应: 先等2.2秒再读,
         # 仍是直播界面再等2秒复读一次, 还没开才算被吞进下一次。
         time.sleep(2.2)
-        opened = room_frame(room, ocr_safe())
+        opened = room_frame_verify(room, ocr_safe())
         view = verification_view(opened, room)
         if view == "room_visible":
             time.sleep(2.0)
-            opened = room_frame(room, ocr_safe())
+            opened = room_frame_verify(room, ocr_safe())
             view = verification_view(opened, room)
         # unknown/unreadable只复读, 不能因瞬时OCR漏读立刻判失败/换槽点按。
         if view in ("unknown", "unreadable"):
@@ -7100,7 +7125,7 @@ def reopen_panel_verify(room, d):
             # 重开点到弹窗/券页: 关掉后回直播界面再重试原槽位,
             # 不把弹窗当核验失败直接放弃。
             _kind1 = popup_kind(" ".join(texts(opened)))
-            opened = room_frame(room, close_popup(room, opened, context="verify"))
+            opened = room_frame_verify(room, close_popup(room, opened, context="verify"))
             opened, view = _read_until_classified(opened, delays=(1.5, 2.0))
             alog(room, "确认", f"核验重开遇{_kind1}弹窗已关, view={view}, 继续重试", t0)
             if view == "room_visible":
@@ -7894,7 +7919,7 @@ def _join_panel_inner(room, d, secs, prize):
         if d is None and secs and secs > 40:
             # 核验重开失败先重试一次再冻结(2026-12-18陈泽21:49三槽位未打开直接冻结, 评论未发)
             alog(room, "确认", "核验重开失败, 剩余充足重试一次再点福袋图标核验")
-            time.sleep(3); _d = room_frame(room, ocr_safe())
+            time.sleep(3); _d = room_frame_verify(room, ocr_safe())
             if _d is not None and verification_view(_d, room) in ("target_panel", "room_visible"):
                 d = reopen_panel_verify(room, _d)
         if d is None:
@@ -7904,7 +7929,7 @@ def _join_panel_inner(room, d, secs, prize):
             stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
                                      "join_remaining": None, "result": res, "confirmed": False})
             return False
-        room_frame(room, d)
+        room_frame_verify(room, d)
         txt2, _ = panel(d)
         secs2 = find_cd(d)
         secs, cd_bad = anchored_secs(secs2, clicked_draw, time.time())
@@ -9261,6 +9286,25 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
         _clear(room, expected)
     d = open_panel(room, hit)
     if d is None:
+        # 面板打不开但图标倒计时已读到(2026-12-31 20:42憨憨金14:05):
+        # 记队列提醒返房再判奖品, 奖品标未知待核不编; 已有同房近开奖
+        # 队列不重复记。返房面板读清后按页面奖品判定参加/跳过。
+        _pf_secs = []
+        for _h in (hit if isinstance(hit, list) else [hit]):
+            _m = re.fullmatch(r"(\d{1,2})[:：](\d{2})", str((_h or {}).get("text", "")).strip())
+            if _m:
+                _pf_secs.append(int(_m.group(1)) * 60 + int(_m.group(2)))
+        if _pf_secs and max(_pf_secs) > 60:
+            _pf_draw = time.time() + max(_pf_secs)
+            if not any(canon_room(q.get("room", "")) == canon_room(room)
+                       and abs(float(q.get("draw") or 0) - _pf_draw) < 120
+                       for q in queue):
+                queue.append(_queue_entry(room, "未知待核", _pf_draw,
+                                          page_kind="panel_fail_unknown"))
+                queue.sort(key=lambda x: x["draw"]); save_queue()
+                alog(room, "点图标",
+                     f"面板打不开但图标倒计时{max(_pf_secs)}秒已读到, "
+                     f"记队列{iso(_pf_draw)}开奖奖品未知待核, 返房再判不编奖品")
         diag_shot(room, "panel-fail")
         panelfail_streak[0] += 1
         alog(room, "点图标", f"福袋页面连续打开失败{panelfail_streak[0]}次")
