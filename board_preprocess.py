@@ -20,6 +20,10 @@
 """
 import datetime, glob, hashlib, json, os, re, sys, time
 try:
+    import unified as _unified
+except Exception:
+    _unified=None
+try:
     from board_guard import validate_board
 except Exception:
     validate_board = None
@@ -165,12 +169,24 @@ def parse_shot(o, key, root):
             "path": path}
 
 
+_SHOT_ROOM_ALIASES = {"刘媛媛媛之有物": "刘媛媛", "刘媛媛媛": "刘媛媛",
+                      "陈伯全能王": "陈伯", "陈三废": "陈三废姐弟"}
+def _shot_room_key(room):
+    # 与 brushboard.canonical_room 同口径, 防房名变体漏绑成功截图
+    # (2026-12-30: 国岳30号草. vs 国岳30号草 精确相等漏绑)。
+    t = re.sub(r"^\d{1,2}月\d{1,2}日?", "", str(room or "").strip())
+    t = re.sub(r"\d{1,2}月\d{1,2}.*$", "", t)
+    t = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", t)
+    t = re.sub(r"\d{1,2}号$", "", t)
+    return _SHOT_ROOM_ALIASES.get(t, t)
+
 def match_shot(shots, room, draw_dt, used):
     if not room or not draw_dt:
         return None
+    room_key = _shot_room_key(room)
     best = None
     for s in shots:
-        if s["room"] != room or s["id"] in used:
+        if _shot_room_key(s["room"]) != room_key or s["id"] in used:
             continue
         delta = (draw_dt - s["ts_dt"]).total_seconds()
         if -SHOT_AFTER <= delta <= SHOT_BEFORE:
@@ -207,7 +223,7 @@ def attach_unconfirmed(rounds, ushshots, used):
         draw_dt = parse_iso(r.get("draw_at"))
         s = None
         if draw_dt:
-            cands = [x for x in ushshots if x["room"] == r.get("room")
+            cands = [x for x in ushshots if _shot_room_key(x["room"]) == _shot_room_key(r.get("room"))
                      and x["id"] not in used
                      and -120 <= (draw_dt - x["ts_dt"]).total_seconds() <= 300]
             if cands:
@@ -356,9 +372,24 @@ def _score_b7(merged):
         if not r.get("excluded"):
             p = r.get("prize_display") or "未知"
             score["by_prize"][p] = score["by_prize"].get(p, 0) + 1
-        if not r.get("excluded") and r.get("joined"):
-            if not (r.get("program_confirmed") or r.get("confirmed")):
-                score["unknown"] += 1
+        # pending 与今日记录同源(2026-12-30): 状态不明守房轮(守了房但
+        # 程序没确认参加、人工也没定性)计入 unknown+pending, 不因
+        # joined=False 漏数; 这种轮即使弹窗读到未中也不算 lost
+        # (参加没确认, 不能标未中)。人工定性 lost/won 已定性不算
+        # pending(lost 另列 manual_lost), exclude 不算。参加已确认
+        # 但结果没读到同样 pending。
+        manual = r.get("manual_label")
+        if r.get("excluded") or manual in ("exclude", "excluded"):
+            continue
+        confirmed = bool(r.get("program_confirmed") or r.get("confirmed"))
+        if not confirmed and manual not in ("lost", "won") \
+                and (r.get("joined") or r.get("guard")):
+            score["unknown"] += 1
+            score["pending"] += 1
+        elif manual in ("lost", "won"):
+            # 人工定性已决: 计 lost/won(另列 manual_lost), 不算 pending
+            score["lost" if manual == "lost" else "won"] += 1
+        elif r.get("joined"):
             if _is_won(res):
                 pass
             elif "未中" in res or "没中" in res:
@@ -799,6 +830,9 @@ def history_calendar(today, devices, suggestions):
     cache_dirty = False
     days = {}
     coverage = {}
+    _today_dt = datetime.datetime.strptime(today, "%Y%m%d")
+    recent_ymd = {(_today_dt - datetime.timedelta(days=d)).strftime("%Y%m%d")
+                  for d in (1, 2, 3)}
     for key, label, root in DEVICES:
         if key == "iphone":
             continue
@@ -814,6 +848,7 @@ def history_calendar(today, devices, suggestions):
                 continue  # 未来日期文件不算数, 页面必须空着
             coverage[key].append(date)
             extra = None
+            recent_rounds = None
             if ymd == today:
                 merged = (devices.get(key) or {}).get("merged_rounds") or []
                 if mod is not None:
@@ -842,6 +877,8 @@ def history_calendar(today, devices, suggestions):
                     continue
                 ck = "%s|%s" % (key, ymd)
                 hit = cache.get(ck)
+                if ymd in recent_ymd:
+                    hit = None  # 近3天逐轮带定性现算, 不吃汇总缓存
                 if isinstance(hit, dict) and hit.get("sig") == sig:
                     confirmed = int(hit.get("confirmed") or 0)
                     prizes = dict(hit.get("prizes") or {})
@@ -853,12 +890,32 @@ def history_calendar(today, devices, suggestions):
                     (rounds, _missed, _shots, _ushots, guard_rounds,
                      *confirmed_rounds) = parsed
                     confirmed_rounds = confirmed_rounds[0] if confirmed_rounds else []
+                    if ymd in recent_ymd:
+                        attach(rounds, _shots, set(), b7=mod is not None)
+                        attach(guard_rounds, _shots, set(), b7=mod is not None)
                     merged, _score = merge_and_score(
                         rounds, [], suggestions, guard_rounds,
                         device=key, confirmed_rounds=confirmed_rounds)
                     if mod is not None:
                         merged, _s2 = apply_overrides(key, merged, suggestions)
                         confirmed, prizes, extra = _day_summary_b7(mod, merged)
+                        if ymd in recent_ymd:
+                            recent_rounds = [{
+                                "device": key,
+                                "room": r.get("room_display") or r.get("room"),
+                                "rawRoom": r.get("room"),
+                                "prize": r.get("prize_display") or r.get("prize"),
+                                "drawAt": r.get("draw_at"),
+                                "confirmed": bool(r.get("confirmed")),
+                                "joined": bool(r.get("joined")),
+                                "guard": bool(r.get("guard")),
+                                "excluded": bool(r.get("excluded")),
+                                "manualLabel": r.get("manual_label"),
+                                "resultText": r.get("manual_result")
+                                    or r.get("result") or "",
+                                "shot": r.get("shot") if r.get("confirmed")
+                                    and not r.get("excluded") else None,
+                            } for r in merged]
                     else:
                         confirmed, prizes = _confirmed_summary(merged)
                     cache[ck] = {"sig": sig, "confirmed": confirmed,
@@ -875,6 +932,8 @@ def history_calendar(today, devices, suggestions):
                 for k2, v2 in extra.items():
                     det[k2] = det.get(k2, 0) + v2
                 day.setdefault("by_device_detail", {})[key] = extra
+            if recent_rounds is not None:
+                day.setdefault("rounds", []).extend(recent_rounds)
     if cache_dirty:
         try:
             tmp = HISTORY_CACHE + ".tmp"
@@ -917,23 +976,39 @@ def apply_overrides(key, merged, suggestions):
     mod = _brushboard()
     if mod is not None:
         data = _overrides_union(mod)
-        out = []
-        for r in merged or []:
-            r = dict(r)
-            for o in data:
-                if o.get("device") != key:
-                    continue
-                if str(o.get("draw_minute") or "") != str(r.get("draw_at") or "")[:16]:
-                    continue
+        # 通知卡面分钟与真实开奖分钟可差1分钟(卡21:42/开奖21:43:04):
+        # 每条定性只贴离它最近、120秒内、房名对得上的一轮, 不贴满窗口。
+        best = {}
+        for oi, o in enumerate(data):
+            if o.get("device") != key:
+                continue
+            odt = parse_iso(str(o.get("draw_minute") or "") + ":00+08:00")
+            if odt is None:
+                continue
+            cand = None
+            for ri, r in enumerate(merged or []):
                 if str(o.get("room_contains") or "") not in str(r.get("room") or ""):
                     continue
+                rdt = parse_iso(r.get("draw_at"))
+                if rdt is None:
+                    continue
+                delta = abs((rdt - odt).total_seconds())
+                if delta <= 120 and (cand is None or delta < cand[0]):
+                    cand = (delta, ri)
+            if cand is not None:
+                best.setdefault(cand[1], []).append((cand[0], oi))
+        out = []
+        for ri, r in enumerate(merged or []):
+            r = dict(r)
+            hits = sorted(best.get(ri) or [])
+            if hits:
+                o = data[hits[0][1]]
                 r["manual_label"] = o.get("action")
                 if o.get("action") == "exclude":
                     r["excluded"] = True
                     r["shot"] = None
                 elif o.get("action") == "lost":
                     r["manual_result"] = "未中奖（通知确认）"
-                break
             out.append(r)
         return out, _score_b7(out)
     data = load_json(OVERRIDES)
@@ -1101,6 +1176,8 @@ def _write_board_process_status(name):
     except Exception:
         pass
 
+def _board_missing_check(statuses,last_valid=None):
+    return _unified.board_missing(statuses,datetime.datetime.now(TZ),last_valid) if _unified else None
 def main():
     _write_board_process_status("board-preprocess")
     once = "--once" in sys.argv

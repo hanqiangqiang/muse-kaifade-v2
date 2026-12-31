@@ -44,15 +44,45 @@ def _recompute(merged, batch7=False):
     # batch7: 参加不含人工排除轮, 确认只认程序确认, 未知奖品单列计入
     score = {"joined": 0, "confirmed": 0, "unknown": 0,
              "won": 0, "lost": 0, "pending": 0, "by_prize": {}}
+    # pending 同源口径(2026-12-30, 与 board_preprocess._score_b7 一致):
+    # 状态不明守房轮(守房但没确认参加、人工未定性)计 unknown+pending,
+    # 不标 lost/won; 人工 lost/won 已定性不算 pending; exclude 不算。
+    score["_pending_base"] = 0
     for r in merged:
-        if batch7 and r.get("excluded"):
+        if batch7 and (r.get("excluded")
+                       or r.get("manual_label") in ("exclude", "excluded")):
             continue
-        if batch7 and not r.get("joined"):
-            p = r.get("prize_display") or r.get("prize") or ""
-            score["by_prize"][p] = score["by_prize"].get(p, 0) + 1
-            continue  # 守房不推定参加
-        score["joined"] += 1
+        p = r.get("prize_display") or r.get("prize") or ""
+        score["by_prize"][p] = score["by_prize"].get(p, 0) + 1
         res = str(r.get("result") or "")
+        if batch7:
+            if r.get("joined"):
+                score["joined"] += 1
+                score["_pending_base"] += 1
+            if r.get("confirmed") is True:
+                score["confirmed"] += 1
+            manual = r.get("manual_label")
+            if r.get("confirmed") is not True \
+                    and manual not in ("lost", "won") \
+                    and (r.get("joined") or r.get("guard")):
+                score["unknown"] += 1
+                score["pending"] += 1
+                if not r.get("joined"):
+                    score["_pending_base"] += 1
+            elif manual in ("lost", "won"):
+                score["lost" if manual == "lost" else "won"] += 1
+                if not r.get("joined"):
+                    score["_pending_base"] += 1
+            elif r.get("joined"):
+                if "中奖" in res and "未中" not in res and "没中" not in res and "需核实" not in res:
+                    score["won"] += 1
+                elif "未中" in res or "没中" in res:
+                    score["lost"] += 1
+                else:
+                    score["pending"] += 1
+            continue
+        score["joined"] += 1
+        score["_pending_base"] += 1
         if r.get("confirmed") is True:
             score["confirmed"] += 1
         else:
@@ -63,8 +93,6 @@ def _recompute(merged, batch7=False):
             score["lost"] += 1
         else:
             score["pending"] += 1
-        p = r.get("prize_display") or r.get("prize") or ""
-        score["by_prize"][p] = score["by_prize"].get(p, 0) + 1
     return score
 
 
@@ -113,9 +141,11 @@ def validate_board(data, overrides=None, stale_s=180, batch7=None):
         if not batch7 and sum(bp.values()) != want["joined"]:
             errors.append(
                 f"{key}: by_prize 合计 {sum(bp.values())} != joined {want['joined']}")
+        # pending 含状态不明守房轮(不在 joined 内), 基数用重算的
+        # _pending_base=joined+状态不明守房轮, 不再硬等 joined。
         if score.get("won", 0) + score.get("lost", 0) \
-                + score.get("pending", 0) != score.get("joined", 0):
-            errors.append(f"{key}: won+lost+pending != joined")
+                + score.get("pending", 0) != want.get("_pending_base", want["joined"]):
+            errors.append(f"{key}: won+lost+pending != joined+状态不明守房")
         _need = [r for r in merged if "需核实" in str(r.get("result") or "")]
         if _need and (score.get("won") or 0) > want["won"]:
             errors.append(

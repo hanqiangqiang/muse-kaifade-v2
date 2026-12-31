@@ -4,7 +4,7 @@
 # 双台卡 + 右侧共享「发现未参加」+ 底部今日记录，停更超 3 分钟红字，
 # 每台数据时间分开标，奖品清洗只留奖品名、读不清直说「奖品没读清」。
 # 只读：不操作手机、不改抽奖程序和配置。
-import copy, datetime, hashlib, json, os, re, sys, threading
+import copy, datetime, hashlib, json, os, re, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = 8770
@@ -104,12 +104,25 @@ def parse_shot(o, key, root):
             "room": o.get("room"), "ts": o.get("ts_start"), "ts_dt": ts_dt,
             "path": path}
 
+_SHOT_ROOM_ALIASES = {"刘媛媛媛之有物": "刘媛媛", "刘媛媛媛": "刘媛媛",
+                      "陈伯全能王": "陈伯", "陈三废": "陈三废姐弟"}
+def _shot_room_key(room):
+    # 与 brushboard.canonical_room 同口径: 轮次房名经 merge_rounds 归一
+    # (国岳30号草./彩虹夫妇.../刘媛媛·媛.. -> 去标点尾巴), 截图房名是
+    # 原始 OCR 变体; 精确相等会漏绑一半确认轮 (2026-12-30 实测)。
+    t = re.sub(r"^\d{1,2}月\d{1,2}日?", "", str(room or "").strip())
+    t = re.sub(r"\d{1,2}月\d{1,2}.*$", "", t)
+    t = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", t)
+    t = re.sub(r"\d{1,2}号$", "", t)
+    return _SHOT_ROOM_ALIASES.get(t, t)
+
 def match_shot(shots, room, draw_dt, used):
     if not room or not draw_dt:
         return None
+    room_key = _shot_room_key(room)
     best = None
     for s in shots or []:
-        if s["room"] != room or s["id"] in used:
+        if _shot_room_key(s["room"]) != room_key or s["id"] in used:
             continue
         delta = (draw_dt - s["ts_dt"]).total_seconds()
         if -30 <= delta <= 300 and (best is None or s["ts_dt"] > best["ts_dt"]):
@@ -308,7 +321,28 @@ def _today_rounds_b7(mod, key, rounds, stats, confirmed_rounds, overrides,
             add(sr.get("room"), sr.get("draw_at"), "guard",
                 sr.get("prize") or "", sr.get("result") or "")
     out = []
-    for rd in mod.merge_rounds(records):
+    _merged = list(mod.merge_rounds(records))
+    # 卡面分钟与开奖分钟可差1分钟: 每条定性只贴120秒内最近的一轮
+    _ov_for = {}
+    for o in overrides or []:
+        if o.get("device") != key:
+            continue
+        _odt = parse_iso(str(o.get("draw_minute") or "") + ":00+08:00")
+        if _odt is None:
+            continue
+        _cand = None
+        for _i, _rd in enumerate(_merged):
+            if str(o.get("room_contains") or "") not in str(_rd["room"]):
+                continue
+            _rdt = parse_iso(_rd["draw_at"])
+            if _rdt is None:
+                continue
+            _delta = abs((_rdt - _odt).total_seconds())
+            if _delta <= 120 and (_cand is None or _delta < _cand[0]):
+                _cand = (_delta, _i)
+        if _cand is not None:
+            _ov_for.setdefault(_cand[1], []).append((_cand[0], o))
+    for _ri, rd in enumerate(_merged):
         d = parse_iso(rd["draw_at"])
         if not d:
             continue
@@ -329,19 +363,27 @@ def _today_rounds_b7(mod, key, rounds, stats, confirmed_rounds, overrides,
                 "resultText": raw_result if raw_result in
                     ("未中奖", "中奖了", "结果待查")
                     else result_text(bare_result(raw_result))}
-        for o in overrides or []:
-            if o.get("device") != key:
-                continue
-            if str(o.get("draw_minute") or "") != str(rd["draw_at"])[:16]:
-                continue
-            if str(o.get("room_contains") or "") not in str(rd["room"]):
-                continue
+        _hits = sorted(_ov_for.get(_ri) or [], key=lambda x: x[0])
+        if _hits:
+            o = _hits[0][1]
             item["manualLabel"] = o.get("action")
             if o.get("action") == "exclude":
                 item["excluded"] = True
             elif o.get("action") == "lost":
                 item["manualResult"] = "未中奖（通知确认）"
-            break
+        # 今日记录标签与 pending 同源(2026-12-30): 人工定性 lost 才标
+        # 未中奖、exclude 标未参加; 状态不明守房轮(守房但没确认参加、
+        # 人工未定性)标结果待查, 不标未中奖, 与 score.pending 一致。
+        if item["excluded"] or item["manualLabel"] in ("exclude", "excluded"):
+            item["resultText"] = "未参加"
+        elif item["manualLabel"] == "lost":
+            item["resultText"] = "未中奖"
+        elif item["manualLabel"] == "won":
+            item["resultText"] = "中奖了"
+        elif not item["confirmed"] and (item["joined"] or item["guard"]):
+            item["resultText"] = "结果待查"
+        elif not item["joined"]:
+            item["resultText"] = "未参加"
         out.append(item)
     out.sort(key=lambda r: r["drawHms"])
     return out
@@ -464,12 +506,16 @@ def device_board(key, label, root, now):
                           "sharedFrom": None, "claimBy": None})
             queue.sort(key=lambda r: r["drawAtMs"])
     if dev["alive"] is not True or dev["runnerEnded"]:
-        # 停更/已结束/时间未知的旧队列与守房不冒充当前轮次。
-        dev["queue"] = []
+        # 已暂停/结束：未来队列保留并标注待恢复，已过开奖的才清掉。
+        now_ms = int(time.time() * 1000)
+        dev["queue"] = [dict(r, status="paused_pending") for r in queue
+                        if r.get("drawAtMs", 0) > now_ms]
+        dev["queuePaused"] = bool(dev["queue"])
         dev["guard"] = None
         dev["guarding"] = False
     else:
         dev["queue"] = queue
+        dev["queuePaused"] = False
 
     # 今日记录：读今天的 actions，全部奖品。按文件大小/修改时间缓存解析结果，
     # 页面每 15 秒刷新时不重复读完整天日志；文件变了才重读。
@@ -628,7 +674,7 @@ def device_board(key, label, root, now):
                 r["shotLabel"] = "参与成功"  # 与开奖结果分开标
             else:
                 # 未确认不放成功图; 守房图单独字段明确非成功证据
-                cands = [x for x in ushshots if x["room"] == r["rawRoom"]
+                cands = [x for x in ushshots if _shot_room_key(x["room"]) == _shot_room_key(r["rawRoom"])
                          and x["id"] not in used_us and draw_dt
                          and -120 <= (draw_dt - x["ts_dt"]).total_seconds() <= 300]
                 shot = min(cands, key=lambda x: abs(
@@ -711,7 +757,7 @@ def device_board(key, label, root, now):
         r["unconfirmedShot"] = None
         if r.get("confirmed") is False:
             draw_dt = parse_iso(r["drawAt"])
-            cands = [x for x in ushshots if x["room"] == r["rawRoom"]
+            cands = [x for x in ushshots if _shot_room_key(x["room"]) == _shot_room_key(r["rawRoom"])
                      and x["id"] not in used_us and draw_dt
                      and -120 <= (draw_dt - x["ts_dt"]).total_seconds() <= 300]
             s = min(cands, key=lambda x: abs((draw_dt - x["ts_dt"]).total_seconds())) if cands else None
