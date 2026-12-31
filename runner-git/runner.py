@@ -2275,7 +2275,9 @@ def _join_confirmed_gate(room, d):
     if ("已参与" in _ptxt and "福袋" in _ptxt
             and any(k in _ptxt for k in ("人已参与", "人已参加", "倒计时"))
             and "未达成" not in _ptxt
-            and not panel_pending_tasks(_ptxt, texts(d))):
+            and not any(l.get("text", "").strip() in JOIN_KEYS
+                        or "未达成" in l.get("text", "")
+                        for l in _prows)):
         return True
     mod = batch3_module()
     if mod is None:
@@ -7018,6 +7020,12 @@ def verify_retry_kinds(btn, clicked_kinds, secs):
         return set()
     return {join_button_kind(b) for b in btn} & set(clicked_kinds or ())
 
+def verify_task_area_empty(d):
+    """核验任务区读空(纯函数): 无面板锚点行=任务区没读到。
+    2026-12-31 23:14旭旭宝宝简化已参与页无任务区, 一次判未确认
+    冻结; 读空不等于无待办, 须复读换帧/重开再判。"""
+    return not task_area_lines(d)
+
 def fan_paid_cta_decision(btn, paid_diamond=0, paid_coin=0):
     """底部粉丝团CTA专用门：只有明确1钻且本轮没有任何支付记录才可点。"""
     if join_button_kind(btn) != "fan_paid":
@@ -8054,6 +8062,29 @@ def _join_panel_inner(room, d, secs, prize):
         if cd_bad:
             alog(room, "确认", f"确认重读倒计时{secs2}秒与参加时开奖时间{iso(clicked_draw)}差超过45秒, 判定误读, 按参加时倒计时剩余{secs}秒守房不提前退房", countdown_s=secs, prize=prize)
         full2 = " ".join(texts(d))  # 旧口径确认看全屏; batch3开只看任务区锚点行以下, full2只作日志
+        if not _join_confirmed_gate(room, d) and verify_task_area_empty(d) \
+                and secs and secs >= 40:
+            # 任务区读空一次不冻结: 短间隔复读换帧2次, 仍空重开面板1次;
+            # 复读到明确未达成/待办按钮交下一attempt补点, 仍读空才
+            # 状态不明守房不盲重。剩余<40秒不折腾, 直接守房。
+            for _vr in range(2):
+                alog(room, "确认", f"核验任务区读空, 复读换帧第{_vr+1}次(剩余{secs}秒)")
+                time.sleep(1.5)
+                _d = room_frame_verify(room, ocr_safe())
+                if _d is None:
+                    break
+                d = _d; txt2, _ = panel(d)
+                secs, _ = anchored_secs(find_cd(d), clicked_draw, time.time())
+                if _join_confirmed_gate(room, d) or not verify_task_area_empty(d):
+                    break
+            if not _join_confirmed_gate(room, d) and verify_task_area_empty(d) \
+                    and secs and secs >= 40:
+                alog(room, "确认", "核验任务区复读仍空, 重开面板再核验一次")
+                _d = reopen_panel_verify(room, d)
+                if _d is not None:
+                    d = _d; txt2, _ = panel(d)
+                    secs, _ = anchored_secs(find_cd(d), clicked_draw, time.time())
+            full2 = " ".join(texts(d))
         if _join_confirmed_gate(room, d):
             draw_epoch = max(clicked_draw, time.time() + secs)
             save_possibly_joined(room, prize, draw_epoch, state="joined", paid_total=paid_total)
