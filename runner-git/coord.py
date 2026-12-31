@@ -829,7 +829,7 @@ def pick_divided(room_key, qs, peer, now, lead=300, prio=None, double_rooms=()):
         prio = prio or (lambda q: _prio(q.get("prize")))
     # 只选已到返房时间的轮(Codex二轮: 175秒普通轮 vs 345秒iPhone轮曾选345
     # 再在return_to空等/认领自拦丢轮); 认领被拒的轮20秒内不重选, 先巡别的房
-    due = [q for q in qs if q["draw"] - now <= lead
+    due = [q for q in qs if q["draw"] - now <= max(lead, float(q.get("watch_required_min") or 0) * 60 + 90 if q.get("watch_required_min") else lead)
            and q.get("followed_known") is not False
            and q.get("_claim_retry_at", 0) <= now]
     if not due:

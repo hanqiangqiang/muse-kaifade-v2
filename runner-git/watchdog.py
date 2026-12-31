@@ -60,6 +60,8 @@ def in_gap_window(now=None):
     now = now or datetime.datetime.now(); cur = now.hour * 60 + now.minute
     if str(c.get("afternoon_value_date") or "") == now.strftime("%Y-%m-%d"):
         return False  # 指定日期下午只抽超过2000例外: watchdog按活跃时段处理
+    if str(c.get("afternoon_draw_date") or "") == now.strftime("%Y-%m-%d") and cur < _hhmm_min(c.get("afternoon_draw_end", "17:00"), 1020):
+        return False  # 指定日期下午临时抽奖窗: 按活跃时段处理
     return start <= cur < end if start < end else (cur >= start or cur < end)
 def in_night_gap_window(now=None):
     # 2026-12-19用户16:24: 01:30-03:00不抽待命到03:00整理, watchdog待命正常不告警不拉起抽奖

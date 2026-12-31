@@ -24,7 +24,7 @@ def patrol_idle_sleep(now,targets,stop_fn,sleep_fn=time.sleep,reminder_fn=None):
 #2认领按原因
 def claim_reason_action(reason):
     r=str(reason or "")
-    if any(k in r for k in ("expired","guard_active","claim_collision_or_protected","peer_unknown","write_fail","写入失败","protected")): return "exit"
+    if any(k in r for k in ("expired","guard_active","claim_collision_or_protected","peer_unknown","write_fail","写入失败","protected","peer_claim","peer_join_claim","peer_scan_claim")): return "exit"  # 对方已认领/守同轮: 默认单抽不双守(双守放行已在try_join_claim内判ok), 2026-12-31小米认领失败仍参加双守
     if any(k in r for k in ("lock","timeout")): return "retry"
     return "participate"  # 对端正常同轮
 def claim_decision(peer_claimed,remain_s,lock_timeout=False,expired=False,own_guarding=False):

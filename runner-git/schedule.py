@@ -6,7 +6,7 @@
 奖品分档只看奖品文字, 不按主播名提级 (5.1 删主播名提最高优先级)。
 """
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 # ---------------------------------------------------------------- 奖品分档
 _ACCESSORY_RE = re.compile(
@@ -29,7 +29,8 @@ def prize_tier(prize):
         return 0
     if re.search(r"MacBook", p, re.I):
         return 1
-    if re.search(r"iPad|平板", p, re.I):
+    if re.search(r"iPad|平板|\d+\s*代[^，。]{0,8}?(?:8|9|10|11|12|13|14)(?:\.\d+)?\s*英寸|(?:8|9|10|11|12|13|14)(?:\.\d+)?\s*英寸"
+                 r"[^，。]{0,16}?(?:代|GB|WiFi|蜂窝|256|128|平)", p, re.I):
         return 3
     if re.search(r"红米|Redmi|(?:小米|华为|荣耀|OPPO|vivo|三星|Samsung|一加|"
                  r"OnePlus|真我|realme)[A-Za-z0-9]|手机(?!壳)", p, re.I):
@@ -283,6 +284,37 @@ def watch_duration_decision(required_min, watched_s, remaining_s,
             "need_s": need_s, "remaining_s": remaining_s}
 
 
+def watch_return_lead_s(required_min, configured_lead, operation_s=90):
+    """观看任务返房提前量(2026-12-30用户定, 张白鸽看播3分钟):
+    有观看任务的轮次不是进去就能参加, 必须提前进房累计观看,
+    达成后才能点参加。提前量=观看所需秒数+进房/等图标/开面板/
+    点参加操作余量90秒, 与设备原提前量取大。例: 看3分钟 ->
+    开奖前270秒返房, 不是华为180/小米120秒才返房(那时已看不够)。"""
+    try:
+        lead = max(0.0, float(configured_lead))
+    except (TypeError, ValueError):
+        lead = 120.0
+    if not required_min:
+        return lead
+    return max(lead, float(required_min) * 60 + operation_s)
+
+
+def watch_join_decision(required_min, watched_s, remaining_s,
+                        operation_s=30):
+    """观看任务参加前判定: achieved=已达成可点参加; wait=未达成
+    但剩余时间够留房累计; skip=剩余不够看满+操作, 不点参加。
+    watched_s未知按0算(留房看满全程), 不假设已看过。"""
+    if not required_min:
+        return {"action": "achieved", "need_watch_s": 0.0}
+    need = max(0.0, float(required_min) * 60 - float(watched_s or 0))
+    if need <= 0:
+        return {"action": "achieved", "need_watch_s": 0.0}
+    if remaining_s is not None and need + operation_s <= remaining_s:
+        return {"action": "wait", "need_watch_s": need}
+    return {"action": "skip", "need_watch_s": need,
+            "remaining_s": remaining_s}
+
+
 # ---------------------------------------------------------------- 5.3 提醒
 def find_card_deadline(draw, now, max_search_s=60):
     """找关注卡截止不用开奖-40秒: 未到期就尝试找, 最多找60秒,
@@ -290,6 +322,26 @@ def find_card_deadline(draw, now, max_search_s=60):
     if draw is None or draw <= now:
         return now
     return min(now + max_search_s, max(now, draw - 5))
+
+
+def _parse_epoch(value):
+    """开奖时间容错: epoch 数字/数字字符串/ISO 时间字符串都认。
+    2026-12-30 21:21 用户队列 draw 写成 ISO 字符串, float() 抛错使
+    runner 每次启动即崩、华为停抽约3分钟; 解析不了返回 None 走
+    invalid_no_time 通知, 绝不让一张坏票拖死整个 runner。"""
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        pass
+    try:
+        dt = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone(timedelta(hours=8)))
+    return dt.timestamp()
 
 
 def normalize_user_reminder(item, now, found_in_followed=None,
@@ -304,8 +356,8 @@ def normalize_user_reminder(item, now, found_in_followed=None,
     - 已守房时提醒不能拆掉当前守房 (queue_but_do_not_interrupt_guard)。
     返回 dict 含 action/ticket/notify_user。"""
     room = item.get("room")
-    if existing and existing.get("draw") is not None and \
-            float(existing["draw"]) > now:
+    _existing_draw = _parse_epoch(existing.get("draw")) if existing else None
+    if existing and _existing_draw is not None and _existing_draw > now:
         # 首次收票固化绝对开奖: 重复票(哪怕重报remaining_min)
         # 不顺延, 一张票以首次draw为准。
         ticket = dict(existing)
@@ -316,9 +368,10 @@ def normalize_user_reminder(item, now, found_in_followed=None,
                 "notify_user": False, "interrupt_guard": False,
                 "reason": "first_ticket_draw_frozen"}
     if item.get("draw") is not None:
-        draw = float(item["draw"])
+        draw = _parse_epoch(item["draw"])
     elif item.get("remaining_min") is not None:
-        draw = now + float(item["remaining_min"]) * 60
+        _rem = _parse_epoch(item["remaining_min"])
+        draw = now + _rem * 60 if _rem is not None else None
     else:
         draw = None
     prize = item.get("prize") or None

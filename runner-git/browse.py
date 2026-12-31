@@ -1,8 +1,12 @@
 # -*- coding: utf-8 -*-
 """Browse recommend feed like a real user. No like/comment/follow. Logged."""
+if __name__ == "__main__":
+    from config_check import preflight
+    preflight(__file__)
+
 import json, time, random, datetime, os, re, urllib.request
 
-ROOT = r"C:\fudai"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE = "http://127.0.0.1:8765"
 def _token():
     t = os.environ.get("BRIDGE_TOKEN")
@@ -12,10 +16,21 @@ def _token():
     s = open(r"C:\fudai-bridge\start-bridge.ps1", encoding="utf-8", errors="ignore").read()
     m = re.search(r"BRIDGE_TOKEN\s*=\s*'([^']+)'", s) or re.search(r'BRIDGE_TOKEN\s*=\s*"([^"]+)"', s)
     return m.group(1) if m else ""
-TOKEN = _token()
-LOG = os.path.join(ROOT, "logs", "browse-20261213.jsonl")
+TOKEN = ""
+LOG = os.path.join(ROOT, "logs", f"browse-{datetime.datetime.now():%Y%m%d}.jsonl")
 STOP = os.path.join(ROOT, "state", "browse-stop")
-END = datetime.datetime(2026, 12, 13, 19, 55, tzinfo=datetime.timezone(datetime.timedelta(hours=8)))
+import sys as _sys; _sys.path.insert(0, os.path.join(ROOT, "runner"))
+try:
+    from device_lock import DeviceLock, guard_block, LockLost
+except Exception:
+    DeviceLock = None
+LOCK = DeviceLock("browse") if DeviceLock else None
+def _sleep_hb(sec):
+    end = time.time() + sec
+    while time.time() < end:
+        if LOCK.heartbeat() is False: raise LockLost("browse")
+        time.sleep(min(4, max(0, end - time.time())))
+END = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))) + datetime.timedelta(hours=12)
 
 def iso():
     return datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).isoformat(timespec="seconds")
@@ -26,6 +41,12 @@ def log(action, result="", dwell_s=None):
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 def req(path, data=None, timeout=40):
+    if data is not None:
+        return LOCK.perform(_request, path, data, timeout)
+    return _request(path, data, timeout)
+
+
+def _request(path, data, timeout):
     r = urllib.request.Request(BASE + path,
         data=json.dumps(data).encode() if data else None,
         headers={"X-Token": TOKEN, "Content-Type": "application/json"})
@@ -78,6 +99,26 @@ def goto_feed():
     return False
 
 def main():
+    global BASE, TOKEN
+    if LOCK is None: return
+    from config_check import validate
+    with open(os.path.join(ROOT,"runner","config.json"),encoding="utf-8-sig") as f:
+        profile = validate(json.load(f), ROOT)
+    BASE = profile["bridge"]
+    TOKEN = _token()
+    if not TOKEN: return
+    blocked, reason = guard_block() if DeviceLock else (False, "")
+    if blocked:
+        log("browse_deferred_guard", reason); return
+    if LOCK is not None:
+        ok, reason = LOCK.acquire(wait_s=180)
+        log("device_lock", f"browse acquire ok={ok} {reason}")
+        if not ok: return
+    try:
+        _main_locked()
+    finally:
+        if LOCK is not None: LOCK.release()
+def _main_locked():
     log("browse_start", "recommend feed, no like/comment/follow")
     goto_feed()
     n = 0
@@ -85,7 +126,7 @@ def main():
         n += 1
         dwell = round(random.choice([random.uniform(3, 8), random.uniform(6, 15),
                                      random.uniform(10, 25), random.uniform(20, 40)]), 1)
-        time.sleep(dwell)
+        _sleep_hb(dwell)
         if os.path.exists(STOP): break
         # occasionally open comments
         if random.random() < 0.12:
@@ -95,7 +136,7 @@ def main():
             tap(random.randint(650, 675), random.randint(1020, 1060))
             cd = round(random.uniform(3, 9), 1)
             log("open_comments", f"video#{n}", cd)
-            time.sleep(cd)
+            _sleep_hb(cd)
             if random.random() < 0.5:
                 swipe(360, 1100, 360, 700, random.randint(300, 500))
                 log("scroll_comments", f"video#{n}")
@@ -120,4 +161,5 @@ def main():
     log("browse_end", f"videos={n}")
 
 if __name__ == "__main__":
-    main()
+    try: main()
+    except LockLost: log("DEVICE_LOCK_LOST")

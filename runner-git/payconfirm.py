@@ -472,14 +472,18 @@ def bag_tap_key(account, room):
     return "%s|%s" % (account or "", room or "")
 
 
-def bag_tap_reserve(store, account, room, draw_epoch=None, now=None):
+def bag_tap_reserve(store, account, room, draw_epoch=None, now=None, phase=None):
     """Reserve one bag-icon tap against the persistent per
     account+round counter (first open, slot change, task refill and
     verify reopen all share it; re-entry never resets).  The 7th tap
     is refused.  A stored draw in the past with a clearly different
     new draw starts the next round's counter."""
     store = copy.deepcopy(store or {})
-    key = bag_tap_key(account, room)
+    # Verify reopen gets its own budget (max 3 center taps): joining
+    # taps reaching 6 must not block post-join verification
+    # (2026-12-29 xiaoxiao101 verify swallowed 4x then limit refused).
+    _limit = 3 if phase == "verify" else MAX_BAG_TAPS
+    key = bag_tap_key(account, room) + ("|verify" if phase == "verify" else "")
     rec = store.get(key) or {"count": 0, "draw_epoch": None,
                              "room": room, "account": account}
     # 2026-12-29根治: 计数认轮次。旧轮开奖已过/新轮开奖明显不同=新轮清零;
@@ -503,12 +507,12 @@ def bag_tap_reserve(store, account, room, draw_epoch=None, now=None):
     # 尝试, 不能被发现阶段计数永久拒绝(旭旭宝宝20:34返房拒第7下丢轮)。
     # 距上次点按>=90秒且本轮未开奖=新尝试, 预算清零; 同一尝试内点按
     # 间隔远小于90秒, 仍受合计6次上限。
-    if (int(rec.get("count", 0)) >= MAX_BAG_TAPS and now is not None
+    if (int(rec.get("count", 0)) >= _limit and now is not None
             and _upd and now - float(_upd) >= 90
             and (not rec.get("draw_epoch") or float(rec["draw_epoch"]) > now)):
         rec = {"count": 0, "draw_epoch": draw_epoch or rec.get("draw_epoch"),
                "room": room, "account": account}
-    if int(rec.get("count", 0)) >= MAX_BAG_TAPS:
+    if int(rec.get("count", 0)) >= _limit:
         store[key] = rec
         return store, rec, False
     rec["count"] = int(rec.get("count", 0)) + 1
@@ -683,3 +687,25 @@ def decide_post_join_action(confirmed, readable=True, draw_epoch=None,
             "reason": "unconfirmed_or_unreadable_guard_no_repeat"
             if readable else
             "unreadable_record_unconfirmed_guard_no_repeat"}
+
+def bag_tap_refund(store, account, room):
+    """Wrong page (redpacket/discount/popup) does not burn bag budget."""
+    store = copy.deepcopy(store or {})
+    key = bag_tap_key(account, room)
+    rec = store.get(key)
+    if rec:
+        rec["count"] = max(0, int(rec.get("count", 0)) - 1)
+        store[key] = rec
+    return store
+
+def bag_tap_new_attempt(store, account, room, draw_epoch=None, now=None):
+    """Re-entry / new open_panel attempt gets a fresh 6-tap budget."""
+    store = copy.deepcopy(store or {})
+    key = bag_tap_key(account, room)
+    rec = store.get(key) or {"room": room, "account": account}
+    rec["count"] = 0
+    if draw_epoch:
+        rec["draw_epoch"] = draw_epoch
+    rec["updated_at"] = now
+    store[key] = rec
+    return store

@@ -232,6 +232,11 @@ def validate(raw, root, previous=None):
                 raise TypeError(key)
             if (key.endswith("_xy") and value[0]>=720) or (key.endswith("_y") and value[0]>=value[1]):
                 raise ValueError(key)
+        elif key=="icon_tap_dy":
+            # Tap dy offset may be negative (xiaomi -37, 2026-12-30 panel fix);
+            # old >=0 check rejected xiaomi config, runner could not start (2026-12-31).
+            if type(value) is not int or not -200<=value<=200:
+                raise TypeError(key)
         elif type(value) is not int or not 0<=value<1600:
             raise TypeError(key)
     return raw

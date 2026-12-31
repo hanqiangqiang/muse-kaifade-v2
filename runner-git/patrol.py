@@ -286,8 +286,8 @@ class PatrolChecklist:
                 e.next_retry_at = e.cooldown_until
                 cooling.append((idx, e))
         if ready:
-            # 非冷却优先, 其次清单原序
-            ready.sort(key=lambda t: (t[1].cooldown_until > 0, t[0]))
+            # 2026-12-30用户批准: 非冷却优先, 其次最久没看(updated_at最早)先看保覆盖
+            ready.sort(key=lambda t: (t[1].cooldown_until > now, t[1].updated_at or 0, t[0]))
             return {"action": "visit", "room": ready[0][1].room}
         if cooling:
             wait_until = min((e.next_retry_at or e.cooldown_until)
@@ -414,7 +414,7 @@ EXPLICIT_NON_TARGET_PRODUCTS = (
     "电动自行车", "电瓶车", "电动车", "自行车", "摩托车", "Osmo", "大疆",
     "拍立得", "一次成像", "洗衣凝珠", "洗衣液", "凝珠", "手机壳", "保护壳",
     "保护套", "儿童手表", "扫地机器人", "大疆相机", "相机", "耳机",
-    "FreeBuds", "面霜", "手环", "充电器", "数据线", "钢化膜", "表带",
+    "FreeBuds", "面霜", "香水", "手环", "充电器", "数据线", "钢化膜", "表带",
     "支架", "空调", "冰箱", "洗衣机", "电视机", "音箱", "音响", "键盘",
     "鼠标")
 _ACCESSORY_RE = re.compile(
@@ -441,7 +441,7 @@ def prize_category(text, room=None):
     # 会员红包标记不整房放行。
     for prod in EXPLICIT_NON_TARGET_PRODUCTS:
         if prod.lower() in t.lower():
-            if prod in ("FreeBuds", "面霜") and re.search(
+            if prod in ("FreeBuds", "面霜", "香水") and re.search(
                     r"iPhone|苹果\s*(?:1[678]|Duo|Air|手机)", t, re.I):
                 continue  # 混奖保留目标名称, 不误停iPhone轮
             return "other_product"
@@ -455,8 +455,13 @@ def prize_category(text, room=None):
         return "iphone"
     if re.search(r"MacBook", clean, re.I):
         return "macbook"
-    if re.search(r"iPad|平板|\d+(?:\.\d+)?\s*英寸[^，。]{0,16}?平",
+    if re.search(r"iPad|平板|\d+(?:\.\d+)?\s*英寸[^，。]{0,16}?平"
+                 r"|\d+\s*代[^，。]{0,8}?(?:8|9|10|11|12|13|14)(?:\.\d+)?\s*英寸"
+                 r"|(?:8|9|10|11|12|13|14)(?:\.\d+)?\s*英寸"
+                 r"[^，。]{0,16}?(?:代|GB|WiFi|蜂窝|256|128)",
                  clean, re.I):
+        # 蒙安夫妇2026-12-31: "全新11代11英寸"无平板字样被判不确定漏1轮;
+        # 8-14英寸+代际/容量是平板, 电视大尺寸不在此列。
         return "tablet"
     if re.search(r"红米|Redmi|(?:小米|华为|荣耀|OPPO|vivo|三星|Samsung|"
                  r"一加|OnePlus|真我|realme)\s*[A-Za-z0-9]|手机(?!壳)",
@@ -485,7 +490,10 @@ class NonIPhoneHourGate:
         触发; iPhone/三人会员红包不触发; 其余明确类别全触发。
         drawable为旧调用兼容参数, 全停口径下不再决定触发。"""
         cat = prize_category(prize_text, room=room)
-        if not read_clear or cat is None or cat == "iphone":
+        # 2026-12-31: tablet/MacBook are target prizes (tablet gated
+        # only by <5 iPhone rooms at join decision); never hour-stop
+        # patrol for them, else next round in same room is missed.
+        if not read_clear or cat is None or cat in ("iphone", "tablet", "macbook"):
             return False
         self.stops[room] = {"until": next_hour_boundary(now),
                             "prize": prize_text, "at": now,
@@ -497,6 +505,8 @@ class NonIPhoneHourGate:
 
     def record_stop(self, room, category, prize_text, now, until=None):
         """对方台共享停巡记录导入(类别+until), 同样只停新巡。"""
+        if category in ("tablet", "macbook", "\u5e73\u677f"):
+            return False  # target prize: ignore shared hour-stop
         until = until or next_hour_boundary(now)
         if until <= now:
             return False
@@ -584,7 +594,8 @@ class NonIPhoneHourGate:
     @classmethod
     def from_dict(cls, d):
         obj = cls()
-        obj.stops = dict((d or {}).get("stops", {}))
+        obj.stops = {r: v for r, v in dict((d or {}).get("stops", {})).items()
+                     if (v or {}).get("category") not in ("tablet", "macbook", "\u5e73\u677f")}
         obj.missed_iphone_count = int(
             (d or {}).get("missed_iphone_count") or 0)
         return obj
@@ -655,7 +666,7 @@ def visited_cooldown_s(room) -> int:
 
 def no_icon_cooldown_s(consecutive: int) -> int:
     """6.3: 删琦儿3600限次, 各房同等待: 首次8分钟, 连续>=2次15分钟。"""
-    return _unified.no_icon_cooldown_s(consecutive) if _unified else (900 if consecutive>=2 else 300)
+    return _unified.no_icon_cooldown_s(consecutive) if _unified else (900 if consecutive>=3 else 600 if consecutive==2 else 300)
 
 
 def icon_wait_s() -> int:

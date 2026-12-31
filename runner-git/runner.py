@@ -1065,7 +1065,13 @@ def _patrol_defer_blockers(cl, rooms, now):
         if entry.state not in (mod.PENDING, mod.DEFERRED):
             continue
         if entry.state == mod.DEFERRED and entry.cooldown_until > now:
-            continue
+            # hour-stop removed (e.g. tablet fix): revive at once
+            if entry.reason == "non_iphone_this_hour" and not _gate_stop_until(entry.room, now) and room_next_scan(entry.room) <= now:
+                entry.state, entry.reason, entry.updated_at = mod.PENDING, "", now
+                entry.cooldown_until = entry.next_retry_at = 0.0
+                changed = True
+            else:
+                continue
         name = entry.room
         reason = None
         until = 0.0
@@ -2736,6 +2742,7 @@ _JOIN_PRIMARY_LAST_PATROL_AT = [0.0]  # 分工: 华为参加优先, 巡房节流
 _USER_QUEUE_IMPORT_LOCK = threading.Lock()
 _coord_pub_at = [0]
 _state_alerts = set()
+_EXPIRED_QUEUE_SEEN = set()  # (room_key,draw) already logged as missed
 
 
 def _state_fault(path, event, **fields):
@@ -2756,7 +2763,18 @@ def _commit(path, data):
         with tmp.open(encoding="utf8") as check:
             if json.load(check) != data:
                 raise ValueError("readback")
-        os.replace(tmp, dest)
+        # 2026-12-31: status file briefly held by board collector ->
+        # PermissionError 5x/day, single replace alarmed each time.
+        # Short retry (reader holds are sub-second); only then fault.
+        for _delay in (0, 0.2, 0.4, 0.8):
+            if _delay:
+                time.sleep(_delay)
+            try:
+                os.replace(tmp, dest)
+                return True
+            except PermissionError:
+                continue
+        raise PermissionError("state replace busy after retries")
         return True
     except Exception as exc:
         _state_fault(path, "STATE_COMMIT_FAILED", error=type(exc).__name__)
@@ -3033,7 +3051,8 @@ def clean_prize_name(prize, product=None):
     t = normalize_prize_text(prize or "") if "normalize_prize_text" in globals() else (prize or "")
     if re.search(r"osmo\s*pocket\s*3", t, re.I):
         return "Osmo Pocket 3"
-    _tab = re.search(r"(\d+(?:\.\d+)?)\s*英寸[^，。]{0,16}?平", t)
+    _tab = re.search(r"((?:8|9|10|11|12|13|14)(?:\.\d+)?)\s*英寸"
+                     r"(?:[^，。]{0,16}?平|[^，。]{0,16}?(?:代|GB|WiFi|蜂窝|256|128))", t)
     if _tab and "平板" not in t:
         return _tab.group(1) + "英寸平板"
     p = explicit_non_target_product(t)
@@ -3052,7 +3071,7 @@ def prize_category(name):
     t = str(name or "")
     if re.search(r"iPhone|苹果", t, re.I): return "iPhone"
     if re.search(r"MacBook", t, re.I): return "MacBook"
-    if re.search(r"iPad|平板", t, re.I): return "iPad/平板"
+    if re.search(r"iPad|平板|(?:8|9|10|11|12|13|14)(?:\.\d+)?\s*英寸", t, re.I): return "iPad/平板"
     if re.search(r"红米|Redmi|小米|华为|荣耀|OPPO|vivo|三星|一加|真我|realme", t, re.I): return "其他手机"
     return t or None
 prize_skip_until = {}  # room_key -> 本时段跳过到期epoch, 共享给对方台
@@ -3176,6 +3195,13 @@ def load_room_state():
         # last hour's stop as current
         _now = time.time()
         for _st in room_state.values():
+            if isinstance(_st, dict) and (_st.get("non_iphone_category") in ("\u5e73\u677f", "MacBook") or any(k in str(_st.get("period_skip_product") or "") for k in ("\u5e73\u677f", "iPad", "MacBook"))):
+                _until = _st.get("period_skip_until") or 0
+                for _f in ("non_iphone_category", "non_iphone_until", "non_iphone_prize", "non_iphone_at", "period_skip_product", "period_skip_at", "board_note"):
+                    _st.pop(_f, None)
+                _st["period_skip_until"] = 0
+                if (_st.get("next_scan_at") or 0) == _until:
+                    _st["next_scan_at"] = 0
             if isinstance(_st, dict) and \
                     (_st.get("period_skip_until") or 0) <= _now:
                 for _f in ("non_iphone_category", "non_iphone_until",
@@ -3310,7 +3336,10 @@ def record_non_target(room, prize, product=None):
             _trig = bool(_record_gate is not None and _record_gate(
                 room, product, _display))
             _until = _gate_stop_until(room, now)
-            _next = min(now + wait_s, _until) if _until else now + wait_s
+            # explicit non-target cancels only this clock hour: generic
+            # cooldown must never overrun the hour even if gate missed
+            _hour = (int(now) // 3600 + 1) * 3600.0
+            _next = min(now + wait_s, _until or _hour)
             if _trig and _until:
                 _next = _until
             st["next_scan_at"] = _next
@@ -6901,6 +6930,13 @@ def reopen_panel_verify(room, d):
             break
         d = room_frame_after_comment_tap(room, _d)
         _entry = verification_view(d, room)
+    if _entry == "other_popup" and popup_kind(" ".join(texts(d))):
+        # 核验入口被优惠券/转盘等弹窗挡住(我是晴天2026-12-30): 先关
+        # 弹窗再复读证实, 不直接放弃核验记状态不明。
+        _kind0 = popup_kind(" ".join(texts(d)))
+        d = room_frame(room, close_popup(room, d, context="verify"))
+        _entry = verification_view(d, room)
+        alog(room, "确认", f"核验入口{_kind0}弹窗已处理, view={_entry}", t0)
     if not slot or _entry not in ("target_panel", "room_visible"):
         alog(room, "确认", f"核验未重开：入口未证实目标面板/直播界面 view={_entry}或缺原槽位，状态不明守房不记成功", t0)
         _verify_fail_record(room, f"entry_view={_entry}")
@@ -7002,6 +7038,17 @@ def reopen_panel_verify(room, d):
         # unknown/unreadable只复读, 不能因瞬时OCR漏读立刻判失败/换槽点按。
         if view in ("unknown", "unreadable"):
             opened, view = _read_until_classified(opened, delays=(1.5, 2.0, 2.5))
+        if view == "other_popup" and popup_kind(" ".join(texts(opened))):
+            # 重开点到弹窗/券页: 关掉后回直播界面再重试原槽位,
+            # 不把弹窗当核验失败直接放弃。
+            _kind1 = popup_kind(" ".join(texts(opened)))
+            opened = room_frame(room, close_popup(room, opened, context="verify"))
+            opened, view = _read_until_classified(opened, delays=(1.5, 2.0))
+            alog(room, "确认", f"核验重开遇{_kind1}弹窗已关, view={view}, 继续重试", t0)
+            if view == "room_visible":
+                d2 = opened
+                continue
+            break
         if view == "target_panel" or view != "room_visible":
             break
         # 原槽位点按被吞: 按刚读到的图标位置复点(图标会移位/倒计时文本
@@ -7516,13 +7563,24 @@ def _join_panel_inner(room, d, secs, prize):
             _event("record_feedback", _rid, room, feedback=_feedback)
         snd = [l for l in d.get("lines", []) if l["text"].strip() == "发送"]
         if snd and btn_kind(btn[0]["text"]) == "comment":
-            # 屏上两个发送: 评论框红按钮(y~794)与键盘绿按钮(y~1319),
-            # OCR顺序不定, snd[0]点到键盘那个时评论没发出去键盘不收
-            # (陈伯2026-12-30 00:29截图实证, 核验entry unknown)。
-            # 只点最上面那个评论框发送。
-            _snd = min(snd, key=lambda l: l["y"])
-            tap(_snd["x"], _snd["y"]); time.sleep(3); d = room_frame_after_comment_tap(room, ocr_safe()); txt2, _ = panel(d)
-            alog(room, "参加", f"去发表评论后点发送({_snd['x']},{_snd['y']})")
+            # 屏上两个发送: 评论框红按钮(y~794)与键盘绿按钮(y~1319)。
+            # 2026-12-30陈伯23:04: OCR只读到键盘区发送(y~1318), 红按钮
+            # 没读到, min(y)点到键盘退格区评论没发出去真漏1轮。
+            # 只认y<1000的评论框发送; 只剩键盘候选且输入框在屏时,
+            # 点红按钮固定位(636,794), 绝不点键盘区。
+            _red = [l for l in snd if l.get("y", 9999) < 1000]
+            if _red:
+                _snd = min(_red, key=lambda l: l["y"])
+                _sx, _sy = _snd["x"], _snd["y"]
+            elif any(k in txt2 for k in ("点点关注", "点点关", "说点什么", "发表评论")):
+                _sx, _sy = 636, 794
+                alog(room, "参加", "评论发送只读到键盘区候选, 不点键盘, 点红发送固定位(636,794)")
+            else:
+                _sx = None
+                alog(room, "参加", f"评论发送只有键盘区候选{[ (l['x'],l['y']) for l in snd]}且输入框未证实, 不盲点")
+            if _sx is not None:
+                tap(_sx, _sy); time.sleep(3); d = room_frame_after_comment_tap(room, ocr_safe()); txt2, _ = panel(d)
+                alog(room, "参加", f"去发表评论后点发送({_sx},{_sy})")
         if _b3 is not None:
             # batch3开(3-4/3-5): 抖币/钻石/一键支付三处合并一次
             # decide_payment; 账本reserve->落盘->点对应按钮->
@@ -10356,6 +10414,15 @@ def main():
             # batch5: +20s early-void deleted (draw>now kept)
             _keep_after = (time.time() if batch5_module() is not None
                            else time.time() + 20)
+            # 撞轮/守房期间队列轮过期必须记错过(2026-12-30我是晴天+
+            # 陈伯两轮静默过期, 账上看不出来), 不再静默删除。
+            for _exp in [q for q in queue if q["draw"] <= _keep_after]:
+                _ek = (room_key(_exp.get("room", "")), int(_exp.get("draw", 0)))
+                if _ek not in _EXPIRED_QUEUE_SEEN:
+                    _EXPIRED_QUEUE_SEEN.add(_ek)
+                    stats["missed"].append(_exp.get("room"))
+                    alog(_exp.get("room"), "错过",
+                         f"队列轮过期未参加记错过 prize={_exp.get('prize')} draw={iso(_exp.get('draw'))}")
             queue[:] = [q for q in queue if q["draw"] > _keep_after]
             save_queue()
             COORD_BROWSE_DUE[0] = (_brush_state().golden_due_at
