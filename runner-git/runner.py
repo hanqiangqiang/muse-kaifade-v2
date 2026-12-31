@@ -6916,6 +6916,19 @@ def choose_join_btn(btn, clicked_kinds, secs=None):
             return max(groups[k], key=lambda l: l["y"])
     return None
 
+def verify_retry_kinds(btn, clicked_kinds, secs):
+    """核验后补做(纯函数): 面板明确显示任务未达成(task_buttons只留
+    未达成按钮/底部CTA)且剩余足够时, 已点过的评论/粉丝团也允许
+    补点再核验。2026-12-31 21:25旭旭宝宝: 点去发表评论后没读到
+    发送、评论没发, 核验粉丝团已达成/评论未达成剩87秒, 旧逻辑
+    因clicked_kinds含comment拒绝重点, 状态不明守到开奖真漏1轮。
+    剩余<40秒不补(补点+发送+再核验约15秒, 太晚怕跨开奖);
+    付费CTA仍在btn里说明已过付款预检(账本占用时预检已剔除),
+    补点不绕过1钻门。面板读不清时btn为空, 不在此列不盲点。"""
+    if not btn or not secs or secs < 40:
+        return set()
+    return {join_button_kind(b) for b in btn} & set(clicked_kinds or ())
+
 def fan_paid_cta_decision(btn, paid_diamond=0, paid_coin=0):
     """底部粉丝团CTA专用门：只有明确1钻且本轮没有任何支付记录才可点。"""
     if join_button_kind(btn) != "fan_paid":
@@ -7421,6 +7434,14 @@ def _join_panel_inner(room, d, secs, prize):
                 "notification_determined"):
             btn = [b for b in btn if join_button_kind(b) not in
                    ("fan_paid", "fan_shop")]
+        if attempt > 0:
+            _retry = verify_retry_kinds(btn, clicked_kinds, secs)
+            if _retry:
+                alog(room, "参加", f"核验明确未达成{sorted(_retry)}, 剩余{secs}秒足够, 补点再核验(不因已点过拒绝)")
+                clicked_kinds -= _retry
+                # fan_paid/fan_shop补点时fan标记一并清, 否则choose仍按已点fan绕开底部按钮
+                if _retry & {"fan_paid", "fan_shop"}:
+                    clicked_kinds.discard("fan")
         chosen = choose_join_btn(btn, clicked_kinds, secs)
         if btn and chosen is None:
             alog(room, "参加", f"核验后只剩已点过的{sorted(clicked_kinds)}按钮, 不重复点, 状态不明留房守到开奖")
@@ -7645,6 +7666,14 @@ def _join_panel_inner(room, d, secs, prize):
                 _feedback = "success"
             _event("record_feedback", _rid, room, feedback=_feedback)
         snd = [l for l in d.get("lines", []) if l["text"].strip() == "发送"]
+        if not snd and btn_kind(btn[0]["text"]) == "comment":
+            # 2026-12-31 21:25旭旭宝宝: 点去发表评论后首帧没读到发送,
+            # 评论没发且无日志。补读一次再判, 仍无发送记下页面文字,
+            # 交核验未达成补点, 不盲点固定位。
+            time.sleep(1.5); d = room_frame_after_comment_tap(room, ocr_safe()); txt2, _ = panel(d)
+            snd = [l for l in d.get("lines", []) if l["text"].strip() == "发送"]
+            if not snd:
+                alog(room, "参加", f"点评论按钮后补读仍没读到发送, 评论未发, 页面:{txt2[:160]}")
         if snd and btn_kind(btn[0]["text"]) == "comment":
             # 屏上两个发送: 评论框红按钮(y~794)与键盘绿按钮(y~1319)。
             # 2026-12-30陈伯23:04: OCR只读到键盘区发送(y~1318), 红按钮
