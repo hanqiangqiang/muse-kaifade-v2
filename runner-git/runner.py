@@ -3419,6 +3419,47 @@ def record_uncertain_cooldown(room, secs):
     nobag_until[rk] = st["next_scan_at"]; save_room_state()
     return int(st["next_scan_at"] - now)
 
+def queue_countdown_fallback(secs, expected, now):
+    """面板倒计时读不到时用队列真实开奖时刻兜底(纯函数, 2026-12-31
+    21:36旭旭宝宝苹果18pro: 队列知21:38:51开奖, 面板奖品目标明确
+    但countdown=None被判unknown整轮跳过真漏1轮)。页面倒计时优先;
+    读不到且队列轮开奖在未来才用队列时间算剩余, 不编时间。队列
+    已过期/无队列返回(None,'none')交短间隔复读/短复查。"""
+    if secs is not None:
+        return secs, "page"
+    try:
+        draw = float((expected or {}).get("draw") or 0)
+    except (TypeError, ValueError):
+        draw = 0
+    if draw > now:
+        return int(draw - now), "queue"
+    return None, "none"
+
+def record_countdown_unknown_recheck(room, wait_s=60):
+    """目标奖品明确但倒计时复读仍读不到、又无队列开奖时刻: 不编
+    开奖时间, 只记短复查(默认60秒后巡房再看), 不上10分钟不确定
+    冷却(那会把本轮直接拖过开奖)。已有更晚停巡/冷却不缩短。"""
+    rk, st = _rstate(room); now = time.time()
+    until = now + wait_s
+    st["countdown_unknown_until"] = until
+    st["next_scan_at"] = max(st.get("next_scan_at", 0) or 0, until,
+                             st.get("period_skip_until") or 0)
+    nobag_until[rk] = st["next_scan_at"]; save_room_state()
+    return int(st["next_scan_at"] - now)
+
+def record_panelfail_cooldown(room, wait_s=120):
+    """面板打不开同房冷却120秒: 巡房不立刻重进循环(2026-12-31
+    21:43-21:49旭旭宝宝三次进房panelfail)。只拦主动巡查,已入
+    队列轮返房不受影响(队列路径不看next_scan_at)。已有更晚
+    停巡/冷却不缩短。"""
+    rk, st = _rstate(room); now = time.time()
+    until = now + wait_s
+    st["panelfail_until"] = until
+    st["next_scan_at"] = max(st.get("next_scan_at", 0) or 0, until,
+                             st.get("period_skip_until") or 0)
+    nobag_until[rk] = st["next_scan_at"]; save_room_state()
+    return int(st["next_scan_at"] - now)
+
 # 身份读不清暂缓(2026-12-30): 同房连续2次进房名片读不清(每次已复读3次)
 # 就本自然小时不再主动巡查, 整点再看。与奖品自然小时口径分开:
 # 无图标不触发本暂缓(那是record_no_icon的普通冷却); 明确未关注/
@@ -5983,7 +6024,7 @@ def _read_gap_urgent_wait(remaining):
 
 _QUEUE_ENTRY_RETRY_RESULTS = ("ui_unresolved", "ui_unresolved_list",
                               "wrong_room", "retry_queue",
-                              "read_gap_unknown")
+                              "read_gap_unknown", "nobag")
 
 def _queue_entry_retry(remaining, result):
     """队列轮进房阶段读不清是否还应重试(纯函数可单测)。
@@ -5991,7 +6032,10 @@ def _queue_entry_retry(remaining, result):
     回列表13秒, 判定重试时只剩44秒, 旧条件remaining>60直接记错过,
     开奖前没再重试。队列轮已知奖品/开奖时间, 只要剩余>18秒(还能
     进房+点图标+参加)就短间隔重试到开奖前15秒左右; 普通巡房不走
-    这里(expected=None), 口径不变。nobag是完整观察无图标, 不在此列。"""
+    这里(expected=None), 口径不变。nobag队列轮也重试(2026-12-31
+    21:55憨憨金iPhone17剩148秒返房,读屏超时后等30秒无图标完整
+    观察,21:56:33无图标冷却5分钟退房记错过;队列轮图标晚渲染/
+    进房异常不得直接放弃,退房重进重试到开奖前,冷却只适用巡房)。"""
     try:
         remaining = float(remaining)
     except (TypeError, ValueError):
@@ -6126,7 +6170,12 @@ def wait_icon(room, wait=30, selected_return=False, urgent_wait=False):
                 seen = {max(0, round((h["x"] - 58) / 85)): h for h in hits}  # 槽位85px: x58/60同槽,旧/40拆两槽漏收福袋图标(2026-12-29旭旭)
                 collect_until = min(t0 + wait, time.time() + 15)
                 no_new = 0
-                while len(seen) < 3 and time.time() < collect_until and no_new < 2:
+                # 只读到左槽(会员红包)时不等2轮就走: 收满收集窗重扫
+                # 右槽福袋图标晚渲染(2026-12-31 21:43-21:49旭旭宝宝
+                # 三次只读到左槽58,右槽没渲染,点左开会员卡盲点右槽
+                # 空位panelfail循环重进约6分钟;截图右槽确无图标)。
+                while len(seen) < 3 and time.time() < collect_until and (
+                        no_new < 2 or all(h["x"] < 100 for h in seen.values())):
                     _patrol_sleep(2); d2 = ocr_safe()
                     if d2 is None:
                         # 读屏502/通道断不是身份不明(2026-12-30 01:00陈伯:
@@ -6218,7 +6267,7 @@ def _fresh_panel_cands(room, d):
         m = re.fullmatch(r"(\d{1,2})[:：](\d{2})", str(h.get("text", "")).strip())
         return int(m.group(1)) * 60 + int(m.group(2)) if m else -1
     cands = []
-    for h in sorted(icon_hits(d), key=lambda h: (0 if h["x"]>=200 else 1 if h["x"]<100 else 2, -_secs(h))):  # 福袋槽在右227,左59次之,中143多为会员/活动页(陈伯多次实测)
+    for h in sorted(icon_hits(d), key=lambda h: (-h["x"], -_secs(h))):  # 读到的最右槽先点(2026-12-31 21:36旭旭144槽是福袋面板,旧序左58先点开会员卡);左槽会员卡最后
         c = (h["x"], h["y"] - 37)
         if all(abs(c[0] - u[0]) >= 40 for u in cands):
             cands.append(c)
@@ -6236,19 +6285,36 @@ def open_panel(room, hit, prefer_slot=None):
         def _secs(h):
             m = re.fullmatch(r"(\d{1,2})[:：](\d{2})", str(h.get("text", "")).strip())
             return int(m.group(1)) * 60 + int(m.group(2)) if m else -1
-        hits = sorted(hits, key=lambda h: (0 if h["x"]>=200 else 1 if h["x"]<100 else 2, -_secs(h)))  # 右槽福袋优先, 不按最长倒计时先点中槽活动页(00:18陈伯漏轮)
+        hits = sorted(hits, key=lambda h: (-h["x"], -_secs(h)))  # 读到的最右槽真先点,左槽会员卡最后(21:36日志写优先右图标实际先点左槽)
         cands = []
         for h in hits:
             c = (h["x"], h["y"] - 37)  # 点图标图形中心,倒计时文字下方266是底边易被吞
             if all(abs(c[0] - u[0]) >= 40 for u in cands):
                 cands.append(c)
-        # 三人房三图标槽位已多次OCR实测(x=59/144/229,y=235); 只读到一个倒计时时
-        # 误开红包页后必须还能换其他槽位(2026-12-17 01:06/01:08陈伯只读到x=59,
-        # 误开会员红包页后无候选panelfail, 又被120秒查房间隔挡住, 丢轮)。
-        # 仅限已确认在三人房内、且排在OCR最长倒计时之后, 不是未知页面盲点。
-        for c in (((145, 235), (230, 235), (60, 235)) if len(hits) < 2 else ()):  # 只读到1个图标才兜底换槽;已读到2个时第三槽是展馆横幅,盲点开活动页耗时间记panelfail(00:39/00:43陈伯)
-            if all(abs(c[0] - u[0]) >= 40 for u in cands):
-                cands.append(c)
+        if any(k in room for k in ("旭旭宝宝", "陈泽")) and not prefer_slot \
+                and hits and all(h["x"] < 100 for h in hits):
+            # 已知左槽=会员红包页的房只读到左槽: 不先点左槽耗时间
+            # (21:56:48返房剩146秒,21:57:53先点左槽开会员卡,
+            # 21:58:39右槽仍打不开,21:59:14轮确认漏)。直接等/重扫
+            # 右槽福袋图标(倒计时x>=100才算证实存在,图形中心
+            # (x,y-37)点),约12秒不出现判失败不点左槽不盲点空位。
+            alog(room, "点图标", "只读到左槽会员红包图标,不先点左槽,等/重扫右槽福袋图标")
+            for _poll_i in range(6):
+                _patrol_sleep(2); _dp = ocr_safe()
+                if _dp is None or is_live_list(_dp):
+                    continue
+                room_frame(room, _dp)
+                _fresh_hits = [h for h in icon_hits(_dp) if h["x"] >= 100]
+                if _fresh_hits:
+                    alog(room, "点图标",
+                         f"重扫到右槽图标{[(h['text'], h['x'], h['y']) for h in _fresh_hits]},直接点右槽")
+                    return open_panel(room, _fresh_hits)
+            alog(room, "点图标", "重扫约12秒右槽福袋图标未出现,不点左槽会员卡,判面板失败")
+            return None
+        # 只点证实存在的图标,不盲点空槽(2026-12-31 21:44截图:左上
+        # 粉色信封外右槽确无图标,盲点(145,235)无页面耗13秒记
+        # panelfail)。只读到左槽开会员卡关掉后,下方重扫等右槽
+        # 渲染出现才点;始终不出现就判失败入队列/冷却,不点空位。
         if prefer_slot:  # 核验重开: 先点刚才打开面板的同一槽位, 不先试优惠券/人气红包槽位
             cands = [prefer_slot] + [c for c in cands if abs(c[0] - prefer_slot[0]) >= 40]
     else:
@@ -6384,7 +6450,7 @@ def open_panel(room, hit, prefer_slot=None):
             if d2 is None or is_live_list(d2):
                 return None
             fresh = _fresh_panel_cands(room, d2)
-            for _poll_i in range(3):  # 福袋图标晚渲染:关满减/红包页后等新槽位出现再点,不盲点空槽耗6次
+            for _poll_i in range(5):  # 福袋图标晚渲染,重扫右槽约10秒再判失败:关满减/红包页后等新槽位出现再点,不盲点空槽耗6次
                 if _panel_cands_after_bad(fresh, [], tried, _bad_slots):
                     break
                 _patrol_sleep(2); _dp = ocr_safe()
@@ -6409,7 +6475,7 @@ def open_panel(room, hit, prefer_slot=None):
             if d2 is None or is_live_list(d2):
                 return None
             fresh = _fresh_panel_cands(room, d2)
-            for _poll_i in range(3):  # 福袋图标晚渲染:关满减/红包页后等新槽位出现再点,不盲点空槽耗6次
+            for _poll_i in range(5):  # 福袋图标晚渲染,重扫右槽约10秒再判失败:关满减/红包页后等新槽位出现再点,不盲点空槽耗6次
                 if _panel_cands_after_bad(fresh, [], tried, _bad_slots):
                     break
                 _patrol_sleep(2); _dp = ocr_safe()
@@ -8443,7 +8509,61 @@ def handle_panel(room, d, _retry=0, expected=None):
     elif re.search(r"观看直播\s*\d+\s*分钟", txt) and "已达成" not in txt:
         alog(room, "跳过", "有观看时长要求"); return "skip"
     if secs is None:
-        alog(room, "跳过", "倒计时未读到，不参加"); return "fail"
+        # 倒计时读不到不整轮放弃(2026-12-31 21:36旭旭宝宝真漏):
+        # 队列轮奖品目标明确就用队列真实开奖时刻算剩余参加守房;
+        # 巡房发现轮无队列时刻先短间隔复读面板2次, 仍读不到记
+        # 60秒短复查, 不编开奖时间、不上长冷却拖过本轮。
+        _fb_secs, _fb_src = queue_countdown_fallback(
+            secs, expected, time.time())
+        # 观看任务未达成不走兜底直参加(看播规则优先): 先复读拿
+        # 页面倒计时走正常观看判定, 复读不到短复查。
+        _watch_unmet = False
+        if _b5 is not None:
+            _wt = _b5.parse_watch_task(txt, texts(d))
+            if _wt["required_min"] is not None and not (
+                    _wt["watched_s"] is not None
+                    and _wt["watched_s"] >= _wt["required_min"] * 60):
+                _watch_unmet = True
+        if _fb_src == "queue" and _fb_secs is not None \
+                and not _watch_unmet:
+            secs = _fb_secs
+            drawt = iso(float(expected["draw"]))
+            alog(room, "返房",
+                 f"面板倒计时未读到, 奖品{prize}目标明确, 用队列"
+                 f"真实开奖{drawt}算剩余{secs}秒参加守房, 不编时间",
+                 countdown_s=secs, prize=prize, draw_at=drawt)
+            if secs > CFG["return_lead_s"]:
+                # 还没到返房窗口: 本轮已在队列, 不重复入队, 到点
+                # 返房再判; 奖品名读法不同也不另记一条同开奖队列。
+                alog(room, "查房发现",
+                     f"{prize} 队列开奖{drawt}剩余{secs}秒>"
+                     f"{CFG['return_lead_s']}, 已在队列不重复记",
+                     countdown_s=secs, prize=prize, draw_at=drawt)
+                return "queued"
+        elif _retry < 2:
+            alog(room, "查房发现",
+                 f"奖品{prize}目标明确但倒计时未读到, 短间隔复读"
+                 f"面板第{_retry + 1}次, 不直接放弃",
+                 prize=prize)
+            _patrol_sleep(2.5)
+            _d2 = ocr_safe()
+            if _d2 is not None and any(
+                    k in panel(_d2)[0] for k in
+                    ("超级福袋", "福袋奖品", "参与条件", "参与抽奖",
+                     "人已参加", "人已参与")):
+                return handle_panel(room, _d2, _retry=_retry + 1,
+                                    expected=expected)
+            _wait = record_countdown_unknown_recheck(room)
+            alog(room, "跳过",
+                 f"倒计时复读仍未读到且无队列开奖时刻, 记{_wait}秒"
+                 f"短复查, 不编开奖时间")
+            return "fail"
+        else:
+            _wait = record_countdown_unknown_recheck(room)
+            alog(room, "跳过",
+                 f"倒计时复读{_retry}次仍未读到且无队列开奖时刻, "
+                 f"记{_wait}秒短复查, 不编开奖时间")
+            return "fail"
     if secs < 15 and _retry == 0:
         # 2026-12-30用户批准: 剩余15秒以上面板已打开就试参加(琦儿剩22秒曾放弃); <15秒才等开奖后读下一轮
         alog(room, "跳过", f"剩余{secs}秒太紧不点参加，等开奖后读下一轮")
@@ -9268,11 +9388,23 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
             alog(room, "身份保护", f"等图标实际串到{_idec2.get('accounting_room')}, 原房不记无图标冷却, 记错房再找")
             exit_room(room); return "wrong_room"
     if not hit and wm.get("reason") == "read_gap_unknown":
+        if expected is not None:
+            alog(room, "返房", "队列轮读屏盲区没看清, 不记冷却, 退房短间隔重试到开奖前")
+            exit_room(room); return "read_gap_unknown"
         wait_s, _ = record_no_icon(room, complete=False, reason="read_gap_unknown")
         alog(room, "跳过", f"读屏盲区没看清, 不记无图标冷却不计强停, {wait_s}秒后复查")
         exit_room(room); return "read_gap_unknown"
     if not hit and wm.get("reason") == "patrol_deadline":
         exit_room(room); return "patrol_deadline"  # 不计无图标不冷却, 立刻返队列轮
+    if not hit and expected is not None:
+        # 队列轮返房无图标不冷却不放弃: 退房重进短间隔重试到开奖
+        # 前18秒(return_to按_queue_entry_retry判定),冷却只适用巡房。
+        _rem = float(expected.get("draw") or 0) - time.time()
+        alog(room, "返房",
+             f"队列轮等图标未见福袋图标(complete={wm.get('complete')}), "
+             f"剩余{int(_rem)}秒, 不记无图标冷却, 退房重进重试")
+        diag_shot(room, "queue-nobag")
+        exit_room(room); return "nobag"
     if not hit:
         _b5m = globals().get("batch5_module")
         _b5 = _b5m() if _b5m else None
@@ -9320,6 +9452,11 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
         # 队列不重复记。返房面板读清后按页面奖品判定参加/跳过。
         _pf_secs = []
         for _h in (hit if isinstance(hit, list) else [hit]):
+            # 三人房左槽是会员红包倒计时,不得记福袋队列(2026-12-31
+            # 21:59旭旭宝宝队列未知待核疑把会员红包倒计时误记福袋
+            # 轮,返房循环panelfail);只认x>=100槽位倒计时入队列。
+            if is_redpacket(room) and (_h or {}).get("x", 0) < 100:
+                continue
             _m = re.fullmatch(r"(\d{1,2})[:：](\d{2})", str((_h or {}).get("text", "")).strip())
             if _m:
                 _pf_secs.append(int(_m.group(1)) * 60 + int(_m.group(2)))
@@ -9335,6 +9472,8 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
                      f"面板打不开但图标倒计时{max(_pf_secs)}秒已读到, "
                      f"记队列{iso(_pf_draw)}开奖奖品未知待核, 返房再判不编奖品")
         diag_shot(room, "panel-fail")
+        _pf_wait = record_panelfail_cooldown(room)
+        alog(room, "点图标", f"面板打不开,同房巡查冷却{_pf_wait}秒不立刻重进,队列返房不受影响")
         panelfail_streak[0] += 1
         alog(room, "点图标", f"福袋页面连续打开失败{panelfail_streak[0]}次")
         _pf = globals().get("_record_panel_fail_b4")
@@ -9760,7 +9899,7 @@ def return_to(q):
                         alog(room, "返房",
                              "无图标重进/返房重试共用额度已用完, 不再重试")
                         break
-                alog(room, "返房", f"{'队列轮进房读不清短间隔重试' if _urgent else '页面异常' if r.startswith('ui_unresolved') else '进错房重新读列表定位' if r=='wrong_room' else '等更早批次后重读' if r=='retry_queue' else '剩余时间很足'}，退房重进（剩余{int(remaining)}秒, 第{attempt + 1}次）")
+                alog(room, "返房", f"{'队列轮无图标退房重进重试' if r=='nobag' else '队列轮进房读不清短间隔重试' if _urgent else '页面异常' if r.startswith('ui_unresolved') else '进错房重新读列表定位' if r=='wrong_room' else '等更早批次后重读' if r=='retry_queue' else '剩余时间很足'}，退房重进（剩余{int(remaining)}秒, 第{attempt + 1}次）")
                 _b4m = globals().get("batch4_module")
                 c2 = None
                 while True:
