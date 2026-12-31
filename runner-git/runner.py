@@ -2689,6 +2689,8 @@ COUPON_SLOTS = set()  # 误开优惠券的槽位x, 核验重开避开(D批)
 stats = {"discovered": 0, "joined": 0, "join_remaining": [], "stay_secs": [], "missed": [], "rounds": []}
 visited_at = {}
 panelfail_streak = [0]
+_LAST_PANEL_BAD_SLOTS = set()  # 本次open_panel已证实红包/满减槽x, 其倒计时不记福袋队列
+_LAST_PANEL_NO_FUDAI = [False]  # 本次只有红包图标/右槽福袋图标未出现=无福袋轮, 不是面板打不开
 ui_unresolved_streak = [0]  # 2026-12-24用户定: 连续3次读不到就关闭抖音进程重开
 # 2026-12-26用户定: 5分钟探活。华为抖音无响应弹窗挡54分钟, 列表标题
 # 还在程序以为在列表页空转, 进房失败(ui_unresolved_list)又清零计数。
@@ -5816,7 +5818,14 @@ def host_state(room, d):
             if room and len(str(room)) >= 2 and str(room)[:2] in t:
                 return t
         if len(names) == 1:
-            return names[0]["text"].strip() or None
+            _t = names[0]["text"].strip()
+            # 名牌区只剩一行长标题/活动字样(2026-12-31蒙安夫返房
+            # 身份误判): 不是主播名片, 按读不清不拦, 不冒充他人
+            # 触发未关注拦截; 短名片照旧返回走身份判定。
+            if len(_t) > 10 or (re.search(r"专场|直播间|福袋|年终|大促|电瓶车|摩托车", _t)
+                                and str(room) not in _t):
+                return None
+            return _t or None
         return None
 
     _b4m = globals().get("batch4_module")
@@ -6126,7 +6135,12 @@ def wait_icon(room, wait=30, selected_return=False, urgent_wait=False):
             last_kind = "list_page" if is_live_list(d) else ("loading" if any(k in " ".join(texts(d)) for k in ("加载中", "正在加载", "网络异常", "点击重试")) else ("in_room" if page_stable(d) else "unknown"))
             if last_kind == "in_room" and not same_host(room, d):
                 if host_state(room, d) == "other":
-                    raise RoomLost("房内名片确属他人，停止等图标")
+                    _idec = (globals().get("_LAST_IDENTITY_DECISION")
+                             or [None])[0] or {}
+                    raise RoomLost(
+                        "房内名片确属他人，停止等图标"
+                        f"(actual={_idec.get('actual_host')},"
+                        f"action={_idec.get('action')})")
                 _unknown_streak += 1
                 if _unknown_streak >= 3:
                     raise RoomLost("房内名片连续3次没读清，停止等图标")
@@ -6278,6 +6292,7 @@ def open_panel(room, hit, prefer_slot=None):
     # 打开->返回; 误开券->关券后复核图标位置并换边, 不重复同坐标/同侧;
     # 未打开->换边一次。最多3次, 两边都试过就停, 不原地循环误开券。
     hits = hit if isinstance(hit, list) else [hit]
+    _LAST_PANEL_BAD_SLOTS.clear(); _LAST_PANEL_NO_FUDAI[0] = False
     _bag_tap_new_attempt(room)  # 重返/新尝试给新预算,不被上次点满6次拦
     if is_redpacket(room):
         # 三人房福袋约10分钟一轮, 红包/会员图标倒计时不到1分钟;
@@ -6309,7 +6324,8 @@ def open_panel(room, hit, prefer_slot=None):
                     alog(room, "点图标",
                          f"重扫到右槽图标{[(h['text'], h['x'], h['y']) for h in _fresh_hits]},直接点右槽")
                     return open_panel(room, _fresh_hits)
-            alog(room, "点图标", "重扫约12秒右槽福袋图标未出现,不点左槽会员卡,判面板失败")
+            alog(room, "点图标", "重扫约12秒右槽福袋图标未出现,不点左槽会员卡,判无福袋轮(只有会员红包图标)")
+            _LAST_PANEL_NO_FUDAI[0] = True
             return None
         # 只点证实存在的图标,不盲点空槽(2026-12-31 21:44截图:左上
         # 粉色信封外右槽确无图标,盲点(145,235)无页面耗13秒记
@@ -6441,7 +6457,7 @@ def open_panel(room, hit, prefer_slot=None):
             # 误开就关掉换下一个, 不把红包页当福袋页, 也不让下一次点按被关页消耗
             # (2026-12-14 23:05: 先点红包页未认出, 点福袋图标那一下只关了红包页)。
             # 陈泽/旭旭会员红包含iPhone, 会员页不在此关; 人气红包页三人房都关。
-            _bad_slots.add(cx); COUPON_SLOTS.add(cx); _taps[0] = max(0, _taps[0]-1); _bag_tap_refund(room)
+            _bad_slots.add(cx); _LAST_PANEL_BAD_SLOTS.add(cx); COUPON_SLOTS.add(cx); _taps[0] = max(0, _taps[0]-1); _bag_tap_refund(room)
             alog(room, "点图标", f"({cx},{cy})打开的是红包页不是福袋页，关掉换下一个图标 页文:{txt[:80]}", t0)
             # 实测点上方空白关不掉, 返回键关页不退房(2026-12-14 22:58)
             if _is_guarding(): return None
@@ -6468,7 +6484,7 @@ def open_panel(room, hit, prefer_slot=None):
             # 钻石页关掉, 再点中槽会员红包, 两槽都记坏记panelfail退房,
             # 01:09/01:12重复进房同错连漏): 交回handle_panel按奖品分类
             # 跳过/参加, 不关真面板、不记打开失败。
-            _bad_slots.add(cx); COUPON_SLOTS.add(cx); _taps[0] = max(0, _taps[0]-1); _bag_tap_refund(room)
+            _bad_slots.add(cx); _LAST_PANEL_BAD_SLOTS.add(cx); COUPON_SLOTS.add(cx); _taps[0] = max(0, _taps[0]-1); _bag_tap_refund(room)
             alog(room, "点图标", f"({cx},{cy})打开的是满减/钻石页, 关掉换下一个图标", t0)
             if _is_guarding(): return d
             key(4); _patrol_sleep(3); d2 = ocr_safe(); room_frame(room, d2)
@@ -6491,6 +6507,13 @@ def open_panel(room, hit, prefer_slot=None):
         # (2026-12-30 23:47旭旭145槽未打开后fresh左槽底边又误开红包页)
         fresh = _fresh_panel_cands(room, d)
         cands = _panel_cands_after_bad(fresh, cands, tried, _bad_slots)
+    if _bad_slots and _orig_cands and all(
+            any(abs(c[0] - b) < 40 for b in _bad_slots)
+            for c in _orig_cands):
+        # 读到的图标全证实是红包/满减页(2026-12-31 22:11旭旭宝宝
+        # 141团粉+58会员): 本房当前无福袋轮, 不是面板打不开,
+        # 其倒计时不得记未知队列返房循环。
+        _LAST_PANEL_NO_FUDAI[0] = True
     return None
 
 def diamond_fee(txt):
@@ -9446,6 +9469,15 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
     if _clear is not None:
         _clear(room, expected)
     d = open_panel(room, hit)
+    if d is None and _LAST_PANEL_NO_FUDAI[0]:
+        # 只有红包图标/右槽福袋图标未出现=当前无福袋轮, 不是面板
+        # 打不开: 不记未知队列、不计panelfail streak/报警。巡房
+        # 冷却120秒再访; 队列返房交return_to按nobag重试到开奖前
+        # (奖品未读清不参加, 面板读清目标才参加)。
+        _pf_wait = record_panelfail_cooldown(room)
+        alog(room, "点图标",
+             f"只有红包图标无福袋轮, 不记未知队列不报警, 巡查冷却{_pf_wait}秒")
+        exit_room(room); return "nobag"
     if d is None:
         # 面板打不开但图标倒计时已读到(2026-12-31 20:42憨憨金14:05):
         # 记队列提醒返房再判奖品, 奖品标未知待核不编; 已有同房近开奖
@@ -9456,6 +9488,11 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
             # 21:59旭旭宝宝队列未知待核疑把会员红包倒计时误记福袋
             # 轮,返房循环panelfail);只认x>=100槽位倒计时入队列。
             if is_redpacket(room) and (_h or {}).get("x", 0) < 100:
+                continue
+            # 已证实红包/满减槽的倒计时不是福袋轮(22:11旭旭141
+            # 团粉红包倒计时误记22:15未知队列, 返房右槽始终不出现)
+            if any(abs((_h or {}).get("x", 0) - _b) < 40
+                   for _b in _LAST_PANEL_BAD_SLOTS):
                 continue
             _m = re.fullmatch(r"(\d{1,2})[:：](\d{2})", str((_h or {}).get("text", "")).strip())
             if _m:

@@ -250,6 +250,19 @@ def keyword_name_match(a, b):
         if long_.startswith(short) and long_[len(short):].isdigit():
             return False
         return True
+    # 双向截断变体(2026-12-31蒙安夫妇): 列表读'安夫妇'(首字被挡)、
+    # 队列/名片读'蒙安夫..'(尾字截断), 两边都不完整包含对方, 旧法
+    # 判串房/确属他人。只认边缘重叠: 一方后缀=另一方前缀, 重叠>=2字
+    # 且>=短方长度-1, 重叠不是同字重复(小小不算), 带数字尾巴不走
+    # 这条(小小101防误认不变)。
+    if min(len(na), len(nb)) <= 4 and not na[-1].isdigit() \
+            and not nb[-1].isdigit():
+        for x, y in ((na, nb), (nb, na)):
+            for k in range(min(len(x), len(y)) - 1, 1, -1):
+                ov = x[-k:]
+                if ov == y[:k] and k >= min(len(na), len(nb)) - 1 \
+                        and len(set(ov)) > 1:
+                    return True
     return False
 
 
