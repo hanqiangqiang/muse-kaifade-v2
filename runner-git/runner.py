@@ -8097,13 +8097,30 @@ def _join_panel_inner(room, d, secs, prize):
     stats["missed"].append(room)
     return False
 
+def prize_read_clear(kind, expected=None, room=None):
+    """产品一定要读清(2026-12-31用户定): 参加/记参加/守房前奖品必须
+    读清并判定目标。页面分类target算读清; 简化已参与页奖品段缺失时,
+    队列里此前读清的目标奖品(非未知待核/非panel_fail_unknown)也算。
+    未知/不确定/只读到倒计时一律不算, 只许记未知待核返房重试读清。"""
+    if kind == "target":
+        return True
+    exp = expected or {}
+    ep = str(exp.get("prize") or "")
+    if ep and ep != "未知待核" and exp.get("page_kind") != "panel_fail_unknown":
+        return bool(is_target_prize(ep, room, ep))
+    return False
+
 @_round_scope
-def join_panel(room, d, secs, prize):
+def join_panel(room, d, secs, prize, prize_clear=False):
     """统一异常出口(2026-12-17收尾): 已点参加/可能已参加(点击前已落盘
     possibly_joined)之后任何通信异常(点参加/发送/付费确认tap抛错、核验关/重开
     tap抛错、读屏/ocr超时502、bridge/adb断、stay内异常)一律接到核验未知/
     状态不明守房: 守到开奖、零回列表、零退房、不补记成功、不重复点参加。
     未点参加(无未过期pj)异常保持原样上抛, 不误守。"""
+    if not prize_clear:
+        # 断言门: 调用方必须已把奖品读清判定目标才许进参加入口。
+        alog(room, "跳过", f"产品未读清判定目标(奖品={prize}), 不参加不记参加不守房, 只重试读清")
+        return False
     try:
         return _join_panel_inner(room, d, secs, prize)
     except RoomLost as exc:
@@ -8303,6 +8320,14 @@ def handle_panel(room, d, _retry=0, expected=None):
                  f"不继承已付/已参加资格")
         return handle_panel(room, d, _retry=1)
     if _already:
+        _kind_already = classify_panel(txt, seg, room)
+        if not prize_read_clear(_kind_already, expected, room):
+            alog(room, "跳过",
+                 f"已参与页但产品未读清(分类={_kind_already} 奖品={prize}), "
+                 "不记参加不守房冒充, 返房重试读清, 读不清放弃记错过/未知")
+            return "fail"
+        if _kind_already != "target" and expected and expected.get("prize"):
+            prize = expected["prize"]  # 队列此前读清的目标奖品记账
         if CFG.get("mode") == "live" and secs:
             _post_join_record(room, True, True, time.time() + secs)
             res = stay(room, time.time() + secs, prize, confirmed=True)
@@ -8371,7 +8396,9 @@ def handle_panel(room, d, _retry=0, expected=None):
             return "retry_queue"
     is_target = (_kind == "target")
     if afternoon_value_active() and not is_target:
-        _eligible, _val = afternoon_value_eligible(txt, seg, prize)
+        # 产品读清门: 分类不确定时价值字样可能来自背景/聊天, 不放行。
+        _eligible, _val = ((None, None) if _kind == "uncertain"
+                           else afternoon_value_eligible(txt, seg, prize))
         _min = float(CFG.get("afternoon_value_min") or 2000)
         if _eligible is None:
             _uw = record_uncertain_cooldown(room, secs)
@@ -8387,7 +8414,7 @@ def handle_panel(room, d, _retry=0, expected=None):
              countdown_s=secs, prize=prize)
     if is_target:
         record_target_prize(room, prize)
-    if not CFG.get("all_prizes") and not is_target:
+    if not is_target:  # 产品读清门: all_prizes也不得放行未知/非目标参加或入队守房
         if False:  # 整房放行已删(Codex四轮): 会员红包只在is_target_prize认标记, 陈伯洗衣液等非目标照常跳过
             pass
         elif _kind == "uncertain":
@@ -8695,7 +8722,7 @@ def handle_panel(room, d, _retry=0, expected=None):
             queue.sort(key=lambda q: q["draw"]); save_queue()
         alog(room, "查房发现", f"剩余{secs}秒>{CFG['join_at_s']}记队列离开巡房, 不房内干等")
         return "queued"
-    _joined = join_panel(room, d, secs, prize)
+    _joined = join_panel(room, d, secs, prize, prize_clear=bool(is_target))
     if _joined:
         return "joined"
     if _ROUND.get().pop("member_card_no_button", None) and _retry == 0:
