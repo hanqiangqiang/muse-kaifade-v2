@@ -550,6 +550,7 @@ def _b1_maybe_hourly():
 _BATCH_MODS = {}
 _LAST_REOPEN = [None]        # make_reopen_result of the last force-stop
 _LAST_FORCE_DECISION = [None]
+_QUEUE_ENTRY_RETRY = [None]  # draw epoch of queue round in entry-retry; defers unreadable-3 close
 _COUPON_CLOSE_FAILS = {}     # context -> consecutive coupon close fails
 _LAST_REOPEN_LOGGED = [None]
 _B3_DEP_WARNED = [False]
@@ -5445,6 +5446,11 @@ def navigate_to_list():
                     unreadable_streak_before=ui_unresolved_streak[0],
                     independent_failure=True)
                 ui_unresolved_streak[0] = _dec["unreadable_streak"]
+                if (_dec["close_douyin"] and _queue_retry_draw()
+                        and _dec.get("category") == "unreadable"):
+                    alog("列表页", "通道断恢复",
+                         "回列表失败但队列轮进房重试中, 强停延后不打断本轮")
+                    return None
                 if _dec["close_douyin"]:
                     alog("列表页", "通道断恢复",
                          f"连续回列表失败3次且强停判定命中({_dec['reason']}), "
@@ -5949,6 +5955,42 @@ def _read_gap_urgent_wait(remaining):
     if remaining <= 18 or remaining > 120:
         return None
     return max(3.0, min(15.0, remaining - 15.0))
+
+_QUEUE_ENTRY_RETRY_RESULTS = ("ui_unresolved", "ui_unresolved_list",
+                              "wrong_room", "retry_queue",
+                              "read_gap_unknown")
+
+def _queue_entry_retry(remaining, result):
+    """队列轮进房阶段读不清是否还应重试(纯函数可单测)。
+    2026-12-31 20:27黄子韬iPhone18: 剩76秒返房, 进房补读14秒+
+    回列表13秒, 判定重试时只剩44秒, 旧条件remaining>60直接记错过,
+    开奖前没再重试。队列轮已知奖品/开奖时间, 只要剩余>18秒(还能
+    进房+点图标+参加)就短间隔重试到开奖前15秒左右; 普通巡房不走
+    这里(expected=None), 口径不变。nobag是完整观察无图标, 不在此列。"""
+    try:
+        remaining = float(remaining)
+    except (TypeError, ValueError):
+        return False
+    return result in _QUEUE_ENTRY_RETRY_RESULTS and remaining > 18
+
+def _queue_icon_wait(remaining, default=30):
+    """队列轮已进房时等图标窗口封顶(纯函数): 剩余<45秒不再等满
+    30秒拖过开奖, 只等到开奖前15秒留面板+参加时间; 剩余>=45秒
+    用默认30秒。返回(wait_s, urgent)。"""
+    try:
+        remaining = float(remaining)
+    except (TypeError, ValueError):
+        return default, False
+    if remaining >= 45:
+        return default, False
+    return max(1.0, min(float(default), remaining - 15.0)), True
+
+def _queue_retry_draw():
+    draw = _QUEUE_ENTRY_RETRY[0]
+    try:
+        return float(draw) if draw and float(draw) - time.time() > 18 else None
+    except (TypeError, ValueError):
+        return None
 
 def wait_icon(room, wait=30, selected_return=False, urgent_wait=False):
     """返回 (hits, d, meta): meta含icon_first_seen_s(首次可见秒数, 供50次样本校准)、
@@ -8559,6 +8601,27 @@ def note_room_read_result(room, result, expected=None):
             _independent = _last_unread[0] != _frame_key
             if _independent:
                 _last_unread[0] = _frame_key
+        _defer_draw = (expected or {}).get("draw") or _queue_retry_draw()
+        try:
+            _defer = bool(_defer_draw) and float(_defer_draw) - time.time() > 18
+        except (TypeError, ValueError):
+            _defer = False
+        if _defer:
+            # 队列轮进房重试期间不强停打断本轮: 计数保留(封顶3),
+            # 强停延后到本轮重试结束(剩余<=18秒)后按原规则判定;
+            # 普通巡房expected=None且无队列重试时不走这里。
+            if _independent:
+                ui_unresolved_streak[0] = min(
+                    3, ui_unresolved_streak[0] + 1)
+            _LAST_FORCE_DECISION[0] = {
+                "action": "record_only_no_close", "close_douyin": False,
+                "category": "unreadable",
+                "unreadable_streak": ui_unresolved_streak[0],
+                "reason": "queue_entry_retry_defer_force_stop"}
+            alog(room, "读不到计数",
+                 f"真读不清计数{ui_unresolved_streak[0]}/3次 "
+                 "队列轮进房重试中, 强停延后不打断本轮")
+            return False
         _dec = _b2_decide(
             _b2, room=room, entry_point="unreadable_3",
             category="unreadable",
@@ -8636,6 +8699,9 @@ def note_room_read_result(room, result, expected=None):
         alog(room, "通道断恢复", "连续3次读不到但正在守房, 不强停抖音")
         return False
     _now = time.time()
+    if expected is not None and expected.get("draw", 0) - _now > 18:
+        alog(room, "通道断恢复", "连续3次读不到但队列轮进房重试中, 强停延后不打断本轮")
+        return False
     if expected is not None and expected.get("draw", 0) - _now < 60:
         alog(room, "通道断恢复", "连续3次读不到但本轮剩余不足60秒, 不强停拖过开奖")
         return False
@@ -9080,7 +9146,12 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
         _entered_at = globals().get("_ENTERED_AT")
         if _entered_at is not None:
             _entered_at[room] = time.time()
-        hit, d, wm = wait_icon(room, icon_wait_for(room), selected_return=expected is not None)
+        _iw, _iw_urgent = icon_wait_for(room), False
+        if expected is not None:
+            _iw, _iw_urgent = _queue_icon_wait(
+                float(expected.get("draw") or 0) - time.time(), _iw)
+        hit, d, wm = wait_icon(room, _iw, selected_return=expected is not None,
+                               urgent_wait=_iw_urgent)
         # 队列轮临近开奖读屏盲区: 不退房放弃, 留房短间隔重试等图标
         # (2026-12-31 20:13黄子韬漏轮)。普通巡房expected=None口径不变。
         while (not hit and expected is not None
@@ -9559,6 +9630,10 @@ def return_to(q):
     _find_deadline = (_b5m2().find_card_deadline(q["draw"], time.time())
                       if _b5m2 is not None and _b5m2() is not None
                       else q["draw"] - 40)
+    if q["draw"] - time.time() < 120:
+        # 临近开奖找卡不许吃到开奖前5秒: 留进房+参加时间
+        _find_deadline = min(_find_deadline,
+                             max(time.time(), q["draw"] - 20))
     coords = (find_in_list(room, deadline=_find_deadline, record=q)
               if _b4m is not None and _b4m() is not None
               else find_in_list(room, deadline=_find_deadline))
@@ -9577,65 +9652,96 @@ def return_to(q):
         return
     if q["draw"] - time.time() < 35:
         alog(room, "返房", f"剩余{int(q['draw']-time.time())}秒太紧，仍尝试进房")
-    for attempt in range(2):
-        r = check_room(room, coords[0], coords[1], claimed=True, expected=q)
-        remaining = q["draw"] - time.time()
-        if r == "low_gate_deferred":
-            q["_claim_retry_at"] = time.time() + 15
-            return "defer_prize"
-        if r == "room_blocked":
-            alog(room, "返房", "身份不明，停止旧房操作，按返房余量决定重试或记错过")
-            if remaining > 120 and not q.get("_return_retries"): return "retain"
-            alog(room, "返房", "身份不明不再重试，参加情况待查")
-            return
-        if r not in ("nobag", "ui_unresolved", "ui_unresolved_list", "wrong_room", "retry_queue", "read_gap_unknown"):
-            # 读到别的批次被跳过/面板失败但队列目标轮还远: 保留条目重返一次, 不许吃掉
-            if r in ("skip", "fail", "panelfail") and remaining > 120:
-                alog(room, "返房", f"本趟结果{r}但队列目标轮还剩{int(remaining)}秒, 保留队列重返一次")
-                return "retain"
-            return
-        # 页面稳定没图标不盲目重进; 页面异常/等更早批次后没读到面板/剩余很足才重进一次
-        if attempt == 0 and (r in ("ui_unresolved", "ui_unresolved_list", "wrong_room", "retry_queue", "read_gap_unknown") and remaining > 60 or remaining > CFG["join_at_s"] + 60):
-            _use_retry = globals().get("_no_icon_use_return_retry")
-            if _use_retry is not None and not _use_retry(room, q):
-                # batch5 5.5: shared quota already used by no-icon
-                # reentry; no second retry on the same quota.
-                alog(room, "返房",
-                     "无图标重进/返房重试共用额度已用完, 不再重试")
-                break
-            alog(room, "返房", f"{'页面异常' if r.startswith('ui_unresolved') else '进错房重新读列表定位' if r=='wrong_room' else '等更早批次后重读' if r=='retry_queue' else '剩余时间很足'}，退房重进一次（剩余{int(remaining)}秒）")
-            _b4m = globals().get("batch4_module")
-            _fd2 = (_b5m2().find_card_deadline(q["draw"], time.time())
-                    if _b5m2 is not None and _b5m2() is not None
-                    else q["draw"] - 40)
-            c2 = (find_in_list(room, deadline=_fd2, record=q)
-                  if _b4m is not None and _b4m() is not None
-                  else find_in_list(room, deadline=_fd2))
-            _b2 = batch2_module()
-            if _b2 is not None:
-                # batch2开(2-13): 重试前过decide_return_retry;
-                # 无新坐标绝不沿用旧coords点按(旧回落删除)。
-                _rdec = _b2.decide_return_retry(
-                    True, force_stop_decision=_LAST_FORCE_DECISION[0],
-                    reopen_result=_LAST_REOPEN[0], old_coord=coords,
-                    fresh_coord=c2,
-                    fresh_coord_from_post_reopen_frame=bool(c2))
-                alog(room, "返房",
-                     f"返房重试判定 action={_rdec['action']} "
-                     f"reason={_rdec['reason']} fresh={c2}")
+    attempt = 0
+    r = None
+    _QUEUE_ENTRY_RETRY[0] = q["draw"]
+    try:
+        while True:
+            r = check_room(room, coords[0], coords[1], claimed=True, expected=q)
+            remaining = q["draw"] - time.time()
+            if r == "low_gate_deferred":
+                q["_claim_retry_at"] = time.time() + 15
+                return "defer_prize"
+            if r == "room_blocked":
+                alog(room, "返房", "身份不明，停止旧房操作，按返房余量决定重试或记错过")
+                if remaining > 120 and not q.get("_return_retries"): return "retain"
+                alog(room, "返房", "身份不明不再重试，参加情况待查")
+                return
+            if r not in ("nobag", "ui_unresolved", "ui_unresolved_list", "wrong_room", "retry_queue", "read_gap_unknown"):
+                # 读到别的批次被跳过/面板失败但队列目标轮还远: 保留条目重返一次, 不许吃掉
+                if r in ("skip", "fail", "panelfail") and remaining > 120:
+                    alog(room, "返房", f"本趟结果{r}但队列目标轮还剩{int(remaining)}秒, 保留队列重返一次")
+                    return "retain"
+                return
+            # 队列轮进房读不清: 剩余>18秒就重试到开奖前15秒左右,
+            # 不再被旧remaining>60+只重试一次夹死(2026-12-31 20:27
+            # 黄子韬剩44秒被记错过)。其余情况保持旧口径: 页面异常/
+            # 剩余很足才重进一次, 无图标不盲目重进。
+            _urgent = _queue_entry_retry(remaining, r)
+            if _urgent or (attempt == 0 and (r in ("ui_unresolved", "ui_unresolved_list", "wrong_room", "retry_queue", "read_gap_unknown") and remaining > 60 or remaining > CFG["join_at_s"] + 60)):
+                if not _urgent:
+                    _use_retry = globals().get("_no_icon_use_return_retry")
+                    if _use_retry is not None and not _use_retry(room, q):
+                        # batch5 5.5: shared quota already used by no-icon
+                        # reentry; no second retry on the same quota.
+                        alog(room, "返房",
+                             "无图标重进/返房重试共用额度已用完, 不再重试")
+                        break
+                alog(room, "返房", f"{'队列轮进房读不清短间隔重试' if _urgent else '页面异常' if r.startswith('ui_unresolved') else '进错房重新读列表定位' if r=='wrong_room' else '等更早批次后重读' if r=='retry_queue' else '剩余时间很足'}，退房重进（剩余{int(remaining)}秒, 第{attempt + 1}次）")
+                _b4m = globals().get("batch4_module")
+                c2 = None
+                while True:
+                    _fd2 = (_b5m2().find_card_deadline(q["draw"], time.time())
+                            if _b5m2 is not None and _b5m2() is not None
+                            else q["draw"] - 40)
+                    if _urgent:
+                        _fd2 = min(_fd2, max(time.time(), q["draw"] - 20))
+                    c2 = (find_in_list(room, deadline=_fd2, record=q)
+                          if _b4m is not None and _b4m() is not None
+                          else find_in_list(room, deadline=_fd2))
+                    remaining = q["draw"] - time.time()
+                    if c2 or not _queue_entry_retry(remaining, r):
+                        break
+                    # 列表一时没找到卡但还够参加: 短间隔再找, 不记错过,
+                    # 绝不沿用旧坐标盲点
+                    alog(room, "返房", f"队列轮重试找卡未找到但剩余{int(remaining)}秒, 1.5秒后再找")
+                    _patrol_sleep(min(1.5, max(0.1, remaining - 18)))
+                _b2 = batch2_module()
+                if _b2 is not None:
+                    # batch2开(2-13): 重试前过decide_return_retry;
+                    # 无新坐标绝不沿用旧coords点按(旧回落删除)。
+                    _rdec = _b2.decide_return_retry(
+                        True, force_stop_decision=_LAST_FORCE_DECISION[0],
+                        reopen_result=_LAST_REOPEN[0], old_coord=coords,
+                        fresh_coord=c2,
+                        fresh_coord_from_post_reopen_frame=bool(c2))
+                    alog(room, "返房",
+                         f"返房重试判定 action={_rdec['action']} "
+                         f"reason={_rdec['reason']} fresh={c2}")
+                    if not c2:
+                        if remaining > 120:
+                            return "retain"
+                        break
+                    coords = c2
+                    attempt += 1
+                    continue
                 if not c2:
-                    if remaining > 120:
-                        return "retain"
                     break
                 coords = c2
+                attempt += 1
                 continue
-            if c2: coords = c2
-            continue
-        break
+            break
+    finally:
+        _QUEUE_ENTRY_RETRY[0] = None
     if q["draw"] - time.time() > 120:
         alog(room, "返房", "本趟未参加但队列目标轮还远, 保留队列重返一次")
         return "retain"
-    alog(room, "返房", "图标未出现且不满足重进条件，记错过去下一间"); stats["missed"].append(room)
+    if r in _QUEUE_ENTRY_RETRY_RESULTS:
+        diag_shot(room, "queue-entry-unreadable", force=True)
+        alog(room, "返房", f"队列轮进房读不清重试到开奖前{max(0, int(q['draw'] - time.time()))}秒仍没读清, 不盲点, 截图留证记错过/状态不明")
+    else:
+        alog(room, "返房", "图标未出现且不满足重进条件，记错过去下一间")
+    stats["missed"].append(room)
 
 PAY_KEYS = ["立即支付", "放弃支付", "继续支付", "实付", "收银台", "确认付款", "立即抢购"]
 DESKTOP_KEYS = ("小艺建议", "VMALL", "华为商城", "华为视频", "应用市场", "畅连")

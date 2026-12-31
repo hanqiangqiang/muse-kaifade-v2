@@ -397,12 +397,22 @@ class Handler(BaseHTTPRequestHandler):
         def fn():
             path = urlparse(self.path).path
             if path == "/health":
-                try:
-                    r = adb("shell", "echo", "ok", timeout=TIMEOUT_PROBE)
-                    ok = r.stdout.strip() == b"ok"
-                except AdbError:
-                    ok = False
-                body = {"ok": ok, "device": SERIAL}
+                # Health must not queue behind a 15s screencap on the
+                # device lock and then hold the lock itself delaying
+                # the next OCR (2026-12-31 20:31 /health took 17.6s
+                # queued; memory pressure made every adb spawn slow).
+                # If a device op is in flight, report busy without
+                # touching adb; only probe when the lock is free.
+                if not _device_lock.acquire(blocking=False):
+                    body = {"ok": True, "device": SERIAL, "busy": True}
+                else:
+                    _device_lock.release()
+                    try:
+                        r = adb("shell", "echo", "ok", timeout=TIMEOUT_PROBE)
+                        ok = r.stdout.strip() == b"ok"
+                    except AdbError:
+                        ok = False
+                    body = {"ok": ok, "device": SERIAL}
                 if STEPFRAMES is not None and STEPFRAMES.enabled:
                     body["stepframe"] = STEPFRAMES.stats()
                     body["process"] = process_status()
