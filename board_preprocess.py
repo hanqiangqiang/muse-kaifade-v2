@@ -243,6 +243,7 @@ def parse_actions(root, key, today):
         _days = [(_base + datetime.timedelta(days=d)).strftime("%Y%m%d")
                  for d in (-1, 0, 1)]
     rounds, missed, shots, ushshots, guard_rounds = [], 0, [], [], []
+    missed_detail = []
     confirmed_rounds = []
     seen, seen_m, seen_s, seen_us, seen_g, confirmed_keys = set(), set(), set(), set(), set(), set()
     _lines = []
@@ -262,7 +263,7 @@ def parse_actions(root, key, today):
         return str(v or "")[:10].replace("-", "")
     if True:
         for line in _lines:
-            if not _b7 and ('"错过"' not in line and '"轮次汇总"' not in line
+            if not _b7 and ('"错过"' not in line and '记错过' not in line and '"轮次汇总"' not in line
                     and '"参加成功' not in line and '"守房' not in line):
                 continue
             try:
@@ -270,13 +271,36 @@ def parse_actions(root, key, today):
             except Exception:
                 continue
             act = o.get("action")
-            if act == "错过":
+            _res = str(o.get("result") or "")
+            # 错过终态统一计数(2026-12-31 dot第61轮): 旧只认act=错过,
+            # 黄子韬两轮act=返房result=记错过漏记。终态才计: act错过/
+            # 返房图标未出现记错过/列表未找到记错过/队列读不清记错过;
+            # 身份保护原轮记错过再找、身份不明按余量决定记错过非终态不计。
+            _terminal_missed = act == "错过" or (
+                act == "返房" and "记错过" in _res and
+                "按返房余量决定" not in _res)
+            if _terminal_missed:
                 if _b7 and _draw_day(o.get("draw_at") or o.get("ts_start")) != today:
                     continue
-                k = (o.get("room"), o.get("prize"),
-                     o.get("draw_at") or o.get("ts_start"), o.get("result"))
+                _draw = o.get("draw_at") or o.get("ts_start")
+                _prize = o.get("prize")
+                if not _prize and "prize=" in _res:
+                    _prize = _res.split("prize=", 1)[1].split(" draw=")[0].strip()
+                if not _prize or "未知" in str(_prize):
+                    _cat = "unknown_prize"
+                elif "直播已结束" in _res or "host_ended" in _res:
+                    _cat = "host_ended"
+                else:
+                    _cat = "target_missed"
+                if "直播已结束" in _res or "host_ended" in _res:
+                    _cat = "host_ended"
+                k = (o.get("room"), str(_draw)[:16], _cat)
                 if k not in seen_m:
                     seen_m.add(k); missed += 1
+                    missed_detail.append({
+                        "room": o.get("room"), "prize": _prize,
+                        "draw_at": _draw, "category": _cat,
+                        "reason": _res[:160]})
             elif act == "轮次汇总" and o.get("draw_at") and \
                     (not _b7 or _draw_day(o.get("draw_at")) == today):
                 k = (o.get("room"), o.get("prize"), o.get("draw_at"))
@@ -329,7 +353,8 @@ def parse_actions(root, key, today):
     guard_rounds.sort(key=lambda x: x["draw_at"])
     if not _b7:
         return rounds, missed, shots, ushshots, guard_rounds
-    return rounds, missed, shots, ushshots, guard_rounds, confirmed_rounds
+    return (rounds, missed, shots, ushshots, guard_rounds,
+            confirmed_rounds, missed_detail)
 
 
 def run_state():
@@ -1086,6 +1111,8 @@ def build(today):
         if parsed is not None:
             (rounds, missed, shots, ushshots, guard_rounds,
              *confirmed_rounds) = parsed
+            _missed_detail = (confirmed_rounds[1]
+                              if len(confirmed_rounds) > 1 else [])
             confirmed_rounds = confirmed_rounds[0] if confirmed_rounds else []
             attach(rounds, shots, set(), b7=mod is not None)
             stats_rounds = ((status or {}).get("stats") or {}).get("rounds") or []
@@ -1108,6 +1135,14 @@ def build(today):
                     match_shot(shots, guard["room"], draw_dt, set()))
             dev["today_rounds"] = rounds
             dev["today_missed"] = missed
+            dev["today_missed_detail"] = {
+                "target_missed": sum(1 for m in _missed_detail
+                                     if m["category"] == "target_missed"),
+                "unknown_prize": sum(1 for m in _missed_detail
+                                     if m["category"] == "unknown_prize"),
+                "host_ended": sum(1 for m in _missed_detail
+                                  if m["category"] == "host_ended"),
+                "items": _missed_detail}
             dev["today_complete"] = True
             merged, score = merge_and_score(
                 rounds, stats_rounds, suggestions, guard_rounds,
