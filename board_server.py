@@ -158,8 +158,17 @@ def plain_head(text):
             cut = i
     return re.sub(r"[\s,，、:：;；'\"]+$", "", text[:cut]).strip()
 
+INTERNAL_STATUS_MARKERS = (
+    "资格表", "已关注直播间检查", "关注=", "日志节流", "claim_attempt",
+    "claim_release", "effective_config", "巡房清单", "列表房间[",
+    "触发检查", "通道断恢复", "runner启动", "协同",
+)
+def _is_internal_status_text(text):
+    t = str(text or "")
+    return any(m in t for m in INTERNAL_STATUS_MARKERS)
+
 def clean_note(text):
-    if not text:
+    if not text or _is_internal_status_text(text):
         return None
     head = plain_head(str(text).strip())
     return head if len(head) >= 2 else None
@@ -170,6 +179,8 @@ def clean_doing(text):
     t = str(text).strip()
     if not t:
         return None
+    if _is_internal_status_text(t):
+        return "巡房"
     if re.search(r"runner", t, re.I):
         return "抽奖程序已结束" if "结束" in t else None
     head = plain_head(t)

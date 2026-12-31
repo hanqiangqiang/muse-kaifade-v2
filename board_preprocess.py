@@ -1041,6 +1041,34 @@ def apply_overrides(key, merged, suggestions):
     return merged2, score
 
 
+
+# 内部日志不得进看板主状态（2026-12-31 09:56 华为卡关注=是串外露）：
+# runner重启时资格表检查成为最新动作，status.doing/last被内部文本占用，
+# 预处理整包嵌入status前先清洗，主状态只留人话。
+_INTERNAL_STATUS_MARKERS = (
+    "资格表", "已关注直播间检查", "关注=", "日志节流", "claim_attempt",
+    "claim_release", "effective_config", "巡房清单", "列表房间[",
+    "触发检查", "通道断恢复", "runner启动", "协同",
+)
+def _is_internal_status_text(text):
+    t = str(text or "")
+    return any(m in t for m in _INTERNAL_STATUS_MARKERS)
+def sanitize_status(status):
+    if not isinstance(status, dict):
+        return status
+    out = dict(status)
+    doing, last = str(out.get("doing") or ""), str(out.get("last") or "")
+    if _is_internal_status_text(doing) or _is_internal_status_text(last):
+        guard = out.get("guard") if isinstance(out.get("guard"), dict) else None
+        if guard and guard.get("room"):
+            out["doing"] = "守房"
+        elif out.get("queue") or out.get("queue_next"):
+            out["doing"] = "排队等返房"
+        else:
+            out["doing"] = "巡房"
+        out["last"] = "正在巡房找福袋" if out["doing"] == "巡房" else None
+    return out
+
 def build(today):
     suggestions = {}
     sug = load_json(SUGGEST)
@@ -1050,7 +1078,7 @@ def build(today):
     for key, label, root in DEVICES:
         status = load_json(os.path.join(root, "state", "status-now.json"))
         parsed = parse_actions(root, key, today)
-        dev = {"key": key, "label": label, "status": status,
+        dev = {"key": key, "label": label, "status": sanitize_status(status),
                "today_rounds": [], "today_missed": 0, "today_complete": False,
                "guard_shot": None, "run_state": None,
                "merged_rounds": [], "score": None}
