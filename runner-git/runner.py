@@ -5934,7 +5934,23 @@ def room_frame_after_comment_tap(room, d):
     return room_frame(room, d)  # 抛RoomLost, 保持原保护
 
 
-def wait_icon(room, wait=30, selected_return=False):
+def _read_gap_urgent_wait(remaining):
+    """队列轮读屏盲区留房重试的单次等图标秒数(纯函数可单测)。
+    2026-12-31 20:13黄子韬iPhone18: 剩73秒进房,等图标30秒盲区13秒,
+    剩26秒被按普通巡房口径退房记120秒复查,确认漏轮。队列轮已知奖品/
+    开奖时间且剩余<=120秒时退房重进已来不及(退房+找卡+进房+再等30秒),
+    应留在房里短间隔重试读屏/图标;留到开奖前15秒为止(再晚点开面板+
+    参加也来不及,不盲点)。剩余>120秒不走这里,仍按原口径退房重进/
+    保留队列;剩余<=18秒不再重试,交调用方截图记错过。"""
+    try:
+        remaining = float(remaining)
+    except (TypeError, ValueError):
+        return None
+    if remaining <= 18 or remaining > 120:
+        return None
+    return max(3.0, min(15.0, remaining - 15.0))
+
+def wait_icon(room, wait=30, selected_return=False, urgent_wait=False):
     """返回 (hits, d, meta): meta含icon_first_seen_s(首次可见秒数, 供50次样本校准)、
     complete(完整观察且页面稳定, 无图标才可计数)、ui_unresolved(页面未加载完整)。"""
     ensure_screen_awake(room)
@@ -5946,8 +5962,8 @@ def wait_icon(room, wait=30, selected_return=False):
     # 读到福袋卡片(福袋里有/福袋免费抢/左上角福袋)证明本房有福袋、倒计时未渲染时延长到65秒,
     # 真无福袋房不延长、不拖巡房。
     _b6wait = batch6_module()
-    if _b6wait is not None:
-        wait = _b6wait.icon_wait_s()  # 30秒无延长, 旧延长分支隔离
+    if _b6wait is not None and not urgent_wait:
+        wait = _b6wait.icon_wait_s()  # 30秒无延长, 旧延长分支隔离; urgent_wait=队列轮盲区留房短重试, 用调用方给的短窗口
     deadline = t0 + wait; _extended = False
     _b4m = globals().get("batch4_module")
     _read_scope = None
@@ -9065,6 +9081,24 @@ def _check_room(room, ax, ay, claimed=False, expected=None):
         if _entered_at is not None:
             _entered_at[room] = time.time()
         hit, d, wm = wait_icon(room, icon_wait_for(room), selected_return=expected is not None)
+        # 队列轮临近开奖读屏盲区: 不退房放弃, 留房短间隔重试等图标
+        # (2026-12-31 20:13黄子韬漏轮)。普通巡房expected=None口径不变。
+        while (not hit and expected is not None
+               and wm.get("reason") == "read_gap_unknown"):
+            _rem = float(expected.get("draw") or 0) - time.time()
+            _uw = _read_gap_urgent_wait(_rem)
+            if _uw is None:
+                if _rem <= 18:
+                    diag_shot(room, "read-gap-urgent", force=True)
+                    alog(room, "跳过",
+                         f"队列轮读屏盲区留房重试到开奖前{max(0,int(_rem))}秒仍没看清图标, "
+                         "不盲点, 截图留证记错过/状态不明")
+                break
+            alog(room, "等图标",
+                 f"队列轮读屏盲区但开奖只剩{int(_rem)}秒, 不退房放弃, "
+                 f"留房再等{int(_uw)}秒重试读屏/图标")
+            hit, d, wm = wait_icon(room, _uw, selected_return=True,
+                                   urgent_wait=True)
     elif _estate == "list":
         hit, wm = None, {"reason": "list_page", "complete": False, "ui_unresolved": True}
     else:
