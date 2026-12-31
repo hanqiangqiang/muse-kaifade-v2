@@ -3035,7 +3035,7 @@ def explicit_non_target_product(seg):
     t = normalize_prize_text(seg or "") if "normalize_prize_text" in globals() else (seg or "")
     for p in EXPLICIT_NON_TARGET_PRODUCTS:
         if p.lower() in t.lower():
-            if p in ("FreeBuds", "面霜", "香水", "洗护组合", "洗护"):
+            if p in ("电动自行车", "电瓶车", "电动车", "摩托车", "FreeBuds", "面霜", "香水", "洗护组合", "洗护"):
                 if is_target_prize(t):
                     continue  # 混奖保留原目标名称，避免清洗后丢失手机门禁依据。
                 # seg 可能还带任务、评论或赠品，新增词只认主奖正文。

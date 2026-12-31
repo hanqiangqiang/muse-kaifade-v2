@@ -441,7 +441,7 @@ def prize_category(text, room=None):
     # 会员红包标记不整房放行。
     for prod in EXPLICIT_NON_TARGET_PRODUCTS:
         if prod.lower() in t.lower():
-            if prod in ("FreeBuds", "面霜", "香水", "洗护组合", "洗护") and re.search(
+            if prod in ("电动自行车", "电瓶车", "电动车", "摩托车", "FreeBuds", "面霜", "香水", "洗护组合", "洗护") and re.search(
                     r"iPhone|苹果\s*(?:1[678]|Duo|Air|手机)", t, re.I):
                 continue  # 混奖保留目标名称, 不误停iPhone轮
             return "other_product"
