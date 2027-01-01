@@ -604,8 +604,8 @@ Windows 本地有华为和小米各自的 Git 仓库。后续修改和部署记�
 
 - [看板源码分支](https://github.com/hanqiangqiang/muse-kaifade-v2/tree/board)
 - [看板 README](https://github.com/hanqiangqiang/muse-kaifade-v2/blob/board/README.md)
-- [看板服务代码](https://github.com/hanqiangqiang/muse-kaifade-v2/blob/board/board_server.py)
-- [看板预处理代码](https://github.com/hanqiangqiang/muse-kaifade-v2/blob/board/board_preprocess.py)
+- [看板服务代码](https://github.com/hanqiangqiang/muse-kaifade-v2/blob/main/board/board_server.py)
+- [看板预处理代码](https://github.com/hanqiangqiang/muse-kaifade-v2/blob/main/board/board_preprocess.py)
 
 ### 8.2 看板数据从哪里来
 
