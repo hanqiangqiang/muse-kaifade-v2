@@ -349,6 +349,35 @@ def summarize(rounds):
                         or "没抽中" in str(r.get("result") or "")
                         or r.get("won")))
         and not r.get("excluded"))
+    # unknown/lost/pending与_score_b7同cohort同口径单列(2027-01-02晚
+    # dot三层漏unknown: numbers层此前无这三字段, actual又因漏传字段
+    # 只剩confirmed, 三层对不上还报reconciled)。未确认+actual+结果
+    # 明确=未确认守完计lost不挂unknown; 未确认守房/参加无定性=
+    # unknown+pending; 人工定性计lost/won不挂pending。
+    unknown = lost = pending = 0
+    for r in rounds:
+        if r.get("excluded") or r.get("manual_label") in ("exclude", "excluded"):
+            continue
+        res = str(r.get("result") or "")
+        explicit_lost = any(k in res for k in ("未中", "没中", "未抽中", "没抽中"))
+        confirmed_r = bool(r.get("program_confirmed") or r.get("confirmed"))
+        manual = r.get("manual_label")
+        if not confirmed_r and r.get("actual_joined") and (explicit_lost or r.get("won")):
+            if not r.get("won"):
+                lost += 1
+        elif not confirmed_r and manual not in ("lost", "won") \
+                and (r.get("joined") or r.get("guard")):
+            unknown += 1; pending += 1
+        elif manual in ("lost", "won"):
+            if manual == "lost":
+                lost += 1
+        elif r.get("joined"):
+            if r.get("won"):
+                pass
+            elif explicit_lost:
+                lost += 1
+            else:
+                pending += 1
     return {
         "rounds": len(rounds),
         "joined": joined, "joined_raw": joined_raw,
@@ -358,6 +387,7 @@ def summarize(rounds):
         "program_confirmed": confirmed,
         "actual_joined": actual_joined,
         "unconfirmed_done": unconfirmed_done,
+        "unknown": unknown, "lost": lost, "pending": pending,
         "guard": cnt(lambda r: r.get("guard")),
         "draw_done": cnt(lambda r: r.get("draw_done")),
         "won": cnt(lambda r: r.get("won") and not r.get("excluded")),
@@ -391,7 +421,9 @@ def three_number_sets(rounds):
         sum(s[f] for s in dev.values()) == total[f]
         and sum(s[f] for s in pri.values()) == total[f]
         for f in ("rounds", "joined", "joined_raw", "confirmed",
-                  "confirmed_raw", "guard", "draw_done", "won",
+                  "confirmed_raw", "actual_joined", "unconfirmed_done",
+                  "unknown", "lost", "pending",
+                  "guard", "draw_done", "won",
                   "excluded", "unknown_prize", "manual_lost"))
     return {"total": total, "by_device": dev, "by_prize": pri,
             "reconciled": reconciled}

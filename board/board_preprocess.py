@@ -497,6 +497,25 @@ def parse_actions(root, key, today):
                          "result": "", "confirmed": True})
     # 汇总轮次按同房间+真实开奖时间对确认行：对上=True，对不上=False（状态不明，
     # 不贴成功图）。stats 轮次自带 confirmed，合并时任一为 True 即确认。
+    # 核验阶段结果弹窗已存是诊断行(2027-01-02 20:20彩虹: 诊断
+    # draw20:20:51奖品空, 轮次汇总draw20:20:54同轮), 同房±180秒
+    # 已有正式汇总时不单独成轮防双计; 无汇总时保留作唯一证据。
+    def _diag_capture(r):
+        return str(r.get("result") or "").startswith("核验阶段结果弹窗已存")
+    _formal = [r for r in rounds if not _diag_capture(r)]
+    def _has_formal(r):
+        rdt = parse_iso(r.get("draw_at"))
+        if rdt is None:
+            return False
+        for f in _formal:
+            if f.get("room") != r.get("room"):
+                continue
+            fdt = parse_iso(f.get("draw_at"))
+            if fdt is not None and abs((fdt - rdt).total_seconds()) <= 180:
+                return True
+        return False
+    rounds = [r for r in rounds
+              if not (_diag_capture(r) and _has_formal(r))]
     for r in rounds:
         if r.get("confirmed") is None:
             r["confirmed"] = (r.get("room"), r.get("draw_at")) in confirmed_keys
@@ -1012,8 +1031,9 @@ def _day_summary_b7(mod, merged):
     sc = _score_b7(merged or [])
     return confirmed, prizes, {k: sc[k] for k in
             ("joined", "joined_raw", "confirmed", "confirmed_raw",
-             "guard", "draw_done", "won", "excluded", "unknown_prize",
-             "manual_lost", "rounds")}
+             "actual_joined", "unconfirmed_done", "unknown", "lost",
+             "pending", "guard", "draw_done", "won", "excluded",
+             "unknown_prize", "manual_lost", "rounds")}
 
 def history_calendar(today, devices, suggestions):
     mod = _brushboard()
@@ -1346,6 +1366,9 @@ def build(today):
                         "device": key, "room": r.get("room"),
                         "draw_at": r.get("draw_at"),
                         "joined": bool(r.get("joined")),
+                        "actual_joined": bool(r.get("actual_joined")),
+                        "result": r.get("result"),
+                        "guard": bool(r.get("guard")),
                         "draw_done": bool(r.get("draw_done")),
                         "program_confirmed": bool(r.get("confirmed")),
                         "guard": bool(r.get("guard")),
