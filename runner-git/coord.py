@@ -692,6 +692,16 @@ def try_join_claim(device_id, room_key, room, draw, now=None, prefer_peer=False,
                  if v.get("protected") or v.get("draw", 0) > now - 600}
         key = f"{room_key(room or '')}|{int(draw)}|{account}"
         old = joins.get(key)
+        if old is None:
+            # dot132: return claim draw .896 vs join .267 cross a second
+            # boundary -> int keys differ, old key残留. Reuse own same
+            # room/account claim within 90s under its original key.
+            for _k, _v in joins.items():
+                if (_v.get("owner") == device_id and _v.get("account") == account
+                        and strict_room_key(_v.get("room")) == strict_room_key(room)
+                        and abs(float(_v.get("draw") or 0) - float(draw)) <= 90
+                        and _v.get("claim_token")):
+                    old = _v; key = _k; break
         # 2026-12-29漏轮修: 返房认领与参加认领同台同轮, 页面倒计时重算
         # 开奖差几秒(<=90)是同一轮, 复用自己认领不算撞车; 自己protected
         # 同样复用。旧逻辑要求开奖浮点逐字相等, 小小101 20:31被自己挡下。
