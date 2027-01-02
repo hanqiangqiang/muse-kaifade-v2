@@ -4883,8 +4883,18 @@ def wait_for_patrol_queue(max_wait_s, full_wait=False):
         _probe_legit_end()
 
 def _wait_for_patrol_queue_inner(max_wait_s, full_wait=False):
-    start = time.time()
+    start = time.time(); _hb = start
     while time.time() - start < max(0.0, max_wait_s):
+        # dot144: 合法等待写进度心跳(actions+status), watchdog按
+        # actions停更>120秒判log_stale, 长等待每45秒报剩余防反复触发
+        if time.time() - _hb >= 45:
+            _hb = time.time()
+            try:
+                alog("列表页", "合法等待进度",
+                     f"等待剩余{max(0.0, max_wait_s - (_hb - start)):.0f}秒 "
+                     f"full_wait={bool(full_wait)}")
+            except Exception:
+                pass
         import_user_queue()
         peer = refresh_patrol_peer()
         blocked, nxt, to_return = patrol_deadline(

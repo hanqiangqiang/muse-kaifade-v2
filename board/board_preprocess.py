@@ -291,7 +291,7 @@ def parse_actions(root, key, today):
                      r"Samsung|一加|OnePlus|真我|realme|手机", _t, re.I):
             return "other_phone"
         return "other" if _t else None
-    _diag, _structured_at = [], []
+    _diag, _structured_at, _panel, _yield_ev = [], [], [], []
     for _line in _lines:
         try:
             _o = json.loads(_line)
@@ -300,6 +300,18 @@ def parse_actions(root, key, today):
         _pz, _dr = _prize_draw(_o)
         if _o.get("action") == "返房" and _pz and _dr:
             _diag.append((_o.get("room"), _ts_of(_dr), _pz, _dr))
+        # dot144历史对账: 真实面板证据(带prize+draw_at字段的读奖品/
+        # 轮次记录)与队列取舍让位证据, 只用于旧版终态对齐分类,
+        # 不单独触发统计(新诊断仍不计)。
+        if _o.get("prize") and _o.get("draw_at"):
+            _panel.append((_o.get("room"), _ts_of(_o.get("draw_at")),
+                           _o.get("prize"), _o.get("draw_at")))
+        if _o.get("action") == "队列取舍":
+            _ym = re.search(r"先返.+?,\s*(\S+)\s+(.+?)让位\s*$",
+                            str(_o.get("result") or ""))
+            if _ym:
+                _yield_ev.append((_ym.group(1), _ym.group(2).strip(),
+                                  _ts_of(_o.get("ts_start"))))
         if _o.get("action") == "错过" and _o.get("disposition") and \
                 _o.get("round_uid"):
             _structured_at.append((_o.get("room"),
@@ -344,10 +356,23 @@ def parse_actions(root, key, today):
                             _near.sort()
                             _prize, _draw = _near[0][1], _near[0][2]
                 if not _aligned_skip:
+                    # dot144: 旧终态奖品未知待核不列目标漏; 有队列
+                    # 取舍让位证据(同房同奖品开奖在让位后15分钟内)
+                    # 的旧终态归yielded不算目标漏(09:15/11:16样本)。
+                    _unknown_prize = str(_prize or "").strip() in (
+                        "未知待核", "未知", "待核")
+                    _yielded_ev = _legacy and _prize and _ref_ts and any(
+                        _rm == o.get("room") and _pz2 == _prize and _t
+                        and -60 <= _ref_ts - _t <= 900
+                        for _rm, _pz2, _t in _yield_ev)
                     _disp = o.get("disposition") or (
+                        "yielded" if _yielded_ev else
                         "host_ended" if ("直播已结束" in _res or
                                          "host_ended" in _res) else
-                        "missed" if _prize else "unknown")
+                        "unknown" if _unknown_prize or not _prize else
+                        "missed")
+                    if _unknown_prize:
+                        _prize = None
                     if _disp == "host_ended":
                         _cat = "host_ended"
                     elif _disp == "yielded":
@@ -368,8 +393,32 @@ def parse_actions(root, key, today):
                             "draw_at": _draw, "category": _cat,
                             "prize_class": _prize_class(_prize),
                             "disposition": _disp,
-                            "round_uid": o.get("round_uid"),
+                            "round_uid": o.get("round_uid") or ("%s:%s" % (o.get("room"), str(_draw)[:16])),
                             "legacy_aligned": bool(_legacy),
+                            "reason": _res[:160]})
+            elif act == "返房" and "记错过/状态不明" in _res:
+                # dot144: 旧版返房终态(14:22彩虹红米)无act=错过记录,
+                # 按真实面板证据对齐: 同房面板开奖在终态后180秒内
+                # 才计1条目标漏; 无面板证据不虚补, 与已有终态按
+                # 房+开奖分钟去重不双计。新版诊断文案不含此串。
+                _ts = _ts_of(o.get("ts_start"))
+                _near = [(_t, _pz2, _dr2) for _rm, _t, _pz2, _dr2
+                         in _panel if _rm == o.get("room") and _t and _ts
+                         and -30 <= _t - _ts <= 180]
+                if _near and (not _b7 or _draw_day(_near[0][2]) == today):
+                    _near.sort()
+                    _pz2, _dr2 = _near[0][1], _near[0][2]
+                    k2 = (o.get("room"), str(_dr2)[:16])
+                    if k2 not in seen_m:
+                        seen_m.add(k2); missed += 1
+                        missed_detail.append({
+                            "room": o.get("room"), "prize": _pz2,
+                            "draw_at": _dr2, "category": "target_missed",
+                            "prize_class": _prize_class(_pz2),
+                            "disposition": "missed",
+                            "round_uid": "%s:%s" % (o.get("room"),
+                                                    str(_dr2)[:16]),
+                            "legacy_aligned": True,
                             "reason": _res[:160]})
             elif act in ("轮次汇总", "结果补账") and o.get("draw_at") and \
                     (not _b7 or _draw_day(o.get("draw_at")) == today):
@@ -1359,7 +1408,27 @@ def _write_board_process_status(name):
 
 def _board_missing_check(statuses,last_valid=None):
     return _unified.board_missing(statuses,datetime.datetime.now(TZ),last_valid) if _unified else None
+_LOCK_FH = None
+def _acquire_single_writer():
+    """dot144: preprocess唯一写入者。文件锁被占说明已有活进程在写
+    board-data.json, 本进程直接退出不双写(重启回归根因)。"""
+    global _LOCK_FH
+    try:
+        _LOCK_FH = open(os.path.join(HERE, "preprocess.lock"), "a+")
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(_LOCK_FH.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(_LOCK_FH, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except Exception:
+        return False
+
 def main():
+    if "--once" not in sys.argv and not _acquire_single_writer():
+        log("another preprocess writer holds lock pid=%d, exit" % os.getpid())
+        return
     _write_board_process_status("board-preprocess")
     once = "--once" in sys.argv
     while True:
@@ -1401,7 +1470,7 @@ def main():
                         if os.path.exists(tmp):
                             f.close()
                             os.unlink(tmp)
-                log("ok rounds=%s ms=%d" % (
+                log("ok pid=%d rounds=%s ms=%d" % (os.getpid(),
                     {k: len(v["merged_rounds"]) for k, v in data["devices"].items()},
                     int((time.time() - t0) * 1000)))
         except Exception as e:
