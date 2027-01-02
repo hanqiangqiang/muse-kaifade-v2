@@ -282,24 +282,26 @@ def parse_actions(root, key, today):
             if _terminal_missed:
                 if _b7 and _draw_day(o.get("draw_at") or o.get("ts_start")) != today:
                     continue
-                _draw = o.get("draw_at") or o.get("ts_start")
+                _draw = o.get("draw_at") or (_res.split("draw=",1)[1].split()[0] if "draw=" in _res else None) or o.get("ts_start")
                 _prize = o.get("prize")
                 if not _prize and "prize=" in _res:
                     _prize = _res.split("prize=", 1)[1].split(" draw=")[0].strip()
-                if not _prize or "未知" in str(_prize):
-                    _cat = "unknown_prize"
-                elif "直播已结束" in _res or "host_ended" in _res:
+                _disp = o.get("disposition") or ("host_ended" if ("直播已结束" in _res or "host_ended" in _res) else None)
+                if _disp == "host_ended":
                     _cat = "host_ended"
+                elif _disp == "yielded":
+                    _cat = "yielded"
+                elif not _prize or "未知" in str(_prize) or _disp == "unknown":
+                    _cat = "unknown_prize"
                 else:
                     _cat = "target_missed"
-                if "直播已结束" in _res or "host_ended" in _res:
-                    _cat = "host_ended"
-                k = (o.get("room"), str(_draw)[:16], _cat)
+                k = (o.get("round_uid") or (o.get("room"), str(_draw)[:16], _cat))
                 if k not in seen_m:
                     seen_m.add(k); missed += 1
                     missed_detail.append({
                         "room": o.get("room"), "prize": _prize,
                         "draw_at": _draw, "category": _cat,
+                        "disposition": _disp, "round_uid": o.get("round_uid"),
                         "reason": _res[:160]})
             elif act in ("轮次汇总", "结果补账") and o.get("draw_at") and \
                     (not _b7 or _draw_day(o.get("draw_at")) == today):
@@ -1183,6 +1185,8 @@ def build(today):
                                      if m["category"] == "unknown_prize"),
                 "host_ended": sum(1 for m in _missed_detail
                                   if m["category"] == "host_ended"),
+                "yielded": sum(1 for m in _missed_detail
+                               if m["category"] == "yielded"),
                 "items": _missed_detail}
             dev["today_complete"] = True
             merged, score = merge_and_score(

@@ -1604,13 +1604,13 @@ def _patrol_main_b6(rooms, d):
                 return True
             continue
         if sel["action"] in ("wait_cooldown", "temporarily_unable"):
-            wait_s = max(1.0, min(60.0, sel["wait_until"] - now))
+            wait_s = max(1.0, _all_cooldown_wait_s(sel["wait_until"], now, [q["draw"] for q in queue]))
             alog("列表页", "巡房清单",
                  f"{'本次暂时无法继续(非整遍完成)' if sel['action'] == 'temporarily_unable' else '只剩冷却房'} "
                  f"empty_reason={sel.get('empty_reason')} "
                  f"下次处理{iso(sel['wait_until'])} "
                  f"合法等待{wait_s:.0f}秒 {_patrol_counts_text(cl)}")
-            if probe_no_progress(rooms, legit_wait=True):
+            if probe_no_progress(rooms, legit_wait=True, all_cooldown=not queue):
                 return True
             wait_for_patrol_queue(wait_s)
             return True
@@ -2823,6 +2823,25 @@ def alog(room, action, result, t0=None, **kw):
         obj["throttled"] = True
     write_status(room, action, result)
     return obj
+
+_MISSED_TERMINAL_SEEN=set()
+def _missed_terminal(q, disposition, reason):
+    """dot142: 错过终态统一携带原队列prize/draw_at/round_uid/disposition,
+    同轮多出口只记一次。disposition: missed/yielded/host_ended/unknown"""
+    q=q or {}; room=q.get("room") or "未知房"; draw=q.get("draw") or q.get("draw_epoch") or 0
+    uid=q.get("round_uid") or q.get("stable_round_id") or f"{room_key(room)}:{int(draw)}"
+    if uid in _MISSED_TERMINAL_SEEN: return False
+    _MISSED_TERMINAL_SEEN.add(uid)
+    alog(room,"错过",f"{reason} prize={q.get('prize')} draw={iso(draw) if draw else ''} disposition={disposition}",
+         prize=q.get("prize"), draw_at=iso(draw) if draw else None,
+         round_uid=uid, disposition=disposition)
+    stats["missed"].append(room); return True
+def _all_cooldown_wait_s(wait_until, now, queue_draws=()):
+    """空队列全冷却: 睡到deadline(封顶300秒保供给刷新), 有队列不越返房时刻"""
+    w=max(0.0,min(300.0,float(wait_until)-float(now)))
+    for d in queue_draws or ():
+        w=min(w,max(0.0,float(d)-180.0-float(now)))
+    return w
 
 def clog(event, detail):
     _append("channel", {"ts": iso(), "event": event, "detail": detail, "code_ver": CODE_VER})
@@ -8709,8 +8728,7 @@ def _join_panel_inner(room, d, secs, prize):
                  countdown_s=secs, prize=prize, draw_at=iso(draw_epoch))
             for q in list(queue):
                 if q["draw"] < draw_epoch + 90 and abs(q["draw"] - draw_epoch) > 90:
-                    stats["missed"].append(q["room"])
-                    alog(q["room"], "错过", "守房撞时间，记错过"); queue.remove(q)
+                    _missed_terminal(q,"yielded","守房撞时间主动让位，记错过"); queue.remove(q)
                 elif q.get("draw") == (_ROUND.get().get("claim") or {}).get("claim_draw") and canon_room(q.get("room","")) == canon_room(room):
                     queue.remove(q)  # 同房同批次重复队列(OCR变体), 不是错过; 他房同时间不删, 留给撞时间记错过
             save_queue()
@@ -10585,7 +10603,7 @@ def return_to(q):
         if remaining > 140 and q.get("_return_retries", 0) < 1:
             alog(room, "返房", f"列表4屏未找到房间但剩余{int(remaining)}秒, 保留队列再找一次")
             return "retain"
-        alog(room, "返房", "列表未找到房间或找房超时，记错过继续队列"); stats["missed"].append(room)
+        alog(room, "返房", "列表未找到房间或找房超时，记错过继续队列"); _missed_terminal(q,"missed","列表未找到房间或找房超时记错过")
         if q.get("shared_from") == "user" and _b5_on:
             globals().get("_user_reminder_notify", lambda *a: alog(a[0], "用户提醒通知", a[3]))(room, q["draw"], "not_found",
                                   f"返房找卡未找到{room}, 不自搜不自关注")
@@ -10603,7 +10621,7 @@ def return_to(q):
                 q["_claim_retry_at"] = time.time() + 15
                 return "defer_prize"
             if r == "host_ended":
-                alog(room, "返房", f"主播已结束直播(host_ended) prize={q.get('prize')} draw={iso(q['draw'])},不记错过不算程序漏轮")
+                _missed_terminal(q,"host_ended","主播已结束直播(host_ended)不算程序漏轮")
                 return
             if r == "room_blocked":
                 alog(room, "返房", "身份不明，停止旧房操作，按返房余量决定重试或记错过")
@@ -10684,7 +10702,7 @@ def return_to(q):
         alog(room, "返房", f"队列轮进房读不清重试到开奖前{max(0, int(q['draw'] - time.time()))}秒仍没读清, 不盲点, 截图留证记错过/状态不明")
     else:
         alog(room, "返房", f"图标未出现且不满足重进条件，记错过去下一间 prize={q.get('prize')} draw={iso(q['draw'])} category={'unknown_prize' if not q.get('prize') or '未知' in str(q.get('prize')) else 'target_missed'}")
-    stats["missed"].append(room)
+    _missed_terminal(q,"missed" if q.get('prize') and '未知' not in str(q.get('prize')) else "unknown","队列轮终态记错过")
 
 PAY_KEYS = ["立即支付", "放弃支付", "继续支付", "实付", "收银台", "确认付款", "立即抢购"]
 DESKTOP_KEYS = ("小艺建议", "VMALL", "华为商城", "华为视频", "应用市场", "畅连")
@@ -10989,7 +11007,7 @@ def recover_possibly_joined(status_snapshot=None):
         _ENTRY_FROM_FOLLOWED_LIST[0] = False
         _ROUND.reset(token)
 
-def probe_no_progress(rooms, now=None, legit_wait=False):
+def probe_no_progress(rooms, now=None, legit_wait=False, all_cooldown=False):
     """5分钟探活(2026-12-26用户定, 2026-12-27改定): 先查抖音
     无响应弹窗, 认出真弹窗才点关闭重开。合法扫列表/全冷却/排队
     等待(legit_wait)只检查不强停, 检查后5分钟内不重复读屏;
@@ -11054,7 +11072,7 @@ def probe_no_progress(rooms, now=None, legit_wait=False):
         # 产出就报警(巡房停摆曾被合法等待掩盖近2小时)。只报警,
         # 不强停; 强停仍走上面的无响应弹窗判定。10分钟限频。
         _no_output_s = now - _last_business_progress[0]
-        if not _guarding and _no_output_s >= 600 and \
+        if not _guarding and not all_cooldown and _no_output_s >= 600 and \
                 now - _BIZ_ALERTED.get("patrol_no_entry_output", 0) > 600:
             _BIZ_ALERTED["patrol_no_entry_output"] = now
             _alert("PATROL_NO_ENTRY_OUTPUT", room="列表页",
@@ -11123,7 +11141,7 @@ def probe_no_progress(rooms, now=None, legit_wait=False):
         return True
     if legit_wait:
         _no_output_s = now - _last_business_progress[0]
-        if _no_output_s >= 600 and \
+        if not all_cooldown and _no_output_s >= 600 and \
                 now - _BIZ_ALERTED.get("patrol_no_entry_output", 0) > 600:
             _BIZ_ALERTED["patrol_no_entry_output"] = now
             _alert("PATROL_NO_ENTRY_OUTPUT", room="列表页",
@@ -11503,9 +11521,7 @@ def main():
                 _ek = (room_key(_exp.get("room", "")), int(_exp.get("draw", 0)))
                 if _ek not in _EXPIRED_QUEUE_SEEN:
                     _EXPIRED_QUEUE_SEEN.add(_ek)
-                    stats["missed"].append(_exp.get("room"))
-                    alog(_exp.get("room"), "错过",
-                         f"队列轮过期未参加记错过 prize={_exp.get('prize')} draw={iso(_exp.get('draw'))}")
+                    _missed_terminal(_exp,"missed","队列轮过期未参加记错过")
             queue[:] = [q for q in queue if q["draw"] > _keep_after]
             save_queue()
             COORD_BROWSE_DUE[0] = (_brush_state().golden_due_at
