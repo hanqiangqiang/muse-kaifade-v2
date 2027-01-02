@@ -307,11 +307,14 @@ def parse_actions(root, key, today):
             _panel.append((_o.get("room"), _ts_of(_o.get("draw_at")),
                            _o.get("prize"), _o.get("draw_at")))
         if _o.get("action") == "队列取舍":
-            _ym = re.search(r"先返.+?,\s*(\S+)\s+(.+?)让位\s*$",
+            _ym = re.search(r"先返\S+\s+(.+?),\s*(\S+)\s+(.+?)让位\s*$",
                             str(_o.get("result") or ""))
             if _ym:
-                _yield_ev.append((_ym.group(1), _ym.group(2).strip(),
-                                  _ts_of(_o.get("ts_start"))))
+                # 小修: 同时记让位对象奖品; 对象未知(08:15先返未知待核)
+                # 不强行归yielded, 记证据缺口
+                _yield_ev.append((_ym.group(2), _ym.group(3).strip(),
+                                  _ts_of(_o.get("ts_start")),
+                                  _ym.group(1).strip()))
         if _o.get("action") == "错过" and _o.get("disposition") and \
                 _o.get("round_uid"):
             _structured_at.append((_o.get("room"),
@@ -361,15 +364,25 @@ def parse_actions(root, key, today):
                     # 的旧终态归yielded不算目标漏(09:15/11:16样本)。
                     _unknown_prize = str(_prize or "").strip() in (
                         "未知待核", "未知", "待核")
-                    _yielded_ev = _legacy and _prize and _ref_ts and any(
-                        _rm == o.get("room") and _pz2 == _prize and _t
-                        and -60 <= _ref_ts - _t <= 900
-                        for _rm, _pz2, _t in _yield_ev)
+                    _yield_match = [(_t, _tgt) for _rm, _pz2, _t, _tgt
+                                    in _yield_ev
+                                    if _legacy and _prize and _ref_ts
+                                    and _rm == o.get("room")
+                                    and _pz2 == _prize and _t
+                                    and -60 <= _ref_ts - _t <= 900]
+                    _yielded_ev = any(
+                        str(_tgt or "").strip() not in
+                        ("未知待核", "未知", "待核", "")
+                        for _t, _tgt in _yield_match)
+                    _evidence_gap = ("yield_target_unknown"
+                                     if _yield_match and not _yielded_ev
+                                     else None)
                     _disp = o.get("disposition") or (
                         "yielded" if _yielded_ev else
                         "host_ended" if ("直播已结束" in _res or
                                          "host_ended" in _res) else
-                        "unknown" if _unknown_prize or not _prize else
+                        "unknown" if _unknown_prize or not _prize
+                        or _evidence_gap else
                         "missed")
                     if _unknown_prize:
                         _prize = None
@@ -377,6 +390,8 @@ def parse_actions(root, key, today):
                         _cat = "host_ended"
                     elif _disp == "yielded":
                         _cat = "yielded"
+                    elif _evidence_gap:
+                        _cat = "evidence_gap"
                     elif not _prize or _disp == "unknown":
                         _cat = "unknown_prize"
                     else:
@@ -395,6 +410,7 @@ def parse_actions(root, key, today):
                             "disposition": _disp,
                             "round_uid": o.get("round_uid") or ("%s:%s" % (o.get("room"), str(_draw)[:16])),
                             "legacy_aligned": bool(_legacy),
+                            "evidence_gap": _evidence_gap,
                             "reason": _res[:160]})
             elif act == "返房" and "记错过/状态不明" in _res:
                 # dot144: 旧版返房终态(14:22彩虹红米)无act=错过记录,
@@ -1304,6 +1320,8 @@ def build(today):
                                   if m["category"] == "host_ended"),
                 "yielded": sum(1 for m in _missed_detail
                                if m["category"] == "yielded"),
+                "evidence_gap": sum(1 for m in _missed_detail
+                                    if m["category"] == "evidence_gap"),
                 # other_phone_missed是target_missed的子集(红米等)
                 "other_phone_missed": sum(
                     1 for m in _missed_detail
@@ -1426,11 +1444,17 @@ def _acquire_single_writer():
         return False
 
 def main():
-    if "--once" not in sys.argv and not _acquire_single_writer():
+    once = "--once" in sys.argv
+    # 小修: --once同样拿文件锁; 锁被占只输出候选摘要不写正式JSON,
+    # 不再绕过唯一写入者双写board-data.json
+    _locked = _acquire_single_writer()
+    if not _locked and not once:
         log("another preprocess writer holds lock pid=%d, exit" % os.getpid())
         return
+    _candidate_only = once and not _locked
+    if _candidate_only:
+        log("once candidate-only: writer lock held, not writing %s" % OUT)
     _write_board_process_status("board-preprocess")
-    once = "--once" in sys.argv
     while True:
         t0 = time.time()
         try:
@@ -1456,6 +1480,11 @@ def main():
                                      else type(exc).__name__))
             if errors:
                 log("GUARD blocked publish, keep previous board-data.json")
+            elif _candidate_only:
+                log("once candidate ok pid=%d rounds=%s (not written)" % (
+                    os.getpid(),
+                    {k: len(v["merged_rounds"])
+                     for k, v in data["devices"].items()}))
             else:
                 log("GUARD ok warnings=%d" % len(warnings))
                 import tempfile

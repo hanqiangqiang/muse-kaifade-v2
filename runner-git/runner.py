@@ -2812,7 +2812,10 @@ def alog(room, action, result, t0=None, **kw):
     if _THROTTLE is not None:
         try:
             emit, summaries = _THROTTLE.check(room, action, result, now=t1)
-            if action in _NEVER_THROTTLE:
+            # 小修: 等待心跳不节流(45秒心跳被60秒节流窗吞掉会让
+            # watchdog误判log_stale); NEVER_THROTTLE关键动作同样强制emit
+            if action in _NEVER_THROTTLE or action == "合法等待进度":
+                emit = True
                 summaries = summaries + _THROTTLE.flush(now=t1)
         except Exception:
             emit, summaries = True, []
