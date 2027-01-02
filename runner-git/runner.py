@@ -1605,11 +1605,23 @@ def _patrol_main_b6(rooms, d):
             continue
         if sel["action"] in ("wait_cooldown", "temporarily_unable"):
             wait_s = max(1.0, _all_cooldown_wait_s(sel["wait_until"], now, [q["draw"] for q in queue]))
+            _full_wait_s = wait_s
+            if sel["action"] == "wait_cooldown":
+                # 已有看完的房时不能睡到冷却房到期: 封顶到整遍超时点
+                # 醒来换新清单复巡已看房(2027-01-02 20:22实测漏轮:
+                # seen2+刘南希冷却到21:00, 真睡2275秒绕过600秒收尾)。
+                # 全部冷却、无已看房时_seen_repatrol_wait_s原样返回,
+                # 保留dot142真睡。队列返房打断在等待循环内不变。
+                wait_s = max(1.0, _seen_repatrol_wait_s(
+                    wait_s, (sel.get("counts") or {}).get("seen", 0),
+                    cl.started_at, now))
             alog("列表页", "巡房清单",
                  f"{'本次暂时无法继续(非整遍完成)' if sel['action'] == 'temporarily_unable' else '只剩冷却房'} "
                  f"empty_reason={sel.get('empty_reason')} "
                  f"下次处理{iso(sel['wait_until'])} "
-                 f"合法等待{wait_s:.0f}秒 {_patrol_counts_text(cl)}")
+                 f"合法等待{wait_s:.0f}秒"
+                 f"{f'(已看房待复巡,封顶自{_full_wait_s:.0f}秒)' if wait_s < _full_wait_s else ''} "
+                 f"{_patrol_counts_text(cl)}")
             _defer_reasons=[getattr(e,"reason",None) for e in cl.entries
                             if getattr(e,"state",None)=="deferred"]
             _all_cd=_explicit_all_cooldown(
@@ -2860,6 +2872,17 @@ def _all_cooldown_wait_s(wait_until, now, queue_draws=()):
     for d in queue_draws or ():
         w=min(w,max(0.0,float(d)-180.0-float(now)))
     return w
+def _seen_repatrol_wait_s(wait_s, seen_count, round_started_at, now):
+    """只剩冷却房但已有看完的房(seen>0)时, 等待封顶到整遍超时点
+    (本遍开始+600秒, 与_patrol_main_b6整遍超时收尾同一口径):
+    醒来后stale收尾换新清单, 已看房进入新一遍复巡, 不睡到冷却房
+    到期(2027-01-02 20:22 seen2+冷却到整点真睡2275秒漏轮)。
+    超时点已过时封顶60秒(旧封顶口径), 不5秒空转; 全部冷却、
+    无已看房(seen=0)原样返回, 保留dot142真睡到最早冷却。"""
+    if not seen_count:
+        return float(wait_s)
+    stale_in=float(round_started_at or now)+600.0-float(now)
+    return min(float(wait_s), max(60.0, min(600.0, stale_in)))
 _READ_FAULT_DEFER_REASONS={"read_timeout_unknown","read_gap_unknown",
     "ui_unresolved","ui_unresolved_list","not_read_clear","panelfail",
     "wrong_room","room_blocked","fail"}
@@ -7795,6 +7818,32 @@ def verification_view(d, room):
         return "room_visible"
     return "unknown"
 
+def _verify_same_panel_positive(room, entry_prize, opened, expected,
+                                elapsed):
+    """核验过渡帧倒计时读坏(cd=None)时同面板正面证据补确认
+    (2027-01-02 20:05彩虹: 首帧已成功参与, 重开面板奖品同为
+    红米/Redmi14c且任务已完成等待开奖, 倒计时OCR读成0:1致
+    find_cd=None被判未证实丢确认)。须同时: 目标面板+奖品与入口/
+    认领一致+join_confirmed正面证据+无未达成+期望剩余仍在开奖
+    前后合理窗(-10..3600)。跨房/邻轮/奖品不一致一律False。"""
+    if not opened or expected is None:
+        return False
+    remain = expected - elapsed
+    if remain < -10 or remain > 3600:
+        return False
+    if verification_view(opened, room) != "target_panel":
+        return False
+    txt, lines = panel(opened)
+    if "未达成" in txt:
+        return False
+    _ep = prize_of(str(entry_prize or ""))
+    _op = prize_of(txt)
+    if not _ep or not _op or _ep != _op:
+        return False
+    return join_confirmed(txt, " ".join(texts(opened)),
+                          [l.get("text", "") for l in lines], room)
+
+
 def reopen_panel_verify(room, d):
     """参加后核验正向证明链(dot移植+Astra身份检查): 先证实当前是原主播
     目标面板, 关后正向证实回到直播界面, 只在原槽位重开, 重开倒计时与
@@ -7817,6 +7866,10 @@ def reopen_panel_verify(room, d):
         if _pj.get("draw_epoch"):
             expected = _pj["draw_epoch"] - time.time()
     _entry = verification_view(d, room)
+    _entry_prize = prize_of(panel(d)[0]) if _entry == "target_panel" else ""
+    if not _entry_prize:
+        _claim0 = (_ROUND.get() or {}).get("claim") or {}
+        _entry_prize = str(_claim0.get("prize") or "")
     # 入口unknown多是键盘/面板动画没落稳(陈伯00:29键盘盖住图标判unknown
     # 直接不重开): 先等一等复读两次, 还认不出才放弃, 不追加点按。
     for _wait in (2.0, 2.5):
@@ -7966,10 +8019,25 @@ def reopen_panel_verify(room, d):
             alog(room, "确认", "核验重开点按被吞仍在直播界面, 原槽位复点一次", t0)
     view = verification_view(opened, room)
     cd = find_cd(opened) if view == "target_panel" else None
+    if view == "target_panel" and cd is None and expected is not None \
+            and expected - (time.time() - t0) > 15:
+        # 过渡帧倒计时读坏先复读一帧同面板重判, 不追加点按
+        time.sleep(1.5)
+        _re = room_frame_verify(room, ocr_safe())
+        if _re is not None and verification_view(_re, room) == "target_panel":
+            opened = _re; view = "target_panel"; cd = find_cd(opened)
+            alog(room, "确认", f"核验过渡帧倒计时读坏复读一帧 cd={cd}", t0)
     if expected is not None and cd is not None and \
             abs(cd + (time.time() - t0) - expected) < 45:
         # 同轮校验通过后才采信actual证据(Codex复审)
         _capture_actual_joined(room, opened, time.time() + cd)
+    if view == "target_panel" and cd is None and \
+            _verify_same_panel_positive(room, _entry_prize, opened,
+                                        expected, time.time() - t0):
+        alog(room, "确认", "核验倒计时读坏同面板重判: 奖品一致+任务已完成"
+             "正面证据补确认同一目标轮", t0)
+        _capture_actual_joined(room, opened, t0 + expected)
+        return opened
     if expected is None or cd is None or abs(cd + (time.time() - t0) - expected) >= 45:
         alog(room, "确认", f"重开未证实同一目标轮 view={view} cd={cd} expected={expected}，状态不明守房", t0)
         diag_shot(room, "verify-fail")
