@@ -271,16 +271,23 @@ def merge_rounds(records):
                _norm_draw(r.get("draw_at")))
         rd = rounds.setdefault(key, {
             "device": key[0], "room": key[1], "draw_at": key[2],
-            "joined": False, "program_confirmed": False, "guard": False,
+            "joined": False, "actual_joined": False,
+            "program_confirmed": False, "guard": False,
             "draw_done": False, "won": False, "excluded": False,
             "prize": "", "result": "", "manual_label": None, "sources": [],
         })
         kind = r.get("kind", "")
+        _old_won = bool(rd.get("won"))
         rd["sources"].append(kind)
+        if r.get("actual_joined") is True:
+            # 实际参加证据与程序确认分开: actual不升级confirmed
+            rd["actual_joined"] = True
+            rd["joined"] = True
         if kind == "joined":
             rd["joined"] = True
         elif kind == "confirmed":
             rd["joined"] = True
+            rd["actual_joined"] = True
             rd["program_confirmed"] = True
         elif kind == "guard":
             rd["guard"] = True
@@ -305,8 +312,12 @@ def merge_rounds(records):
         # 结果取已读到的(中/未中), 不让「记待查」盖掉
         new_res, old_res = str(r.get("result") or ""), str(rd["result"] or "")
         if new_res and (not old_res or (
-                ("未中" in new_res or "没中" in new_res or r.get("won"))
-                and "未中" not in old_res and "没中" not in old_res)):
+                ("未中" in new_res or "没中" in new_res or "未抽中" in new_res or "没抽中" in new_res or r.get("won"))
+                and "未中" not in old_res and "没中" not in old_res
+                        and "未抽中" not in old_res and "没抽中" not in old_res
+                        and not _old_won
+                        and not ("中奖" in old_res and "未中" not in old_res
+                                 and "没中" not in old_res))):
             rd["result"] = r["result"]
     out = list(rounds.values())
     for rd in out:
@@ -327,6 +338,17 @@ def summarize(rounds):
     joined = cnt(lambda r: r.get("joined") and not r.get("excluded"))
     confirmed = cnt(lambda r: r.get("program_confirmed")
                     and not r.get("excluded"))
+    actual_joined = cnt(lambda r: (r.get("actual_joined")
+                                   or r.get("program_confirmed"))
+                        and not r.get("excluded"))
+    unconfirmed_done = cnt(
+        lambda r: (r.get("actual_joined") and not r.get("program_confirmed")
+                   and ("未中" in str(r.get("result") or "")
+                        or "没中" in str(r.get("result") or "")
+                        or "未抽中" in str(r.get("result") or "")
+                        or "没抽中" in str(r.get("result") or "")
+                        or r.get("won")))
+        and not r.get("excluded"))
     return {
         "rounds": len(rounds),
         "joined": joined, "joined_raw": joined_raw,
@@ -334,6 +356,8 @@ def summarize(rounds):
         "confirmed": confirmed, "confirmed_raw": confirmed_raw,
         "confirmed_after_exclude": confirmed,
         "program_confirmed": confirmed,
+        "actual_joined": actual_joined,
+        "unconfirmed_done": unconfirmed_done,
         "guard": cnt(lambda r: r.get("guard")),
         "draw_done": cnt(lambda r: r.get("draw_done")),
         "won": cnt(lambda r: r.get("won") and not r.get("excluded")),

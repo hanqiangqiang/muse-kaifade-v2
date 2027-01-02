@@ -829,7 +829,19 @@ def pick_divided(room_key, qs, peer, now, lead=300, prio=None, double_rooms=()):
         prio = prio or (lambda q: _prio(q.get("prize")))
     # 只选已到返房时间的轮(Codex二轮: 175秒普通轮 vs 345秒iPhone轮曾选345
     # 再在return_to空等/认领自拦丢轮); 认领被拒的轮20秒内不重选, 先巡别的房
-    due = [q for q in qs if q["draw"] - now <= max(lead, float(q.get("watch_required_min") or 0) * 60 + 90 if q.get("watch_required_min") else lead)
+    def _eff_lead(q):
+        # 到期按每轮有效提前量: 设备lead不变(华为180/小米120),
+        # 低价值手机上限120, 观看任务/点名/续守保留原提前量。
+        # 调用方会把尚未到期近轮一并传入作撞轮上下文, 不能因此
+        # 把低价值轮提前到180秒就出发(2027-01-02刘南希/陈三废)。
+        if q.get("watch_required_min"):
+            return max(lead, float(q["watch_required_min"]) * 60 + 90)
+        if q.get("shared_from") == "user" or q.get("_recover_guard"):
+            return lead
+        if schedule is not None and schedule.is_low_value_phone(q.get("prize")):
+            return min(lead, 120)
+        return lead
+    due = [q for q in qs if q["draw"] - now <= _eff_lead(q)
            and q.get("followed_known") is not False
            and q.get("_claim_retry_at", 0) <= now]
     if not due:
@@ -845,16 +857,28 @@ def pick_divided(room_key, qs, peer, now, lead=300, prio=None, double_rooms=()):
     # 的iPhone轮不算本机取舍, 不挡本机可参加轮
     def _eligible(q):
         return q.get("eligible", q.get("followed_known"))
+    def _blocks(o, q):
+        return (o is not q and prio(o) < prio(q)
+                and abs(o["draw"] - q["draw"]) < 180
+                and not (schedule is not None and schedule.both_feasible(
+                    {"draw": min(o["draw"], q["draw"])},
+                    {"draw": max(o["draw"], q["draw"])}))
+                and _eligible(o) is not False
+                and (schedule is not None or
+                     not peer_claimed(room_key, o.get("room"), o["draw"],
+                                      peer, now))
+                and not _same_batch(room_key, q.get("room"), q["draw"],
+                                    o.get("room"), o["draw"]))
+    # 有效阻挡者: 已被更高档淘汰者不得连锁挡低档(Codex复审)
+    _effective = []
+    for q in sorted(qs, key=lambda x: (prio(x), x["draw"])):
+        if _eligible(q) is False:
+            continue
+        if any(_blocks(o, q) for o in _effective):
+            continue
+        _effective.append(q)
     due = [q for q in due if q.get("shared_from") == "user" or not any(
-        o is not q and prio(o) < prio(q) and abs(o["draw"] - q["draw"]) < 180
-        and not (schedule is not None and schedule.both_feasible(
-            {"draw": min(o["draw"], q["draw"])},
-            {"draw": max(o["draw"], q["draw"])}))
-        and _eligible(o) is not False
-        and (schedule is not None or
-             not peer_claimed(room_key, o.get("room"), o["draw"], peer, now))
-        and not _same_batch(room_key, q.get("room"), q["draw"], o.get("room"), o["draw"])
-        for o in qs)]
+        _blocks(o, q) for o in _effective)]
     if not due:
         return None
     earliest = min(due, key=lambda q: q["draw"])

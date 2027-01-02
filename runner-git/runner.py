@@ -4501,6 +4501,38 @@ def pick_queue(qs, now, lead=300):
     rec = [q for q in due if q.get("_recover_guard")]
     if rec: return min(rec, key=lambda q: q["draw"])  # 重启续守优先(Codex三轮)
     _b5 = batch5_module()
+    # 未知奖品不得抢明确手机轮前面(2027-01-02陈三废未知180秒到期,
+    # 刘南希Pura低价值120秒尚未到期被未知先取走): qs含尚未到期近轮
+    # 上下文时, 差<180秒且不能两轮都赶上, 更高档明确轮挡住低档/
+    # 未知轮出发; 明确轮到期后按原档序/低价值门禁处理, 参数不变。
+    def _tier99(q):
+        if _b5 is not None:
+            _t = _b5.prize_tier(q.get("prize"))
+            return 99 if _t is None else _t
+        return prize_priority(q.get("prize"), q.get("room"))
+    def _both(a, b):
+        if _b5 is not None:
+            return _b5.both_feasible(
+                {"draw": min(a["draw"], b["draw"])},
+                {"draw": max(a["draw"], b["draw"])})
+        return abs(a["draw"] - b["draw"]) - 10 >= 120
+    # 有效阻挡者: 已被更高档淘汰的候选不得继续挡低档(Codex复审
+    # 连锁阻挡: 未知70/Pura180/iPhone290, Pura被iPhone淘汰后
+    # 未知应能出发与iPhone兼顾)
+    _effective = []
+    for q in sorted(qs, key=lambda x: (_tier99(x), x["draw"])):
+        if q.get("followed_known") is False or q.get("eligible") is False:
+            continue
+        if any(_tier99(o) < _tier99(q)
+               and abs(o["draw"] - q["draw"]) < 180 and not _both(o, q)
+               for o in _effective):
+            continue
+        _effective.append(q)
+    due = [q for q in due if q.get("shared_from") == "user" or not any(
+        o is not q and _tier99(o) < _tier99(q)
+        and abs(o["draw"] - q["draw"]) < 180 and not _both(o, q)
+        for o in _effective)]
+    if not due: return None
     if _b5 is not None:
         # batch5 5.3/5.4: user reminder highest priority; only when
         # the earliest two due rounds collide (<180s apart and the
@@ -4968,6 +5000,12 @@ def close_popup(room, d, allow_back=False, context="close_popup",
     返回原帧不冒充无弹窗), 优惠券先过decide_coupon_handling(只关券
     继续原动作, 失败只计数记录永不强停); 其余弹窗段不变。"""
     txt = " ".join(texts(d)); kind = popup_kind(txt)
+    _bf = globals().get("_late_result_backfill")
+    if _bf is not None:
+        try:
+            _bf(room, d, context=context)
+        except Exception:
+            pass
     _b2 = batch2_module()
     if _b2 is not None:
         _fgk = globals().get("_foreground_popup_kind")
@@ -6630,6 +6668,180 @@ def diag_shot(room, tag, force=False):
     return None
 
 _LAST_DRAW_RESULT = [None]
+# actual_joined与程序confirmed分开(2027-01-02彩虹09:18实际参加
+# 未中、核验失败confirmed=false且汇总缺失): 正向参加证据单独记,
+# 不把未确认升级成确认。pending结果登记供迟到明确结果帧补账。
+_ACTUAL_JOINED = {}
+_PENDING_RESULT = {}
+_BACKFILLED_POPUPS = {}
+_AMBIGUOUS_POPUPS = {}
+_LAST_SAME_HOST = {}
+def _round_key(room, draw):
+    return (room_key(room or ""), int(draw or 0))
+def _mark_actual_joined(room, draw, evidence=""):
+    if not room or not draw:
+        return False
+    _ACTUAL_JOINED[_round_key(room, draw)] = {
+        "room": room, "draw": float(draw), "ts": time.time(),
+        "evidence": str(evidence)[:120]}
+    try:
+        ctx = _ROUND.get()
+        if ctx is not None:
+            # 绑定轮次键, 防污染当前其他轮上下文(Codex复审)
+            ctx["actual_joined"] = True
+            ctx["actual_joined_key"] = _round_key(room, draw)
+    except Exception:
+        pass
+    return True
+def _actual_joined(room, draw):
+    if not draw:
+        return False
+    rk = room_key(room or "")
+    return any(k[0] == rk and abs(k[1] - int(draw)) <= 2
+               for k in _ACTUAL_JOINED)
+def _explicit_result(txt):
+    txt = str(txt or "")
+    # 否定先行: 未抽中/未中奖不得因含中奖/抽中误判won(Codex复审)
+    if any(k in txt for k in ("未中奖", "没中奖", "未抽中", "没抽中",
+                               "未中", "没中", "未能获得", "没有获得",
+                               "未获得", "没获得")):
+        return "lost"
+    if any(k in txt for k in ("恭喜你中奖", "你已中奖", "中奖了",
+                               "恭喜中奖", "获得本轮奖品")):
+        return "won"
+    return None
+def _capture_actual_joined(room, frame, draw_epoch=None):
+    """同房正向参加证据才记actual_joined; 跨房/优惠券帧不算。
+    只记录不点按, 不改变confirmed判定。"""
+    if not room or not frame:
+        return False
+    txt = " ".join(texts(frame))
+    if "优惠券" in txt or popup_kind(txt) == "优惠券":
+        return False
+    evidence = None
+    for k in ("已成功参与", "成功参与抽奖", "你已成功参与", "参与成功"):
+        if k in txt:
+            evidence = k; break
+    if evidence is None and "已参与" in txt and "福袋" in txt:
+        evidence = "已参与+福袋"
+    if evidence is None and "任务已完成" in txt and "等待开奖" in txt:
+        evidence = "任务已完成等待开奖"
+    if evidence is None:
+        return False
+    if not same_host(room, frame):
+        return False
+    if not draw_epoch:
+        # 无draw不采信, 防换轮已参与污染原轮(Codex复审)
+        return False
+    cd = find_cd(frame)
+    if cd is not None and abs(time.time() + cd - float(draw_epoch)) > 45:
+        return False
+    return _mark_actual_joined(room, draw_epoch, evidence)
+def _register_pending_result(room, prize, draw, confirmed, record=None):
+    if not room or not draw:
+        return
+    _PENDING_RESULT[_round_key(room, draw)] = {
+        "room": room, "prize": prize, "draw": float(draw),
+        "confirmed": bool(confirmed), "record": record,
+        "ts": time.time()}
+def _late_result_backfill(room, frame, context=""):
+    """迟到明确开奖结果补账(2027-01-02彩虹08:18/08:33): stay已记
+    pending后, 退房关弹窗前同轮明确未中/中奖帧先补原轮再关。
+    只认pending登记的原draw时间窗+结果弹窗标记, 邻轮/跨房/券不串,
+    不增截图不延长守房, 补一次即删登记不重复。"""
+    if not room or not frame or not _PENDING_RESULT:
+        return False
+    txt = " ".join(texts(frame))
+    if "优惠券" in txt or popup_kind(txt) == "优惠券":
+        return False
+    # 结果极性只认弹窗居中区域文本, 全屏聊天不参与(Codex终审)
+    _lines = frame.get("lines", []) if isinstance(frame, dict) else []
+    _popup_txt = " ".join(str(l.get("text", "")) for l in _lines
+                          if l.get("x", 0) >= 120
+                          and 300 <= l.get("y", 0) <= 1250)
+    kind = _explicit_result(_popup_txt)
+    if not kind:
+        return False
+    if kind == "lost" and not any(k in _popup_txt for k in (
+            "好运在路上", "我知道了", "抽中名单", "幸运观众")):
+        return False
+    if kind == "won" and not any(k in _popup_txt for k in (
+            "我知道了", "奖品已放入", "查看奖品")):
+        return False
+    txt = _popup_txt
+    now = time.time()
+    try:
+        _hs = host_state(room, frame)
+    except Exception:
+        return False
+    # 只认正向同房, unknown禁止自动补账(Codex复审)
+    if _hs != "same":
+        return False
+    # 同房同极性弹窗180秒内只消费一次, OCR交替漏读不绕过;
+    # 下一轮真补账被挡时pending保留待查, 不误补(Codex终审)
+    _popup_key = (room_key(room), kind)
+    if now - _AMBIGUOUS_POPUPS.get(_popup_key, 0) <= 180:
+        return False
+    if now - _BACKFILLED_POPUPS.get(_popup_key, 0) <= 180:
+        # 同一持续弹窗已消费, OCR标记增减也不得跨轮重复补账;
+        # 弹窗消失(close_popup非结果帧)时清消费登记
+        return False
+    cands = [v for v in _PENDING_RESULT.values()
+             if room_key(v["room"]) == room_key(room)
+             and v["draw"] <= now <= v["draw"] + 180]
+    if len(cands) != 1:
+        # 候选不唯一不自动补且登记弹窗消费, 防候选过期后
+        # 同一弹窗重新归属剩余轮(Codex复审)
+        if cands:
+            _AMBIGUOUS_POPUPS[_popup_key] = now
+        return False
+    pend = cands[0]
+    _BACKFILLED_POPUPS[_popup_key] = now
+    res = "未中奖（迟到弹窗补账）" if kind == "lost" else "中奖（迟到弹窗补账，需核实）"
+    _mark_actual_joined(pend["room"], pend["draw"], "explicit_draw_result")
+    rec = pend.get("record")
+    if isinstance(rec, dict):
+        rec["result"] = res
+        rec["actual_joined"] = True
+    _PENDING_RESULT.pop(_round_key(pend["room"], pend["draw"]), None)
+    alog(pend["room"], "结果补账",
+         f"{pend.get('prize')} 开奖{iso(pend['draw'])} 结果:{res} "
+         f"confirmed={pend['confirmed']} actual_joined=True",
+         prize=pend.get("prize"), draw_at=iso(pend["draw"]),
+         confirmed=pend["confirmed"], actual_joined=True)
+    return True
+def _record_round(room, prize, draw, join_remaining, res, confirmed):
+    """所有守完出口统一汇总: actual_joined与confirmed分开记,
+    pending登记供迟到补账, 轮次汇总每轮只发一次。"""
+    actual = bool(confirmed or (draw and _actual_joined(room, draw))
+                  or _explicit_result(res))
+    try:
+        ctx = _ROUND.get()
+        _ck = ctx.get("actual_joined_key") if ctx else None
+        if ctx is not None and ctx.get("actual_joined") and draw and _ck \
+                and _ck[0] == room_key(room) \
+                and abs(_ck[1] - int(draw)) <= 2:
+            actual = True
+    except Exception:
+        pass
+    if actual and draw:
+        _mark_actual_joined(room, draw, "record_round")
+    rec = {"room": room, "prize": prize,
+           "draw_at": iso(draw) if draw else None,
+           "join_remaining": join_remaining, "result": res,
+           "confirmed": bool(confirmed), "actual_joined": actual}
+    stats["rounds"].append(rec)
+    if draw and "待查" in str(res or ""):
+        _register_pending_result(room, prize, draw, confirmed, record=rec)
+    elif draw:
+        _PENDING_RESULT.pop(_round_key(room, draw), None)
+    alog(room, "轮次汇总",
+         f"{prize} 开奖{iso(draw) if draw else None} "
+         f"参加时剩余{join_remaining}秒 结果:{res} "
+         f"confirmed={bool(confirmed)} actual_joined={actual}",
+         prize=prize, draw_at=iso(draw) if draw else None,
+         confirmed=bool(confirmed), actual_joined=actual)
+    return rec
 def _capture_draw_result(room, frame):
     """开奖结果帧保留(2026-12-31 dot第60/61轮): ally22:20/22:41/23:01
     原始OCR读到未中奖,却在open_panel嵌套关弹窗时丢帧,stay只读旧
@@ -6836,6 +7048,12 @@ def stay(room, draw_epoch, prize="", confirmed=False, passive=False,
     ctx["cleanup_observed"] = bool(d and same_host(room, d)) or time.time() >= draw_epoch + 10
     if not (d and same_host(room, d)):
         alog(room, "守房/开奖", "开奖后帧未确认同房, 已守满开奖+10秒收尾记待查事后查通知")
+    if d and same_host(room, d):
+        _LAST_SAME_HOST[room_key(room)] = time.time()
+    if _explicit_result(res) or _capture_actual_joined(room, d, draw_epoch):
+        _mark_actual_joined(room, draw_epoch, "stay_result_frame")
+    if "待查" in res:
+        _register_pending_result(room, prize, draw_epoch, confirmed)
     _finish_guard(room, "draw_cleanup")
     stats["stay_secs"].append(stay_s)
     alog(room, "守房/开奖", res, t0, prize=prize, draw_at=iso(draw_epoch))
@@ -7140,6 +7358,9 @@ def reopen_panel_verify(room, d):
     最终仍必须正向证实目标面板且倒计时同轮。join_confirmed保留现行确认门。"""
     t0 = time.time()
     room_frame_verify(room, d)
+    _cd0 = find_cd(d)
+    if _cd0 is not None:
+        _capture_actual_joined(room, d, time.time() + _cd0)
     slot = LAST_PANEL_SLOT
     expected = find_cd(d)
     if expected is None:
@@ -7294,6 +7515,10 @@ def reopen_panel_verify(room, d):
             alog(room, "确认", "核验重开点按被吞仍在直播界面, 原槽位复点一次", t0)
     view = verification_view(opened, room)
     cd = find_cd(opened) if view == "target_panel" else None
+    if expected is not None and cd is not None and \
+            abs(cd + (time.time() - t0) - expected) < 45:
+        # 同轮校验通过后才采信actual证据(Codex复审)
+        _capture_actual_joined(room, opened, time.time() + cd)
     if expected is None or cd is None or abs(cd + (time.time() - t0) - expected) >= 45:
         alog(room, "确认", f"重开未证实同一目标轮 view={view} cd={cd} expected={expected}，状态不明守房", t0)
         diag_shot(room, "verify-fail")
@@ -7467,8 +7692,7 @@ def _join_panel_inner(room, d, secs, prize):
         if clicked_draw:
             _post_join_record(room, False, True, clicked_draw)
             res = stay(room, clicked_draw, prize)
-            stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
-                                     "join_remaining": None, "result": res, "confirmed": False})
+            _record_round(room, prize, clicked_draw, None, res, False)
         return False
 
     for attempt in range(3):  # 点参加->再点开核验->有待办补点->再核验; 状态不明冻结不盲重
@@ -7484,8 +7708,7 @@ def _join_panel_inner(room, d, secs, prize):
             if clicked_draw and clicked_draw > time.time():
                 _post_join_record(room, False, True, clicked_draw)
                 res = stay(room, clicked_draw, prize)
-                stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
-                                         "join_remaining": None, "result": res, "confirmed": False})
+                _record_round(room, prize, clicked_draw, None, res, False)
             return False
         btn = task_buttons(d, room) if _b3 is not None else task_buttons(d)
         # 若同屏已识别到底部独立粉丝团付费CTA，先于任何任务行点击检查金额。
@@ -7547,8 +7770,7 @@ def _join_panel_inner(room, d, secs, prize):
             alog(room, "参加", "首次已点状态不明, 冻结不盲重, 留房守到开奖")
             _post_join_record(room, False, True, clicked_draw)
             res = stay(room, clicked_draw, prize)
-            stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
-                                     "join_remaining": None, "result": res, "confirmed": False})
+            _record_round(room, prize, clicked_draw, None, res, False)
             return False
         _txt0, _ = panel(d)
         if attempt == 0 and not clicked_kinds and secs and _join_confirmed_gate(room, d):
@@ -7560,8 +7782,7 @@ def _join_panel_inner(room, d, secs, prize):
                  countdown_s=secs, prize=prize, draw_at=iso(draw_epoch))
             _post_join_record(room, True, True, draw_epoch)
             res = stay(room, draw_epoch, prize, confirmed=True)
-            stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(draw_epoch),
-                                     "join_remaining": secs, "result": res, "confirmed": True})
+            _record_round(room, prize, draw_epoch, secs, res, True)
             return True
         # 粉丝团任务优先(2026-12-13 22:09用户定), 但每种任务只点一次:
         # 核验后只剩已点过的按钮就不重复点, 状态不明守房(choose_join_btn)
@@ -7584,8 +7805,7 @@ def _join_panel_inner(room, d, secs, prize):
             if clicked_draw:
                 _post_join_record(room, False, True, clicked_draw)
                 res = stay(room, clicked_draw, prize)
-                stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
-                                         "join_remaining": None, "result": res, "confirmed": False})
+                _record_round(room, prize, clicked_draw, None, res, False)
             return False
         btn = [chosen] if chosen else []
         if not btn:
@@ -7593,8 +7813,7 @@ def _join_panel_inner(room, d, secs, prize):
                 alog(room, "参加", "已点参加未确认、面板无按钮，状态不明，留房守到开奖不退房")
                 _post_join_record(room, False, True, clicked_draw)
                 res = stay(room, clicked_draw, prize)
-                stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
-                                         "join_remaining": None, "result": res, "confirmed": False})
+                _record_round(room, prize, clicked_draw, None, res, False)
                 return False
             diag_shot(room, "join-no-button")
             _ntxt, _ = panel(d)
@@ -7617,11 +7836,7 @@ def _join_panel_inner(room, d, secs, prize):
                     if clicked_draw:
                         _post_join_record(room, False, True, clicked_draw)
                         res = stay(room, clicked_draw, prize)
-                        stats["rounds"].append(
-                            {"room": room, "prize": prize,
-                             "draw_at": iso(clicked_draw),
-                             "join_remaining": None, "result": res,
-                             "confirmed": False})
+                        _record_round(room, prize, clicked_draw, None, res, False)
                     return False
                 chosen = _picked; btn = [chosen]
             if chosen_kind == "fan_paid" and (
@@ -7761,11 +7976,7 @@ def _join_panel_inner(room, d, secs, prize):
                 if clicked_kinds and clicked_draw:
                     _post_join_record(room, False, True, clicked_draw)
                     res = stay(room, clicked_draw, prize)
-                    stats["rounds"].append(
-                        {"room": room, "prize": prize,
-                         "draw_at": iso(clicked_draw),
-                         "join_remaining": None, "result": res,
-                         "confirmed": False})
+                    _record_round(room, prize, clicked_draw, None, res, False)
                 return False
             if _cta_tap_state[0] == "unknown" and \
                     ledger.get("state") == "reserved":
@@ -7773,11 +7984,7 @@ def _join_panel_inner(room, d, secs, prize):
                 _payment_outcome_notify("unknown")
                 _post_join_record(room, False, True, clicked_draw)
                 res = stay(room, clicked_draw, prize)
-                stats["rounds"].append(
-                    {"room": room, "prize": prize,
-                     "draw_at": iso(clicked_draw),
-                     "join_remaining": None, "result": res,
-                     "confirmed": False})
+                _record_round(room, prize, clicked_draw, None, res, False)
                 return False
         if _ctx0.get() is not None:
             _ctx0.get()["joined_identity"] = room
@@ -7897,11 +8104,7 @@ def _join_panel_inner(room, d, secs, prize):
                         _post_join_record(room, False, True,
                                           clicked_draw)
                         res = stay(room, clicked_draw, prize)
-                        stats["rounds"].append(
-                            {"room": room, "prize": prize,
-                             "draw_at": iso(clicked_draw),
-                             "join_remaining": None, "result": res,
-                             "confirmed": False})
+                        _record_round(room, prize, clicked_draw, None, res, False)
                         return False
                     time.sleep(3)
                     d = room_frame(room, ocr_safe()); txt2, _ = panel(d)
@@ -7976,11 +8179,7 @@ def _join_panel_inner(room, d, secs, prize):
                 if _tstate != "submitted":
                     _post_join_record(room, False, True, clicked_draw)
                     res = stay(room, clicked_draw, prize)
-                    stats["rounds"].append(
-                        {"room": room, "prize": prize,
-                         "draw_at": iso(clicked_draw),
-                         "join_remaining": None, "result": res,
-                         "confirmed": False})
+                    _record_round(room, prize, clicked_draw, None, res, False)
                     return False
                 time.sleep(3)
                 d = room_frame(room, ocr_safe()); txt2, _ = panel(d)
@@ -8091,8 +8290,7 @@ def _join_panel_inner(room, d, secs, prize):
             alog(room, "确认", "核验重开失败, 状态不明冻结守房不确认成功")
             _post_join_record(room, False, False, clicked_draw)
             res = stay(room, clicked_draw, prize)
-            stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
-                                     "join_remaining": None, "result": res, "confirmed": False})
+            _record_round(room, prize, clicked_draw, None, res, False)
             return False
         room_frame_verify(room, d)
         txt2, _ = panel(d)
@@ -8139,10 +8337,7 @@ def _join_panel_inner(room, d, secs, prize):
             save_queue()
             _post_join_record(room, True, True, draw_epoch)
             res = stay(room, draw_epoch, prize, confirmed=True)
-            stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(draw_epoch),
-                                     "join_remaining": click_secs, "result": res, "confirmed": True})
-            alog(room, "轮次汇总", f"{prize} 开奖{iso(draw_epoch)} 参加时剩余{secs}秒 结果:{res}",
-                 prize=prize, draw_at=iso(draw_epoch), countdown_s=secs)
+            _record_round(room, prize, draw_epoch, click_secs, res, True)
             return True
         if _b3 is not None:
             _area = task_area_lines(d)
@@ -8161,8 +8356,7 @@ def _join_panel_inner(room, d, secs, prize):
         alog(room, "参加", "已点参加多次未确认，状态不明，留房守到开奖不退房")
         _post_join_record(room, False, True, clicked_draw)
         res = stay(room, clicked_draw, prize)
-        stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(clicked_draw),
-                                 "join_remaining": None, "result": res, "confirmed": False})
+        _record_round(room, prize, clicked_draw, None, res, False)
         return False
     stats["missed"].append(room)
     return False
@@ -8212,9 +8406,7 @@ def join_panel(room, d, secs, prize, prize_clear=False):
             raise
         alog(room, "参加", f"已点参加后通信异常{e}, 统一出口状态不明守房到开奖不退房不回列表不重复点")
         res = stay(room, draw, pj.get("prize", prize), confirmed=pj.get("state") == "joined", record_join=False)
-        stats["rounds"].append({"room": room, "prize": pj.get("prize", prize),
-                                 "draw_at": iso(draw), "join_remaining": None,
-                                 "result": res, "confirmed": pj.get("state") == "joined"})
+        _record_round(room, pj.get("prize", prize), draw, None, res, pj.get("state") == "joined")
         return pj.get("state") == "joined"
 
 def prize_segment(txt):
@@ -8399,15 +8591,14 @@ def handle_panel(room, d, _retry=0, expected=None):
         if _kind_already != "target" and expected and expected.get("prize"):
             prize = expected["prize"]  # 队列此前读清的目标奖品记账
         if CFG.get("mode") == "live" and secs:
-            _post_join_record(room, True, True, time.time() + secs)
-            res = stay(room, time.time() + secs, prize, confirmed=True)
-            stats["rounds"].append({"room": room, "prize": prize, "draw_at": iso(time.time() + secs),
-                                     "join_remaining": None, "result": res, "confirmed": True})
+            _draw_already = time.time() + secs
+            _post_join_record(room, True, True, _draw_already)
+            res = stay(room, _draw_already, prize, confirmed=True)
+            _record_round(room, prize, _draw_already, None, res, True)
             return "joined"
         if CFG.get("mode") == "live":
             res = stay_unknown(room, prize)
-            stats["rounds"].append({"room": room, "prize": prize, "draw_at": None,
-                                     "join_remaining": None, "result": res, "confirmed": False})
+            _record_round(room, prize, None, None, res, False)
             return "joined"
         return "already"
     _kind = classify_panel(txt, seg, room)
@@ -10924,8 +11115,14 @@ def main():
             _pick_now = time.time()
             if batch5_module() is not None and not GUARD:
                 _user_reminder_probe()
+            # 近轮上下文一并传入取舍: 未知轮180秒到期时, 尚未到
+            # 120秒提前量的明确手机轮也要能挡住未知先出发;
+            # 是否到期仍由pick内部按effective lead判, 不提前出发。
             _pick_queue = [x for x in queue
-                           if x.get("draw", 0) - _pick_now <= effective_return_lead(x, CFG["return_lead_s"])]
+                           if x.get("draw", 0) - _pick_now <= max(
+                               420, effective_return_lead(x, CFG["return_lead_s"]))
+                           and (x.get("draw", 0) > _pick_now
+                                or x.get("_recover_guard"))]
             if batch5_module() is not None:
                 # eligible three-state + peer_claimed supply for
                 # coord pick_divided / pick_queue (in place: the
@@ -10933,6 +11130,19 @@ def main():
                 _known_rounds(_pick_queue, peer=COORD_PEER[0],
                               in_place=True)
             q = (COORD.pick_divided(room_key, _pick_queue, COORD_PEER[0], _pick_now, CFG["return_lead_s"], prio=lambda x: prize_priority(x.get("prize"), x.get("room")), double_rooms=DOUBLE_ROOMS) if COORD is not None and hasattr(COORD, "pick_divided") else pick_queue(_pick_queue, _pick_now, CFG["return_lead_s"]))
+            if not q:
+                _due_unknown = [x for x in _pick_queue
+                                if x.get("draw", 0) - _pick_now <= effective_return_lead(x, CFG["return_lead_s"])
+                                and (not x.get("prize") or "未知" in str(x.get("prize")))]
+                _upcoming = [x for x in _pick_queue
+                             if x.get("prize") and "未知" not in str(x.get("prize"))
+                             and x.get("draw", 0) - _pick_now > effective_return_lead(x, CFG["return_lead_s"])]
+                if _due_unknown and _upcoming:
+                    _u, _e = _due_unknown[0], min(_upcoming, key=lambda x: x["draw"])
+                    if abs(_u["draw"] - _e["draw"]) < 180 and time.time() - _BIZ_ALERTED.get(("unknown_yield", room_key(_u.get("room", ""))), 0) > 60:
+                        _BIZ_ALERTED[("unknown_yield", room_key(_u.get("room", "")))] = time.time()
+                        alog(_u["room"], "队列取舍",
+                             f"未知奖品返房让明确手机轮: {_e['room']} {_e.get('prize')} {iso(_e['draw'])}开奖候选尚未到期, 未知尝试暂缓不抢前面")
             if q and CFG.get("low_value_gate") and not q.get("_recover_guard"):
                 _low_block = xiaomi_low_gate_block(q.get("room"), q.get("prize"), int(q["draw"] - time.time()))
                 if _low_block:

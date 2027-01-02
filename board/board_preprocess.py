@@ -301,17 +301,34 @@ def parse_actions(root, key, today):
                         "room": o.get("room"), "prize": _prize,
                         "draw_at": _draw, "category": _cat,
                         "reason": _res[:160]})
-            elif act == "轮次汇总" and o.get("draw_at") and \
+            elif act in ("轮次汇总", "结果补账") and o.get("draw_at") and \
                     (not _b7 or _draw_day(o.get("draw_at")) == today):
-                k = (o.get("room"), o.get("prize"), o.get("draw_at"))
-                if k in seen:
-                    continue
-                seen.add(k)
                 result = str(o.get("result", ""))
                 if "结果:" in result:
                     result = result.split("结果:", 1)[1].strip()
+                    result = result.split(" confirmed=")[0].strip()
+                k = (o.get("room"), o.get("prize"), o.get("draw_at"))
+                if k in seen:
+                    # 迟到补账覆盖同轮pending, 不重复计轮
+                    for _r in rounds:
+                        _old = str(_r.get("result") or "")
+                        _old_explicit = ("未中" in _old or "没中" in _old or "未抽中" in _old or "没抽中" in _old
+                                         or _is_won(_old))
+                        _new_explicit = ("未中" in result or "没中" in result or "未抽中" in result or "没抽中" in result
+                                         or _is_won(result)
+                                         or (act == "结果补账"
+                                             and result.startswith("中奖")))
+                        if (_r.get("room"), _r.get("prize"),
+                                _r.get("draw_at")) == k and \
+                                _new_explicit and not _old_explicit:
+                            _r["result"] = result
+                            _r["actual_joined"] = True
+                    continue
+                seen.add(k)
                 rounds.append({"room": o.get("room"), "prize": o.get("prize"),
-                               "draw_at": o.get("draw_at"), "result": result})
+                               "draw_at": o.get("draw_at"), "result": result,
+                               "confirmed": o.get("confirmed"),
+                               "actual_joined": bool(o.get("actual_joined"))})
             elif act == "参加成功截图":
                 s = parse_shot(o, key, root)
                 if s and s["id"] not in seen_s:
@@ -346,7 +363,8 @@ def parse_actions(root, key, today):
     # 汇总轮次按同房间+真实开奖时间对确认行：对上=True，对不上=False（状态不明，
     # 不贴成功图）。stats 轮次自带 confirmed，合并时任一为 True 即确认。
     for r in rounds:
-        r["confirmed"] = (r.get("room"), r.get("draw_at")) in confirmed_keys
+        if r.get("confirmed") is None:
+            r["confirmed"] = (r.get("room"), r.get("draw_at")) in confirmed_keys
     rounds.sort(key=lambda x: x["draw_at"])
     shots.sort(key=lambda x: x["ts_dt"])
     ushshots.sort(key=lambda x: x["ts_dt"])
@@ -382,6 +400,8 @@ def _score_b7(merged):
     开奖/未知奖品/人工定性分列, 原始率与排除后分列。"""
     mod = _brushboard()
     browns = [{"joined": bool(r.get("joined")),
+               "actual_joined": bool(r.get("actual_joined")),
+               "result": r.get("result"),
                "program_confirmed": bool(r.get("program_confirmed")
                                          or r.get("confirmed")),
                "guard": bool(r.get("guard")),
@@ -407,17 +427,27 @@ def _score_b7(merged):
         if r.get("excluded") or manual in ("exclude", "excluded"):
             continue
         confirmed = bool(r.get("program_confirmed") or r.get("confirmed"))
-        if not confirmed and manual not in ("lost", "won") \
+        if not confirmed and r.get("actual_joined") and (
+                "未中" in res or "没中" in res or "未抽中" in res or "没抽中" in res or _is_won(res)):
+            # 实际参加已证+结果明确: 未确认守完出口, 计lost/won
+            # 不挂pending/unknown, confirmed仍为False单独列
+            if not _is_won(res):
+                score["lost"] += 1
+            # won已由brushboard.summarize计数,不重复加(Codex终审)
+        elif not confirmed and manual not in ("lost", "won") \
                 and (r.get("joined") or r.get("guard")):
             score["unknown"] += 1
             score["pending"] += 1
         elif manual in ("lost", "won"):
             # 人工定性已决: 计 lost/won(另列 manual_lost), 不算 pending
-            score["lost" if manual == "lost" else "won"] += 1
+            if manual == "lost":
+                score["lost"] += 1
+            elif not _is_won(res):
+                score["won"] += 1
         elif r.get("joined"):
             if _is_won(res):
                 pass
-            elif "未中" in res or "没中" in res:
+            elif "未中" in res or "没中" in res or "未抽中" in res or "没抽中" in res:
                 score["lost"] += 1
             else:
                 score["pending"] += 1
@@ -441,10 +471,12 @@ def _merge_b7(mod, device, today_rounds, stats_rounds, suggestions,
         records.append({"device": device, "room": r.get("room"),
                         "draw_at": r.get("draw_at"), "kind": "joined",
                         "prize": r.get("prize"), "result": r.get("result"),
+                        "actual_joined": bool(r.get("actual_joined")),
                         "won": _is_won(r.get("result"))})
         records.append({"device": device, "room": r.get("room"),
                         "draw_at": r.get("draw_at"), "kind": "draw",
                         "prize": r.get("prize"), "result": r.get("result"),
+                        "actual_joined": bool(r.get("actual_joined")),
                         "won": _is_won(r.get("result"))})
     for r in guard_rounds or []:      # 守房记录只证明守房, 不算确认
         note(r)
@@ -465,6 +497,7 @@ def _merge_b7(mod, device, today_rounds, stats_rounds, suggestions,
                         "kind": "confirmed" if r.get("confirmed") is True
                                 else "joined",
                         "prize": r.get("prize"), "result": r.get("result"),
+                        "actual_joined": bool(r.get("actual_joined")),
                         "won": _is_won(r.get("result"))})
         if r.get("confirmed") is False:
             records.append({"device": device, "room": r.get("room"),
@@ -477,7 +510,9 @@ def _merge_b7(mod, device, today_rounds, stats_rounds, suggestions,
                 "draw_at": rd["draw_at"], "result": rd["result"],
                 "confirmed": bool(rd["program_confirmed"]),
                 "program_confirmed": bool(rd["program_confirmed"]),
-                "joined": bool(rd["joined"]), "guard": bool(rd["guard"]),
+                "joined": bool(rd["joined"]),
+                "actual_joined": bool(rd.get("actual_joined")),
+                "guard": bool(rd["guard"]),
                 "draw_done": bool(rd["draw_done"]),
                 "excluded": bool(rd["excluded"]),
                 "manual_label": rd.get("manual_label"),
@@ -523,9 +558,11 @@ def merge_and_score(today_rounds, stats_rounds, suggestions, guard_rounds=None,
                 elif old.get("confirmed") is None and r.get("confirmed") is not None:
                     old["confirmed"] = r["confirmed"]
                 old_res, new_res = str(old.get("result") or ""), str(r.get("result") or "")
-                if ("未中" in new_res or "没中" in new_res
+                if ("未中" in new_res or "没中" in new_res or "未抽中" in new_res or "没抽中" in new_res
                         or _is_won(new_res)) \
-                        and "未中" not in old_res and "没中" not in old_res:
+                        and "未中" not in old_res and "没中" not in old_res \
+                        and "未抽中" not in old_res and "没抽中" not in old_res \
+                        and not _is_won(old_res):
                     old["result"] = r["result"]
                 continue
             item = dict(r)
@@ -551,7 +588,7 @@ def merge_and_score(today_rounds, stats_rounds, suggestions, guard_rounds=None,
             score["unknown"] += 1
         if _is_won(res):
             score["won"] += 1
-        elif "未中" in res or "没中" in res:
+        elif "未中" in res or "没中" in res or "未抽中" in res or "没抽中" in res:
             score["lost"] += 1
         else:
             score["pending"] += 1
@@ -1029,6 +1066,10 @@ def apply_overrides(key, merged, suggestions):
             if hits:
                 o = data[hits[0][1]]
                 r["manual_label"] = o.get("action")
+                if o.get("actual_joined") is True:
+                    # 历史补账实际参加证据: 只记actual, 不改confirmed
+                    r["actual_joined"] = True
+                    r["joined"] = True
                 if o.get("action") == "exclude":
                     r["excluded"] = True
                     r["shot"] = None
