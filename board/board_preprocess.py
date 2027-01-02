@@ -1432,7 +1432,9 @@ def _acquire_single_writer():
     board-data.json, 本进程直接退出不双写(重启回归根因)。"""
     global _LOCK_FH
     try:
-        _LOCK_FH = open(os.path.join(HERE, "preprocess.lock"), "a+")
+        _lock_path = os.path.join(HERE, "preprocess.lock")
+        # 锁文件已存在时只读打开(r+b不截断不写), 锁被占的--once完全只读
+        _LOCK_FH = open(_lock_path, "r+b" if os.path.exists(_lock_path) else "a+b")
         if os.name == "nt":
             import msvcrt
             msvcrt.locking(_LOCK_FH.fileno(), msvcrt.LK_NBLCK, 1)
@@ -1445,15 +1447,14 @@ def _acquire_single_writer():
 
 def main():
     once = "--once" in sys.argv
-    # 小修: --once同样拿文件锁; 锁被占只输出候选摘要不写正式JSON,
-    # 不再绕过唯一写入者双写board-data.json
+    # 收口: --once同样拿文件锁; 锁被占仅报告退出/完全只读,
+    # 不写进程状态/history-cache/正式JSON/日志, 不build候选
     _locked = _acquire_single_writer()
-    if not _locked and not once:
-        log("another preprocess writer holds lock pid=%d, exit" % os.getpid())
+    if not _locked:
+        print("preprocess writer lock held pid=%d, exit readonly "
+              "(no process-status/history-cache/board-data written)"
+              % os.getpid(), flush=True)
         return
-    _candidate_only = once and not _locked
-    if _candidate_only:
-        log("once candidate-only: writer lock held, not writing %s" % OUT)
     _write_board_process_status("board-preprocess")
     while True:
         t0 = time.time()
@@ -1480,11 +1481,6 @@ def main():
                                      else type(exc).__name__))
             if errors:
                 log("GUARD blocked publish, keep previous board-data.json")
-            elif _candidate_only:
-                log("once candidate ok pid=%d rounds=%s (not written)" % (
-                    os.getpid(),
-                    {k: len(v["merged_rounds"])
-                     for k, v in data["devices"].items()}))
             else:
                 log("GUARD ok warnings=%d" % len(warnings))
                 import tempfile
