@@ -261,6 +261,49 @@ def parse_actions(root, key, today):
         return None
     def _draw_day(v):
         return str(v or "")[:10].replace("-", "")
+    # dot142补修: 只认结构化终态(action=错过+disposition+round_uid)
+    # 触发统计; 旧诊断文案(act=返房记错过等)不触发, 只作旧日志对齐
+    # 证据(同房同开奖附近给旧终态补prize/draw)。旧终态(act=错过无
+    # 结构化字段, 如14:22彩虹红米prize=null)与结构化/诊断对齐只计
+    # 一次, 补齐奖品后归target_missed/other_phone, 不再unknown双计。
+    def _prize_draw(o):
+        _r = str(o.get("result") or "")
+        _pz = o.get("prize")
+        if not _pz and "prize=" in _r:
+            _pz = _r.split("prize=", 1)[1].split(" draw=")[0].strip()
+        if str(_pz).strip() in ("", "None", "null", "未知"):
+            _pz = None
+        _dr = o.get("draw_at") or (_r.split("draw=", 1)[1].split()[0]
+                                   if "draw=" in _r else None)
+        return _pz, _dr
+    def _ts_of(v):
+        _dt = parse_iso(v) if v else None
+        return _dt.timestamp() if _dt else None
+    def _prize_class(prize):
+        _t = str(prize or "")
+        if re.search(r"iPhone|苹果", _t, re.I):
+            return "iphone"
+        if re.search(r"MacBook", _t, re.I):
+            return "macbook"
+        if re.search(r"iPad|平板", _t, re.I):
+            return "tablet"
+        if re.search(r"红米|Redmi|小米|华为|荣耀|OPPO|vivo|三星|"
+                     r"Samsung|一加|OnePlus|真我|realme|手机", _t, re.I):
+            return "other_phone"
+        return "other" if _t else None
+    _diag, _structured_at = [], []
+    for _line in _lines:
+        try:
+            _o = json.loads(_line)
+        except Exception:
+            continue
+        _pz, _dr = _prize_draw(_o)
+        if _o.get("action") == "返房" and _pz and _dr:
+            _diag.append((_o.get("room"), _ts_of(_dr), _pz, _dr))
+        if _o.get("action") == "错过" and _o.get("disposition") and \
+                _o.get("round_uid"):
+            _structured_at.append((_o.get("room"),
+                                   _ts_of(_dr or _o.get("ts_start"))))
     if True:
         for line in _lines:
             if not _b7 and ('"错过"' not in line and '记错过' not in line and '"轮次汇总"' not in line
@@ -272,37 +315,62 @@ def parse_actions(root, key, today):
                 continue
             act = o.get("action")
             _res = str(o.get("result") or "")
-            # 错过终态统一计数(2026-12-31 dot第61轮): 旧只认act=错过,
-            # 黄子韬两轮act=返房result=记错过漏记。终态才计: act错过/
-            # 返房图标未出现记错过/列表未找到记错过/队列读不清记错过;
-            # 身份保护原轮记错过再找、身份不明按余量决定记错过非终态不计。
-            _terminal_missed = act == "错过" or (
-                act == "返房" and "记错过" in _res and
-                "按返房余量决定" not in _res)
-            if _terminal_missed:
-                if _b7 and _draw_day(o.get("draw_at") or o.get("ts_start")) != today:
+            # dot142补修: 诊断文案不触发统计, 只认结构化终态;
+            # 旧终态对齐后只计一次(见上方_diag/_structured_at)。
+            _structured = act == "错过" and o.get("disposition") in (
+                "missed", "yielded", "host_ended", "unknown") and \
+                bool(o.get("round_uid"))
+            _legacy = act == "错过" and not _structured
+            if _structured or _legacy:
+                _prize, _draw = _prize_draw(o)
+                _draw = _draw or o.get("ts_start")
+                if _b7 and _draw_day(_draw) != today:
                     continue
-                _draw = o.get("draw_at") or (_res.split("draw=",1)[1].split()[0] if "draw=" in _res else None) or o.get("ts_start")
-                _prize = o.get("prize")
-                if not _prize and "prize=" in _res:
-                    _prize = _res.split("prize=", 1)[1].split(" draw=")[0].strip()
-                _disp = o.get("disposition") or ("host_ended" if ("直播已结束" in _res or "host_ended" in _res) else None)
-                if _disp == "host_ended":
-                    _cat = "host_ended"
-                elif _disp == "yielded":
-                    _cat = "yielded"
-                elif not _prize or "未知" in str(_prize) or _disp == "unknown":
-                    _cat = "unknown_prize"
-                else:
-                    _cat = "target_missed"
-                k = (o.get("round_uid") or (o.get("room"), str(_draw)[:16], _cat))
-                if k not in seen_m:
-                    seen_m.add(k); missed += 1
-                    missed_detail.append({
-                        "room": o.get("room"), "prize": _prize,
-                        "draw_at": _draw, "category": _cat,
-                        "disposition": _disp, "round_uid": o.get("round_uid"),
-                        "reason": _res[:160]})
+                _ref_ts = _ts_of(_draw) or _ts_of(o.get("ts_start"))
+                _aligned_skip = False
+                if _legacy and _ref_ts:
+                    # 与真实结构化轮对齐: 同房开奖±180秒已有结构化
+                    # 终态, 旧终态不双计
+                    _aligned_skip = any(
+                        _rm == o.get("room") and _t and
+                        abs(_t - _ref_ts) <= 180
+                        for _rm, _t in _structured_at)
+                    if not _aligned_skip and not _prize:
+                        _near = [(_abs, _pz2, _dr2) for _rm, _t, _pz2, _dr2
+                                 in _diag if _rm == o.get("room") and _t
+                                 for _abs in (abs(_t - _ref_ts),)
+                                 if _abs <= 180]
+                        if _near:
+                            _near.sort()
+                            _prize, _draw = _near[0][1], _near[0][2]
+                if not _aligned_skip:
+                    _disp = o.get("disposition") or (
+                        "host_ended" if ("直播已结束" in _res or
+                                         "host_ended" in _res) else
+                        "missed" if _prize else "unknown")
+                    if _disp == "host_ended":
+                        _cat = "host_ended"
+                    elif _disp == "yielded":
+                        _cat = "yielded"
+                    elif not _prize or _disp == "unknown":
+                        _cat = "unknown_prize"
+                    else:
+                        _cat = "target_missed"
+                    # 按round_uid去重 + 同房同开奖分钟对齐去重
+                    # (多出口/旧新混排只计1次)
+                    k = o.get("round_uid") or (
+                        o.get("room"), str(_draw)[:16])
+                    k2 = (o.get("room"), str(_draw)[:16])
+                    if k not in seen_m and k2 not in seen_m:
+                        seen_m.add(k); seen_m.add(k2); missed += 1
+                        missed_detail.append({
+                            "room": o.get("room"), "prize": _prize,
+                            "draw_at": _draw, "category": _cat,
+                            "prize_class": _prize_class(_prize),
+                            "disposition": _disp,
+                            "round_uid": o.get("round_uid"),
+                            "legacy_aligned": bool(_legacy),
+                            "reason": _res[:160]})
             elif act in ("轮次汇总", "结果补账") and o.get("draw_at") and \
                     (not _b7 or _draw_day(o.get("draw_at")) == today):
                 result = str(o.get("result", ""))
@@ -1187,6 +1255,11 @@ def build(today):
                                   if m["category"] == "host_ended"),
                 "yielded": sum(1 for m in _missed_detail
                                if m["category"] == "yielded"),
+                # other_phone_missed是target_missed的子集(红米等)
+                "other_phone_missed": sum(
+                    1 for m in _missed_detail
+                    if m["category"] == "target_missed" and
+                    m.get("prize_class") == "other_phone"),
                 "items": _missed_detail}
             dev["today_complete"] = True
             merged, score = merge_and_score(

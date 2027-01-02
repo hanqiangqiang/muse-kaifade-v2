@@ -1610,9 +1610,16 @@ def _patrol_main_b6(rooms, d):
                  f"empty_reason={sel.get('empty_reason')} "
                  f"下次处理{iso(sel['wait_until'])} "
                  f"合法等待{wait_s:.0f}秒 {_patrol_counts_text(cl)}")
-            if probe_no_progress(rooms, legit_wait=True, all_cooldown=not queue):
+            _defer_reasons=[getattr(e,"reason",None) for e in cl.entries
+                            if getattr(e,"state",None)=="deferred"]
+            _all_cd=_explicit_all_cooldown(
+                sel["action"], len(queue), _defer_reasons,
+                ui_streak=ui_unresolved_streak[0],
+                empty_reason=sel.get("empty_reason"))
+            if probe_no_progress(rooms, legit_wait=True, all_cooldown=_all_cd):
                 return True
-            wait_for_patrol_queue(wait_s)
+            # 真睡到最早冷却截止/返房点: 空队列也不提前返回空转
+            wait_for_patrol_queue(wait_s, full_wait=True)
             return True
         # round_done(全部看清) / guard_first
         alog("列表页", "巡房清单",
@@ -2826,8 +2833,11 @@ def alog(room, action, result, t0=None, **kw):
 
 _MISSED_TERMINAL_SEEN=set()
 def _missed_terminal(q, disposition, reason):
-    """dot142: 错过终态统一携带原队列prize/draw_at/round_uid/disposition,
-    同轮多出口只记一次。disposition: missed/yielded/host_ended/unknown"""
+    """dot142补修: 每轮只输出一个结构化终态(action=错过+disposition+
+    round_uid), 旧诊断文案(返房列表未找到/队列轮终态/过期等)只作
+    诊断、不触发看板统计。携带原队列prize/draw_at/round_uid/
+    disposition, 同轮多出口按round_uid只记一次。
+    disposition: missed/yielded/host_ended/unknown"""
     q=q or {}; room=q.get("room") or "未知房"; draw=q.get("draw") or q.get("draw_epoch") or 0
     uid=q.get("round_uid") or q.get("stable_round_id") or f"{room_key(room)}:{int(draw)}"
     if uid in _MISSED_TERMINAL_SEEN: return False
@@ -2837,11 +2847,40 @@ def _missed_terminal(q, disposition, reason):
          round_uid=uid, disposition=disposition)
     stats["missed"].append(room); return True
 def _all_cooldown_wait_s(wait_until, now, queue_draws=()):
-    """空队列全冷却: 睡到deadline(封顶300秒保供给刷新), 有队列不越返房时刻"""
-    w=max(0.0,min(300.0,float(wait_until)-float(now)))
+    """dot142补修合法等待真睡: 睡到最早冷却截止wait_until, 不再
+    300秒封顶(封顶会提前醒来空转/误报无产出)。保留的上限只有
+    返房时刻: 有队列不越最早draw-180秒返房点。供给刷新不靠提前
+    醒: 等待循环每<=2秒导入用户队列/刷新对方状态复核, 新到队列轮
+    到返房点即打断等待; 巡房供给(新开播房)等最早冷却到期再发现,
+    这正是全冷却合法等待的本意。"""
+    w=max(0.0,float(wait_until)-float(now))
     for d in queue_draws or ():
         w=min(w,max(0.0,float(d)-180.0-float(now)))
     return w
+_READ_FAULT_DEFER_REASONS={"read_timeout_unknown","read_gap_unknown",
+    "ui_unresolved","ui_unresolved_list","not_read_clear","panelfail",
+    "wrong_room","room_blocked","fail"}
+def _explicit_all_cooldown(action, queue_len, defer_reasons=(),
+                           ui_streak=0, empty_reason=None):
+    """dot142补修: 只有明确全房冷却才免PATROL_NO_ENTRY_OUTPUT。
+    temporarily_unable(漏点/读不清等)、有队列、读屏故障计数>0、
+    暂缓原因含读屏超时/故障, 一律不豁免。"""
+    if action!="wait_cooldown" or queue_len or ui_streak:
+        return False
+    if empty_reason in ("not_read_clear","read_timeout_unknown",
+                        "read_gap_unknown"):
+        return False
+    reasons=[str(r or "") for r in (defer_reasons or ())]
+    if any(r in _READ_FAULT_DEFER_REASONS for r in reasons):
+        return False
+    return True
+def _expired_disposition(q):
+    """队列过期终态分类: 低价值门禁明确让位过的轮过期记yielded
+    不记missed; 没让位过(真没赶上/读不清)仍记missed。"""
+    q=q or {}
+    if q.get("_yielded_low_value") or q.get("disposition")=="yielded":
+        return "yielded"
+    return "missed"
 
 def clog(event, detail):
     _append("channel", {"ts": iso(), "event": event, "detail": detail, "code_ver": CODE_VER})
@@ -4832,23 +4871,27 @@ def patrol_must_stop(current_room=None, peer=None, peer_claimed_fn=None):
         queue, time.time(), CFG.get("return_lead_s", 180), current_room, peer, peer_claimed_fn)
     return (blocked and to_return is not None and to_return <= 0), nxt
 
-def wait_for_patrol_queue(max_wait_s):
+def wait_for_patrol_queue(max_wait_s, full_wait=False):
     """等待巡房返房窗口时，每≤2秒导入新提醒并复核同一资格判断。
-    返回True表示应回主循环处理到期返房；无合格候选(如对方已认领)则提前返回巡房。"""
+    返回True表示应回主循环处理到期返房；无合格候选(如对方已认领)则提前返回巡房。
+    full_wait=True(dot142补修全冷却合法等待): 空队列/无候选也真睡满
+    max_wait_s到最早冷却截止, 只被到期返房轮打断, 不提前醒空转。"""
     _probe_legit_begin("queue_wait")  # batch4: legit wait, deducted
     try:
-        return _wait_for_patrol_queue_inner(max_wait_s)
+        return _wait_for_patrol_queue_inner(max_wait_s, full_wait=full_wait)
     finally:
         _probe_legit_end()
 
-def _wait_for_patrol_queue_inner(max_wait_s):
+def _wait_for_patrol_queue_inner(max_wait_s, full_wait=False):
     start = time.time()
     while time.time() - start < max(0.0, max_wait_s):
         import_user_queue()
         peer = refresh_patrol_peer()
         blocked, nxt, to_return = patrol_deadline(
             queue, time.time(), CFG.get("return_lead_s", 180), peer=peer)
-        if nxt is None or (blocked and to_return is not None and to_return <= 0):
+        if blocked and to_return is not None and to_return <= 0:
+            return True
+        if nxt is None and not full_wait:
             return True
         remaining = max_wait_s - (time.time() - start)
         if remaining <= 0:
@@ -8275,10 +8318,13 @@ def _join_panel_inner(room, d, secs, prize):
             _hold = first_action_prize_gate(room, prize, _sample_draw)
             if _hold:
                 alog(room, "队列取舍", f"首次任务点击前复核拦截: {_hold}", countdown_s=secs, prize=prize)
-                if _sample_draw > time.time() + 20 and not any(
-                        room_key(q.get("room", "")) == room_key(room)
-                        and abs(q.get("draw", 0) - _sample_draw) < 90 for q in queue):
-                    queue.append(_queue_entry(room, prize, _sample_draw))
+                if _sample_draw > time.time() + 20:
+                    _hit_q = next((q for q in queue if room_key(q.get("room", "")) == room_key(room)
+                                   and abs(q.get("draw", 0) - _sample_draw) < 90), None)
+                    if _hit_q is None:
+                        _hit_q = _queue_entry(room, prize, _sample_draw)
+                        queue.append(_hit_q)
+                    _hit_q["_yielded_low_value"] = True  # dot142补修
                     queue.sort(key=lambda q: q["draw"]); save_queue()
                 _ROUND.get()["deferred_prize"] = True
                 return False
@@ -8728,7 +8774,7 @@ def _join_panel_inner(room, d, secs, prize):
                  countdown_s=secs, prize=prize, draw_at=iso(draw_epoch))
             for q in list(queue):
                 if q["draw"] < draw_epoch + 90 and abs(q["draw"] - draw_epoch) > 90:
-                    _missed_terminal(q,"yielded","守房撞时间主动让位，记错过"); queue.remove(q)
+                    _missed_terminal(q,"yielded","守房撞时间主动让位"); queue.remove(q)
                 elif q.get("draw") == (_ROUND.get().get("claim") or {}).get("claim_draw") and canon_room(q.get("room","")) == canon_room(room):
                     queue.remove(q)  # 同房同批次重复队列(OCR变体), 不是错过; 他房同时间不删, 留给撞时间记错过
             save_queue()
@@ -9311,9 +9357,12 @@ def handle_panel(room, d, _retry=0, expected=None):
     _low_block = xiaomi_low_gate_block(room, prize, secs)
     if _low_block:
         _draw = time.time() + secs
-        if not any(room_key(q.get("room","")) == room_key(room) and abs(q["draw"] - _draw) < 90 for q in queue):
-            queue.append(_queue_entry(room, prize, _draw, page_kind=_kind, observation=observation))
-            queue.sort(key=lambda q: q["draw"]); save_queue()
+        _hit_q = next((q for q in queue if room_key(q.get("room","")) == room_key(room) and abs(q["draw"] - _draw) < 90), None)
+        if _hit_q is None:
+            _hit_q = _queue_entry(room, prize, _draw, page_kind=_kind, observation=observation)
+            queue.append(_hit_q)
+        _hit_q["_yielded_low_value"] = True  # dot142补修: 过期记yielded不记missed
+        queue.sort(key=lambda q: q["draw"]); save_queue()
         alog(room, "跳过", f"低价值门禁(iPhone优先): {_low_block}", countdown_s=secs, prize=prize, draw_at=drawt)
         return "queued"
     _named = bool(expected and expected.get("shared_from") == "user")
@@ -9430,9 +9479,12 @@ def icon_wait_for(room):
 # queued/fail, 中间两次读清没清零, 加上房名对不上算读不到两次,
 # 凑满3次误关抖音重开。skip_claimed/patrol_deadline/gap_pause
 # 没进房没读屏, 中性不清零也不计数。
+# dot142补修: uncertain=面板已读清只是奖品不确定(刘南希冷却样本),
+# 同属读清清零, 不计连续读不到。
 _READ_OK_RESULTS = {"nobag", "host_ended", "joined", "joined_unknown", "skip", "retry_queue",
                     "low_gate_deferred", "room_blocked", "queued", "fail",
-                    "already", "readonly", "panelfail", "ui_unresolved_list"}
+                    "already", "readonly", "panelfail", "ui_unresolved_list",
+                    "uncertain"}
 
 def note_room_read_result(room, result, expected=None):
     """2026-12-24用户改定: 不等20分钟, 连续3次所有直播间读不到
@@ -10603,7 +10655,7 @@ def return_to(q):
         if remaining > 140 and q.get("_return_retries", 0) < 1:
             alog(room, "返房", f"列表4屏未找到房间但剩余{int(remaining)}秒, 保留队列再找一次")
             return "retain"
-        alog(room, "返房", "列表未找到房间或找房超时，记错过继续队列"); _missed_terminal(q,"missed","列表未找到房间或找房超时记错过")
+        alog(room, "返房", "诊断: 列表未找到房间或找房超时, 终态见结构化错过记录"); _missed_terminal(q,"missed","列表未找到房间或找房超时")
         if q.get("shared_from") == "user" and _b5_on:
             globals().get("_user_reminder_notify", lambda *a: alog(a[0], "用户提醒通知", a[3]))(room, q["draw"], "not_found",
                                   f"返房找卡未找到{room}, 不自搜不自关注")
@@ -10618,13 +10670,14 @@ def return_to(q):
             r = check_room(room, coords[0], coords[1], claimed=True, expected=q)
             remaining = q["draw"] - time.time()
             if r == "low_gate_deferred":
+                q["_yielded_low_value"] = True  # dot142补修: 过期记yielded不记missed
                 q["_claim_retry_at"] = time.time() + 15
                 return "defer_prize"
             if r == "host_ended":
                 _missed_terminal(q,"host_ended","主播已结束直播(host_ended)不算程序漏轮")
                 return
             if r == "room_blocked":
-                alog(room, "返房", "身份不明，停止旧房操作，按返房余量决定重试或记错过")
+                alog(room, "返房", "诊断: 身份不明，停止旧房操作，按返房余量决定重试或终态")
                 if remaining > 120 and not q.get("_return_retries"): return "retain"
                 alog(room, "返房", "身份不明不再重试，参加情况待查")
                 return
@@ -10699,10 +10752,10 @@ def return_to(q):
         return "retain"
     if r in _QUEUE_ENTRY_RETRY_RESULTS:
         diag_shot(room, "queue-entry-unreadable", force=True)
-        alog(room, "返房", f"队列轮进房读不清重试到开奖前{max(0, int(q['draw'] - time.time()))}秒仍没读清, 不盲点, 截图留证记错过/状态不明")
+        alog(room, "返房", f"诊断: 队列轮进房读不清重试到开奖前{max(0, int(q['draw'] - time.time()))}秒仍没读清, 不盲点, 截图留证, 终态见结构化错过记录")
     else:
-        alog(room, "返房", f"图标未出现且不满足重进条件，记错过去下一间 prize={q.get('prize')} draw={iso(q['draw'])} category={'unknown_prize' if not q.get('prize') or '未知' in str(q.get('prize')) else 'target_missed'}")
-    _missed_terminal(q,"missed" if q.get('prize') and '未知' not in str(q.get('prize')) else "unknown","队列轮终态记错过")
+        alog(room, "返房", f"诊断: 图标未出现且不满足重进条件, 去下一间 prize={q.get('prize')} draw={iso(q['draw'])} category={'unknown_prize' if not q.get('prize') or '未知' in str(q.get('prize')) else 'target_missed'} 终态见结构化错过记录")
+    _missed_terminal(q,"missed" if q.get('prize') and '未知' not in str(q.get('prize')) else "unknown","队列轮终态")
 
 PAY_KEYS = ["立即支付", "放弃支付", "继续支付", "实付", "收银台", "确认付款", "立即抢购"]
 DESKTOP_KEYS = ("小艺建议", "VMALL", "华为商城", "华为视频", "应用市场", "畅连")
@@ -11014,6 +11067,9 @@ def probe_no_progress(rooms, now=None, legit_wait=False, all_cooldown=False):
     不是合法等待且5分钟没真进房读清/参加才强停重开一次。
     守房/队列近轮不触发; 10分钟内不重复强停。"""
     now = now or time.time()
+    # dot142补修: 读屏故障(连续读不到计数>0)不得all_cooldown豁免报警
+    if (globals().get("ui_unresolved_streak") or [0])[0]:
+        all_cooldown = False
     _b4m = globals().get("batch4_module")
     _b4 = _b4m() if _b4m else None
     if _b4 is not None:
@@ -11521,7 +11577,7 @@ def main():
                 _ek = (room_key(_exp.get("room", "")), int(_exp.get("draw", 0)))
                 if _ek not in _EXPIRED_QUEUE_SEEN:
                     _EXPIRED_QUEUE_SEEN.add(_ek)
-                    _missed_terminal(_exp,"missed","队列轮过期未参加记错过")
+                    _missed_terminal(_exp,_expired_disposition(_exp),"队列轮过期未参加")
             queue[:] = [q for q in queue if q["draw"] > _keep_after]
             save_queue()
             COORD_BROWSE_DUE[0] = (_brush_state().golden_due_at
@@ -11562,6 +11618,7 @@ def main():
             if q and CFG.get("low_value_gate") and not q.get("_recover_guard"):
                 _low_block = xiaomi_low_gate_block(q.get("room"), q.get("prize"), int(q["draw"] - time.time()))
                 if _low_block:
+                    q["_yielded_low_value"] = True  # dot142补修: 过期记yielded不记missed
                     q["_claim_retry_at"] = time.time() + 15
                     if time.time() - _BIZ_ALERTED.get(("low_gate", room_key(q.get("room",""))), 0) > 60:
                         _BIZ_ALERTED[("low_gate", room_key(q.get("room","")))] = time.time()
@@ -11605,7 +11662,7 @@ def main():
                         # 01:00陈伯:身份保留已用1次重试,随后502异常把队列删掉,
                         # 通道恢复时轮次已没)。10秒后再返,直到临开奖才放弃。
                         q["_claim_retry_at"] = time.time() + 10
-                        alog(q["room"], "返房", "通道异常保留队列条目,10秒后重返,不记错过")
+                        alog(q["room"], "返房", "诊断: 通道异常保留队列条目,10秒后重返,不出终态")
                     elif queue_return_done(q, time.time(), _return_ok):
                         if q in queue:
                             queue.remove(q)
