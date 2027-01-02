@@ -372,6 +372,8 @@ class ThreeLayerTracker:
             "confirmed": len(confirmed),
             "unconfirmed": sum(1 for r in rounds
                                if r["verify"] == VERIFY_UNCONFIRMED),
+            "unknown": sum(1 for r in rounds
+                           if r["verify"] == VERIFY_UNKNOWN),
             "confirmed_over_clicked": (
                 sum(r["verify"] == VERIFY_CONFIRMED for r in clicked) / len(clicked) if clicked else None),
             "consecutive_unconfirmed": self.consecutive_unconfirmed,
@@ -397,7 +399,9 @@ class ThreeLayerTracker:
                 "layer2_denominator": 0, "layer3_denominator": 0,
                 "dispatched": 0, "clicked_join": 0,
                 "confirmed_device_rounds": 0, "_dedup": set(),
-                "unconfirmed": 0, "unconfirmed_reasons": {}})
+                "unconfirmed": 0, "unconfirmed_reasons": {},
+                "unknown": 0, "unknown_reasons": {},
+                "_cohort_confirmed": 0})
 
         for r in rounds:
             if r.get("layer1_ts"):
@@ -417,14 +421,25 @@ class ThreeLayerTracker:
                 rid = str(r["round_id"])
                 draw_part = rid.rsplit("@", 1)[-1] if "@" in rid else rid
                 h["_dedup"].add((r["room"], draw_part))
-            if r["verify"] == VERIFY_UNCONFIRMED:
-                ts = r.get("verify_ts") or r.get("layer3_ts") \
+            # 未确认/未知与应核验(layer3)同cohort对账(2027-01-02
+            # dot157: hourly只统计显式unconfirmed漏unknown, 三小时
+            # 未确认全0)。按layer3_ts归小时, unknown单列带原因;
+            # confirmed cohort同口径供对账, 不改confirmed_ts的
+            # confirmed_device_rounds既有口径。
+            if r["verify"] in (VERIFY_CONFIRMED, VERIFY_UNCONFIRMED,
+                               VERIFY_UNKNOWN):
+                ts = r.get("layer3_ts") or r.get("verify_ts") \
                     or r.get("layer1_ts") or r["first_ts"]
                 h = bucket(hour_of(ts))
-                h["unconfirmed"] += 1
-                reason = r.get("unconfirmed_reason") or UNKNOWN
-                h["unconfirmed_reasons"][reason] = \
-                    h["unconfirmed_reasons"].get(reason, 0) + 1
+                if r["verify"] == VERIFY_CONFIRMED:
+                    h["_cohort_confirmed"] += 1
+                else:
+                    _k = ("unconfirmed" if r["verify"] == VERIFY_UNCONFIRMED
+                          else "unknown")
+                    h[_k] += 1
+                    reason = r.get("unconfirmed_reason") or UNKNOWN
+                    h[_k + "_reasons"][reason] = \
+                        h[_k + "_reasons"].get(reason, 0) + 1
         out = []
         for hour in sorted(hours):
             h = hours[hour]
@@ -446,6 +461,15 @@ class ThreeLayerTracker:
                     hour) is None,
                 "unconfirmed": h["unconfirmed"],
                 "unconfirmed_reasons": h["unconfirmed_reasons"],
+                "unknown": h["unknown"],
+                "unknown_reasons": h["unknown_reasons"],
+                "verify_cohort_confirmed": h["_cohort_confirmed"],
+                "verify_cohort_pending": max(
+                    0, h["layer3_denominator"] - h["_cohort_confirmed"]
+                    - h["unconfirmed"] - h["unknown"]),
+                "verify_cohort_reconciled": (
+                    h["_cohort_confirmed"] + h["unconfirmed"]
+                    + h["unknown"] <= h["layer3_denominator"]),
                 "confirmed_per_online_hour": (
                     round(h["confirmed_device_rounds"] * 60.0 / om, 2)
                     if isinstance((om := (online_minutes or {}).get(hour)), (int, float)) and om > 0
